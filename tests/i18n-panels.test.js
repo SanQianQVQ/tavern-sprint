@@ -12,6 +12,19 @@ function mount(t){
     const i18n=createI18n({globals:dom.window,loadLocale:async code=>JSON.parse(await fs.readFile(new URL(`../frontend/locales/${code}.json`,import.meta.url)))});
     return {dom,container:dom.window.document.querySelector('section'),i18n};
 }
+test('MVU actual loads distinguish cache, network and unknown from prior warmup in every locale', async t => {
+ const {container,i18n,dom}=mount(t), url='https://cdn.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate/artifact/bundle.js';
+ const observation={supported:true,loads:[{url,source:'http-cache',prewarmed:true,transferBytes:0,duration:2},{url,source:'network',prewarmed:false,transferBytes:500,duration:50},{url,source:'unknown',prewarmed:true,transferBytes:null,duration:40}]};
+ const panel=createDiagnostics({container,i18n,globals:dom.window,read:()=>({runtime:{mvu:{phase:'complete',observation}}})});t.after(()=>panel.dispose());panel.refresh();
+ for(const locale of Object.keys(LANGUAGES)) {
+  await i18n.setLanguage(locale); const text=container.querySelector('.ts-mvu-loads').textContent;
+  assert.ok(text.includes(i18n.t('HTTP 缓存命中')));assert.ok(text.includes(i18n.t('已发生网络传输')));assert.ok(text.includes(i18n.t('来源无法确认')));
+  assert.equal((text.match(/500/g)||[]).length,1);
+  if(!locale.startsWith('zh'))assert.doesNotMatch(text,/[\u3400-\u9fff]/,locale);
+ }
+ observation.loads=[];panel.refresh();assert.ok(container.textContent.includes(i18n.t('尚未观察到实际加载')));
+});
+
 test('cache locale switching preserves policies, pagination, raw names and scoped actions',async t=>{
     const {dom,container,i18n}=mount(t);let summaries=0,lists=0;
     const effectivePolicy={ttlMs:86400000,behavior:'cache',cdnProvider:'none',source:{ttlMs:'default'}};
