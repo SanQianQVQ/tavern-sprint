@@ -14,6 +14,9 @@ import { installWorldNamesPatch } from '../server/world-names.js';
 import { installCharacterBehaviorPatches } from '../server/character-behavior-patch.js';
 import { installPresetCatalogPatches } from '../server/preset-catalog-patch.js';
 import { installQuickReplyCatalogPatch } from '../server/quick-reply-catalog-patch.js';
+import { installStartupReadAheadPatch } from '../server/startup-read-ahead-patch.js';
+import { installBackgroundGalleryPatch } from '../server/background-gallery-patch.js';
+import { installCharacterWorkerPatch } from '../server/character-worker-patch.js';
 const root=process.argv[2];
 if(!root) {
     console.error('Usage: node tools/prepare-startup.js /absolute/path/to/SillyTavern\nStop SillyTavern before preparing source adapters, then start it normally with the TavernSprint server plugin enabled.');
@@ -32,6 +35,9 @@ if(!root) {
     outcomes.startupParallel=await installStartupParallelPatch(path.resolve(root));
     outcomes.characterBackground=await installCharacterBackgroundPatch(path.resolve(root));
     outcomes.characterPng=await installCharacterPngPatch(path.resolve(root));
+    outcomes.startupReadAhead=await installStartupReadAheadPatch(path.resolve(root));
+    outcomes.backgroundGalleryLazy=await installBackgroundGalleryPatch(path.resolve(root));
+    outcomes.characterWorker=await installCharacterWorkerPatch(path.resolve(root));
     outcomes.updates=await installUpdatePatches(path.resolve(root));
     console.log(JSON.stringify(outcomes,null,2));
     if(!outcomes.updates.supported || Object.values(outcomes).some(value=>value.failureKind==='error'))process.exitCode=1;

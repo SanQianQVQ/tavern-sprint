@@ -44,7 +44,8 @@ export function stripCharacterPngConsumers(source) {
 }
 export function stripCharacterPngPatch(source) {
     if (!source.includes('TavernSprint character PNG')) return source;
-    if (source.split(PATCH).length !== 2 || (source.split(EXPORT).length !== 2 && source.split(LEGACY_EXPORT).length !== 2)) throw new Error('Character PNG adapter was modified');
+    const exports = source.split(EXPORT).length - 1 + source.split(LEGACY_EXPORT).length - 1;
+    if (source.split(PATCH).length !== 2 || exports !== 1) throw new Error('Character PNG adapter was modified');
     const normalized = source.replace(PATCH, ORIGINAL).replace(EXPORT, '').replace(LEGACY_EXPORT, '');
     if (normalized.includes('TavernSprint character PNG')) throw new Error('Character PNG adapter was modified');
     return normalized;
@@ -54,24 +55,32 @@ async function inspect(root) {
     if (!stat.isFile()) throw new Error('Character PNG parser is not a regular file');
     const source = await fs.readFile(file, 'utf8'), normalized = stripCharacterPngPatch(source);
     if (normalized.split(ORIGINAL).length !== 2 || !supportsNativeCharacterPngParser(normalized) || !supportsNativeCharacterPngWriter(normalized)) throw new Error('Unsupported native character PNG parser');
-    return {file, stat, source, normalized};
+    // A different adapter may append its own export after ours. Keep an
+    // already validated capability in place instead of moving it on each install.
+    const replacement = source.includes(EXPORT) ? source : source.includes(LEGACY_EXPORT)
+        ? source.replace(LEGACY_EXPORT, EXPORT) : normalized.replace(ORIGINAL, PATCH) + EXPORT;
+    return {file, stat, source, replacement};
 }
 async function inspectConsumers(root) {
     const file = path.join(root, CHARACTER_PNG_CONSUMER_FILE), stat = await fs.lstat(file);
     if (!stat.isFile()) throw new Error('Character PNG consumers are not a regular file');
     const source = await fs.readFile(file, 'utf8'), normalized = stripCharacterPngConsumers(source);
-    let replacement = normalized;
+    // stripCharacterPngConsumers above validates every owned fragment. Reapply
+    // only those fragments while preserving the position of an existing export.
+    let replacement = source;
+    for (const record of characterPngConsumerRecords) replacement = replacement.replace(record.replacement, record.original);
     for (const record of characterPngConsumerRecords) {
-        if (replacement.split(record.original).length !== 2) throw new Error('Unsupported native character PNG consumer');
+        if (normalized.split(record.original).length !== 2) throw new Error('Unsupported native character PNG consumer');
         replacement = replacement.replace(record.original, record.replacement);
     }
-    return {file, stat, source, replacement: replacement + CONSUMER_EXPORT};
+    if (!source.includes(CONSUMER_EXPORT)) replacement += CONSUMER_EXPORT;
+    return {file, stat, source, replacement};
 }
 export async function installCharacterPngPatch(root) {
     try {
-        const target = await inspect(root), consumer = await inspectConsumers(root), replacement = target.normalized.replace(ORIGINAL, PATCH) + EXPORT;
+        const target = await inspect(root), consumer = await inspectConsumers(root);
         await atomicWrite(path.join(root, CHARACTER_PNG_RECORD), JSON.stringify({version: 2, file: CHARACTER_PNG_FILE, original: ORIGINAL, replacement: PATCH, export: EXPORT, consumer: {file: CHARACTER_PNG_CONSUMER_FILE, records: characterPngConsumerRecords, export: CONSUMER_EXPORT}}, null, 2));
-        if (target.source !== replacement) await atomicWrite(target.file, replacement, target.stat.mode);
+        if (target.source !== target.replacement) await atomicWrite(target.file, target.replacement, target.stat.mode);
         if (consumer.source !== consumer.replacement) await atomicWrite(consumer.file, consumer.replacement, consumer.stat.mode);
         return {supported: true, reason: ''};
     } catch (error) { return {supported: false, ...patchFailure(error), reason: error.code || error.message}; }
@@ -79,7 +88,7 @@ export async function installCharacterPngPatch(root) {
 export async function characterPngPatchStatus(root) {
     try {
         const target = await inspect(root), consumer = await inspectConsumers(root);
-        const supported = target.source.includes(EXPORT) && consumer.source === consumer.replacement;
+        const supported = target.source === target.replacement && consumer.source === consumer.replacement;
         return {supported, reason: supported ? '' : '角色 PNG 低分配读写与导出入口尚未完整安装'};
     } catch (error) { return {supported: false, reason: error.code || error.message}; }
 }
