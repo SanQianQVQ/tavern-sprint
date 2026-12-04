@@ -14,3 +14,36 @@ jobs:
       - run: node tools/check-public-files.mjs
       - run: npm ci
       - run: npm test
+      - run: docker pull node:22.23.2-bookworm-slim
+      - run: node --test tests/update-locks-docker.test.js
+        env:
+          TAVERN_SPRINT_DOCKER_TEST_IMAGE: node:22.23.2-bookworm-slim
+      - run: docker pull node:22-alpine
+      - run: node --test tests/update-locks-docker.test.js
+        env:
+          TAVERN_SPRINT_DOCKER_TEST_IMAGE: node:22-alpine
+      - name: Alpine installation without native build tools
+        run: |
+          docker run --rm --mount type=bind,src="$PWD",dst=/source,readonly node:22-alpine sh -c '
+            mkdir /test && cp /source/package*.json /test/ &&
+            cp -r /source/server /source/tests /source/tools /test/ && cd /test &&
+            npm ci --omit=dev --no-audit --no-fund &&
+            node --test --test-skip-pattern="direct CLI can replace" tests/update-locks.test.js'
+  lock-platforms:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            node: '22'
+          - os: macos-latest
+            node: '20'
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: node --test tests/update-locks.test.js
