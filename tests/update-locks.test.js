@@ -13,7 +13,14 @@ const exec = promisify(execFile);
 const cli = fileURLToPath(new URL('../tools/apply-update.js', import.meta.url));
 async function fixture(t) {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tavern-lock-'));
-    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const children = [];
+    t.after(async () => {
+        // Windows cannot delete a loaded native library. Stop owners before
+        // removing the immutable bundle that their processes have loaded.
+        for (const {child} of children) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+        await Promise.all(children.map(({ended}) => ended));
+        await fs.rm(root, {recursive:true, force:true});
+    });
     const pluginRoot = path.join(root, 'plugins/tavern-sprint');
     await fs.mkdir(pluginRoot, { recursive: true });
     await fs.mkdir(path.join(root, 'src'));
@@ -33,7 +40,7 @@ try {
     process.exit(1);
 }
 `);
-    return { root, pluginRoot, directory: path.join(root, '.tavern-sprint-updates') };
+    return { root, pluginRoot, children, directory: path.join(root, '.tavern-sprint-updates') };
 }
 async function start(t, f, env = {}, file = 'host.mjs') {
     const child = spawn(process.execPath, [file], { cwd: f.root, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
@@ -41,7 +48,7 @@ async function start(t, f, env = {}, file = 'host.mjs') {
     child.stdout.on('data', chunk => { output += chunk; });
     child.stderr.on('data', chunk => { output += chunk; });
     const ended = once(child, 'exit');
-    t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); await ended; });
+    f.children.push({child, ended});
     const result = await Promise.race([once(child, 'message').then(([value]) => value), ended.then(() => ({error:output}))]);
     return { child, ended, result };
 }
