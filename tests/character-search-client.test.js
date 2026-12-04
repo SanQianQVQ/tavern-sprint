@@ -70,3 +70,15 @@ test('ready redraws verify the current generation without repeating full-card wo
  generation='g2';assert.equal(await bridge.prepare(one,characters,true,{}),true);assert.equal(reads,4);assert.equal(fences,4);
  bridge.dispose();await coordinator.dispose();
 });
+
+test('localized search failures retain HTTP status and use a localized escaped toast',async()=>{
+ const {createI18n}=await import('../frontend/i18n.js');const fs=await import('node:fs/promises');
+ const toasts=[],globals={toastr:{error:(...args)=>toasts.push(args)}};
+ const localization=createI18n({globals,loadLocale:async code=>JSON.parse(await fs.readFile(new URL(`../frontend/locales/${code}.json`,import.meta.url),'utf8'))});
+ await localization.setLanguage('en');
+ const bridge=api.createCharacterSearch({globals,translate:localization.t,getTagsList:()=>[],fetchImpl:async()=>new Response('',{status:500})});
+ await assert.rejects(bridge.prepare(filter('secret query'),cards(),true,{}),error=>{
+  assert.equal(error.status,500);assert.match(error.message,/500/);assert.doesNotMatch(error.message,/[\u3400-\u9fff]/u);return true;
+ });
+ assert.doesNotMatch(toasts[0][1],/[\u3400-\u9fff]/u);assert.deepEqual(toasts[0][2],{escapeHtml:true});
+});
