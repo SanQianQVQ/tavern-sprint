@@ -1,7 +1,7 @@
+import { getI18n } from './i18n.js';
 import { activateCharacterSearch } from './character-search.js';
 const KEY = '__tavernSprintCharacterBackground';
 const API = '/api/plugins/tavern-sprint/catalog/characters';
-const failure = message => new Error(`角色后台索引：${message}`);
 const validId = id => typeof id === 'string' && id.endsWith('.png') && !/[\/\\\0]/.test(id);
 
 /** Establish the phase boundary before any extension initialization. */
@@ -56,7 +56,10 @@ export async function prepareCharacterBackground({ globals = globalThis } = {}) 
         if (url.origin === globals.location.origin && ['/api/users/login', '/api/users/logout'].includes(url.pathname) && response.ok) gate.dispose();
         return response;
     } : null;
-    const cleanup = () => { globals.removeEventListener?.('pagehide', gate.dispose); if (watchedFetch && globals.fetch === watchedFetch) globals.fetch = originalFetch; };
+    const cleanup = () => { unsubscribe(); globals.removeEventListener?.('pagehide', gate.dispose); if (watchedFetch && globals.fetch === watchedFetch) globals.fetch = originalFetch; };
+    const i18n = getI18n(globals);
+    const unsubscribe = i18n.subscribe(() => { gate.listVersion = null; if (gate.panel) showProgress(gate, globals); });
+    void i18n.setLanguage(i18n.preference).catch(error => globals.console?.warn('[TavernSprint] Language pack unavailable', error));
     if (watchedFetch) globals.fetch = watchedFetch;
     globals.addEventListener?.('pagehide', gate.dispose, { once: true });
     globals[KEY] = gate;
@@ -72,14 +75,15 @@ export function deferCharacterExtensions(resume, { globals = globalThis } = {}) 
 }
 
 function showProgress(gate, globals) {
+    const i18n = getI18n(globals), t = i18n.t;
     const document = globals.document;
     if (!document) return;
     if (!gate.panel) {
         const panel = document.createElement('section'); panel.id = 'tavern-sprint-character-background';
         panel.style.cssText = 'padding:10px;margin:6px;border:1px solid currentColor;border-radius:6px;';
         const status = document.createElement('p'); status.setAttribute('role', 'status');
-        const details = document.createElement('details'), title = document.createElement('summary'); title.textContent = '按角色文件优先准备';
-        const search = document.createElement('input'); search.className = 'text_pole'; search.style.width = '100%'; search.placeholder = '搜索角色文件名'; search.setAttribute('aria-label', '搜索尚未准备的角色文件');
+        const details = document.createElement('details'), title = document.createElement('summary'); title.textContent = t('按角色文件优先准备');
+        const search = document.createElement('input'); search.className = 'text_pole'; search.style.width = '100%'; search.placeholder = t('搜索角色文件名'); search.setAttribute('aria-label', t('搜索尚未准备的角色文件'));
         const list = document.createElement('div'); details.append(title, search, list); panel.append(status, details);
         (document.querySelector('#right-nav-panel') || document.body).prepend(panel);
         gate.panel = panel; gate.statusText = status; gate.pendingList = list; gate.pendingSearch = search;
@@ -89,7 +93,7 @@ function showProgress(gate, globals) {
         const banner = document.createElement('div'); banner.id = 'tavern-sprint-character-status';
         banner.style.cssText = 'display:flex;align-items:center;gap:.6rem;flex:0 0 auto;padding:.55rem .8rem;border-bottom:1px solid var(--SmartThemeBorderColor,#485362);background:var(--SmartThemeBlurTintColor,#202732);color:var(--SmartThemeBodyColor,#d6dce6);font-size:.9em;line-height:1.4;';
         const text = document.createElement('span'); text.style.cssText = 'flex:1;min-width:0;overflow-wrap:anywhere;';
-        const button = document.createElement('button'); button.type = 'button'; button.className = 'menu_button'; button.textContent = '查看进度';
+        const button = document.createElement('button'); button.type = 'button'; button.className = 'menu_button'; button.textContent = t('查看进度');
         button.style.cssText = 'flex:0 0 auto;width:auto;margin:0;padding:.4rem .6rem;';
         button.setAttribute('aria-controls', 'tavern-sprint-character-background');
         for (const type of ['mousedown', 'touchstart']) button.addEventListener(type, event => event.stopPropagation());
@@ -109,12 +113,20 @@ function showProgress(gate, globals) {
         (document.querySelector('#sheld') || document.body).prepend(banner);
         gate.banner = banner; gate.bannerText = text;
     }
+    gate.panel.lang = i18n.locale; gate.panel.dir = i18n.direction;
+    gate.panel.querySelector('summary').textContent = t('按角色文件优先准备');
+    gate.pendingSearch.placeholder = t('搜索角色文件名');
+    gate.pendingSearch.setAttribute('aria-label', t('搜索尚未准备的角色文件'));
+    if (gate.banner) {
+        gate.banner.lang = i18n.locale; gate.banner.dir = i18n.direction;
+        gate.banner.querySelector('button').textContent = t('查看进度');
+    }
     const count = `${gate.progress?.done ?? 0}/${gate.progress?.total ?? '…'}`;
-    gate.statusText.textContent = gate.error || (gate.notice ? `${gate.notice}。` : '') + (gate.complete ? (gate.startupFinished ? '角色目录已完整加载，扩展已启动。' : '角色目录已完整加载，正在启动扩展。') : `后台准备角色 ${count}。当前已准备角色可以聊天；列表和搜索尚未完整，扩展将在目录完成后自动启动。`);
+    gate.statusText.textContent = t(gate.error) || (gate.notice ? t`${t(gate.notice)}。` : '') + (gate.complete ? (gate.startupFinished ? t('角色目录已完整加载，扩展已启动。') : t('角色目录已完整加载，正在启动扩展。')) : t`后台准备角色 ${count}。当前已准备角色可以聊天；列表和搜索尚未完整，扩展将在目录完成后自动启动。`);
     if (gate.startupFinished) gate.banner?.remove();
     else if (gate.banner) {
         gate.banner.dataset.state = gate.error ? 'error' : 'building';
-        const text = gate.error || (gate.complete ? '目录已就绪 · 正在启动扩展' : `角色准备 ${count} · 扩展稍后自动启动`);
+        const text = t(gate.error) || (gate.complete ? t('目录已就绪 · 正在启动扩展') : t`角色准备 ${count} · 扩展稍后自动启动`);
         if (gate.bannerText.textContent !== text) gate.bannerText.textContent = text;
     }
     const text = gate.pendingSearch.value.toLocaleLowerCase();
@@ -127,7 +139,7 @@ function showProgress(gate, globals) {
     for (const id of gate.inventory ?? []) {
         if (gate.hasCharacter(id) || !id.toLocaleLowerCase().includes(text)) continue;
         if (shown++ === 50) break;
-        const button = document.createElement('button'); button.type = 'button'; button.className = 'menu_button'; button.textContent = `准备文件：${id}`;
+        const button = document.createElement('button'); button.type = 'button'; button.className = 'menu_button'; button.textContent = t`准备文件：${id}`;
         button.addEventListener('click', async () => {
             button.disabled = true;
             try { await gate.ensure([id]); await gate.hooks.open(id); }
@@ -140,6 +152,8 @@ function showProgress(gate, globals) {
 
 /** Returns only genuine summaries. The native consumer explicitly attaches the partial phase. */
 export async function readBackgroundCharacterCatalog(init, { globals = globalThis, fetchImpl = globals.fetch, currentAvatar } = {}) {
+    const t = getI18n(globals).t;
+    const failure = message => new Error(t`角色后台索引：${t(message)}`);
     const gate = globals[KEY];
     if (!gate || gate.complete) return null;
     const signal = gate.controller.signal;
@@ -211,7 +225,7 @@ export async function readBackgroundCharacterCatalog(init, { globals = globalThi
     async function request(finalize = false) {
         check();
         const response = await fetchImpl(`${API}/bootstrap`, { ...init, method: 'POST', body: JSON.stringify({ priorityIds: [...pending].slice(0, 100), limit: 12, offset, inventoryVersion: gate.inventoryVersion, finalize }), signal, cache: 'no-store', redirect: 'error' });
-        check(); if (!response.ok) throw failure(`读取失败 (${response.status})`);
+        check(); if (!response.ok) throw failure(t`读取失败 (${response.status})`);
         const payload = await response.json(); check(); const changed = receive(payload);
         return { response, changed };
     }
