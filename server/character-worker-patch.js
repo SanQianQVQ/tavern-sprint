@@ -41,7 +41,9 @@ async function inspect(root) {
     if (!stat.isFile()) throw new Error('Character worker consumer is not a regular file');
     const source = await fs.readFile(file, 'utf8'), normalized = stripCharacterWorkerPatch(source);
     if (normalized.split(ORIGINAL).length !== 2) throw new Error('Native single-character route is not supported');
-    return { file, stat, source, replacement: normalized.replace(ORIGINAL, REPLACEMENT) + EXPORT };
+    // stripCharacterWorkerPatch already checked the exact hook and single
+    // capability export. Other adapters may append after it; do not reorder them.
+    return { file, stat, source, replacement: source.includes(EXPORT) ? source : normalized.replace(ORIGINAL, REPLACEMENT) + EXPORT };
 }
 export async function installCharacterWorkerPatch(root) {
     try {
