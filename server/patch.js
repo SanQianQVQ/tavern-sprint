@@ -13,6 +13,9 @@ import { removeCharacterBehaviorPatches } from './character-behavior-patch.js';
 import { removeWorldNamesPatch } from './world-names.js';
 import { removeChatIndexPatch } from './chat-index-patch.js';
 import { removeStartupPatches } from './startup-patch.js';
+import { removeStartupReadAheadPatch } from './startup-read-ahead-patch.js';
+import { removeBackgroundGalleryPatch } from './background-gallery-patch.js';
+import { removeCharacterWorkerPatch } from './character-worker-patch.js';
 import { randomUUID } from 'node:crypto';
 import { QR_FILE, QR_ORIGINAL, QR_PATCHED, QR_PREVIOUS, quickReplyAdapter } from './quick-replies.js';
 
@@ -74,6 +77,9 @@ export async function installQuickReplyPatch(root) {
     }
 }
 export async function removePatch(root, {preserveUpdater = false} = {}) {
+    await removeStartupReadAheadPatch(root);
+    await removeBackgroundGalleryPatch(root);
+    await removeCharacterWorkerPatch(root);
     await removeCharacterBackgroundPatch(root);
     await removeCharacterPngPatch(root);
     await removeCompressionPatch(root);

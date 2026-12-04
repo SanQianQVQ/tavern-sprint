@@ -54,6 +54,20 @@ export function featureStatus({ name, draft, saved, boot, capability = {}, runti
         try { globals.__tavernSprintQuickReplies.check(); return { state: 'active', label: t('正文按需读取中') }; } catch { /* disposed runtime */ }
     }
     if (name === 'startupParallel' && globals.__tavernSprintStartupParallel?.started > 0) return { state: 'active', label: t('本页已并发预取') };
+    if (name === 'startupReadAhead' && globals.__tavernSprintStartupReadAhead?.started > 0) {
+        return globals.__tavernSprintStartupReadAhead.failed > 0
+            ? { state:'unavailable', label:t('启动预取发生错误') } : { state:'active', label:t('本页已预取启动资料') };
+    }
+    if (name === 'backgroundGalleryLazy') {
+        const gallery = globals.__tavernSprintBackgroundGallery?.snapshot?.();
+        if (gallery && !gallery.disposed) return { state:'active', label:gallery.deferred ? t('图库等待首次使用') : t('图库已构建') };
+    }
+    if (name === 'extensionInitTasks') {
+        const tasks = globals.tavernSprintInit?.snapshot?.();
+        if (tasks?.enabled && !tasks.disposed) return tasks.panels.length || tasks.tasks.length
+            ? { state:'active', label:t`已注册 ${tasks.panels.length} 个面板 · ${tasks.tasks.length} 个运行任务` }
+            : { state:'ready', label:t('已就绪 · 等待扩展注册') };
+    }
     if (['corePreload', 'extensionPreload'].includes(name)) {
         if (preload?.error) return { state: 'unavailable', label: t('本页预加载失败') };
         const phase = preload?.[name === 'corePreload' ? 'core' : 'extensions'];

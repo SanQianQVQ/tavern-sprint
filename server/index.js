@@ -33,6 +33,10 @@ import { EntityCatalogRegistry, ENTITY_COLLECTIONS } from './entity-catalog.js';
 import { installCharacterCatalogPatch, characterCatalogPatchStatus } from './character-catalog-patch.js';
 import { installChatIndexPatch, chatIndexCapability, createChatIndexRegistry } from './chat-index-patch.js';
 import { ModuleAnalysis, safeFile, extensionEntries, buildGraph, buildStyleGraph } from './graph.js';
+import { installStartupReadAheadPatch, startupReadAheadPatchStatus, STARTUP_READ_AHEAD_PATCH_FILES } from './startup-read-ahead-patch.js';
+import { installBackgroundGalleryPatch, backgroundGalleryPatchStatus, BACKGROUND_GALLERY_PATCH_FILES } from './background-gallery-patch.js';
+import { installCharacterWorkerPatch, characterWorkerPatchStatus, characterWorkerCapability, createCharacterReadRegistry, CHARACTER_WORKER_FILES } from './character-worker-patch.js';
+import { createHeavyTaskScheduler } from './heavy-task-scheduler.js';
 
 export { installPatch, removePatch };
 export const info = {id:'tavern-sprint', name:'TavernSprint', description:'酒馆性能优化'};
@@ -42,6 +46,7 @@ const PLUGIN_VERSION = '0.1.5';
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const assetNames = ['frontend/i18n.js', ...['en','zh-CN','zh-TW','hi','es','ar','fr','bn','pt','id','ur','ru'].map(locale => `frontend/locales/${locale}.json`), 'frontend/cache-capabilities.js','frontend/asset-cache.js','frontend/private-data.js','frontend/private-store.js','frontend/early.js','frontend/startup-parallel.js','frontend/runtime.js','frontend/transport.js','frontend/config.js','frontend/startup.js','frontend/character-catalog.js','frontend/character-background.js','frontend/character-search.js','frontend/entity-catalog.js','frontend/preset-catalog.js','frontend/quick-reply-catalog.js','frontend/baibai-sortable-cleanup.js','shared/features.js'];
 function badRequest(message) { return Object.assign(new Error(message), {status:400}); }
+assetNames.push('frontend/startup-read-ahead.js', 'frontend/background-gallery.js', 'frontend/extension-init-tasks.js');
 function validateConfig(input) {
     if (!input || typeof input !== 'object' || Array.isArray(input) || !input.providers || typeof input.providers !== 'object' || Array.isArray(input.providers)) throw badRequest('providers must be an object');
     const result = defaultProviders();
@@ -67,6 +72,10 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
     const cacheRoot = path.resolve(dataRoot, '_cache', 'tavern-sprint');
     const caches = Object.fromEntries(['entities', 'characters', 'chat-lines'].map(name => [name, path.join(cacheRoot, name)]));
     const cacheIssues = {};
+    const heavyTasks = createHeavyTaskScheduler();
+    const heavyTaskUsers = new Set();
+    const schedule = (task, options = {}) => options.directories?.root && heavyTaskUsers.has(path.resolve(options.directories.root))
+        ? heavyTasks.run(task, options) : task();
     await Promise.all(Object.entries(caches).map(async ([name, directory]) => {
         try {
             await fs.mkdir(directory, {recursive:true, mode:0o700});
@@ -103,6 +112,7 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
     await installPresetCatalogPatches(root);
     await installQuickReplyCatalogPatch(root);
     await installCharacterPngPatch(root);
+    await installCharacterWorkerPatch(root);
     const startupAdapters = await loadStartupAdapters(root);
     // Readers are module instances loaded at service startup. A later source edit
     // must not label their old projection with a new on-disk revision.
@@ -110,20 +120,23 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
     const entityProjection = await loadEntityProjectionAdapter(root);
     const chatInstalled = await installChatIndexPatch(root);
     const backgroundInstalled = await installCharacterBackgroundPatch(root);
+    await installStartupReadAheadPatch(root);
+    await installBackgroundGalleryPatch(root);
     let summaryWorker, summaryWorkerRevision, summaryWorkerReason = backgroundInstalled.reason;
     if (backgroundInstalled.supported) {
         try {
             if (loadedProjection.error) throw loadedProjection.error;
             summaryWorkerRevision = loadedProjection.revision;
-            summaryWorker = await createCharacterSummaryWorker({root});
+            summaryWorker = await createCharacterSummaryWorker({root, schedule});
         } catch (error) {
             summaryWorkerReason = `后台解析工作线程不可用 (${error.code || error.name})`;
         }
     }
     const chatRegistry = createChatIndexRegistry({cacheRoot:caches['chat-lines']});
     const pngRegistry = createCharacterPngRegistry();
-    const entityRegistry = new EntityCatalogRegistry({cacheRoot:caches.entities, qrSaveId:entityProjection.qrSaveId, projectionRevision:entityProjection.revision});
-    const privateData = createPrivateDataService({worldId:privateAdapter.worldId,entityCatalog:(user,collection)=>entityRegistry.forUser(user,collection)});
+    const entityRegistry = new EntityCatalogRegistry({cacheRoot:caches.entities, qrSaveId:entityProjection.qrSaveId, projectionRevision:entityProjection.revision, schedule});
+    const privateData = createPrivateDataService({worldId:privateAdapter.worldId,entityCatalog:(user,collection)=>entityRegistry.forUser(user,collection), schedule});
+    const characterReads = createCharacterReadRegistry({readCharacter:async (user, id, options) => (await catalog(user)).readSerialized(id, options)});
     const catalogs = new Map();
     const searchCoordinator = createCharacterSearchCoordinator();
     let disposed = false;
@@ -140,6 +153,7 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
                 return new CharacterCatalog({directories:user.directories,cacheRoot:caches.characters,
                     readCharacter:startupAdapters.charactersModule?.tavernSprintReadCharacterFresh,
                     readSummary:summaryWorker && adapterRevision === summaryWorkerRevision ? summaryWorker.readSummary : undefined,
+                    readFull:summaryWorker && adapterRevision === summaryWorkerRevision ? summaryWorker.readCharacter : undefined,
                     adapterRevision});
             })();
             catalogs.set(key,pending);
@@ -174,6 +188,10 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
         const backgroundConsumer = await characterBackgroundPatchStatus(root);
         const pngCapability = await characterPngCapability(root,await characterPngPatchStatus(root)).catch(error=>({supported:false,reason:`角色 PNG 读取模块无法载入 (${error.code || error.name})`}));
         const workerChanged = Boolean(summaryWorker) && summaryWorkerRevision !== await characterSummaryRevision(root);
+        const workerConsumer = characterWorkerCapability(await characterWorkerPatchStatus(root), startupAdapters.charactersModule);
+        const workerCapability = cacheIssues.characters || (!workerConsumer.supported ? workerConsumer
+            : !summaryWorker || workerChanged ? {supported:false, requiresRestart:workerChanged, reason:workerChanged ? '角色解析规则已变更；需要重启酒馆服务器' : summaryWorkerReason}
+                : {supported:true, reason:''});
         const backgroundSupported = catalogSupported && backgroundConsumer.supported && pngCapability.supported && Boolean(summaryWorker) && !workerChanged;
         const backgroundReason = !backgroundConsumer.supported ? backgroundConsumer.reason
             : !pngCapability.supported ? pngCapability.reason
@@ -201,6 +219,11 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
         return {version:PLUGIN_VERSION , baseline:JSON.parse(pkg).version, settingsSave:await settingsSavePatchStatus(root), macroText:await macroTextPatchStatus(root), characterPng:pngCapability, capabilities:{
             ...await startupCapabilities(root,startupAdapters,startupInstalled),
             startupParallel:await startupParallelPatchStatus(root),
+            startupReadAhead:await startupReadAheadPatchStatus(root),
+            backgroundGalleryLazy:await backgroundGalleryPatchStatus(root),
+            characterWorker:workerCapability,
+            heavyTaskBudget:{supported:true, reason:''},
+            extensionInitTasks:{supported:core, reason:core ? '' : '早期入口尚未安装'},
             worldCache, presetCache:presetCapability,
             ...Object.fromEntries(['assetCache','silencePreload','littleWhiteBoxPreload','externalAssetCache'].map(name=>[name,{supported:core && staticMapping.supported,reason:!core?'早期入口尚未安装':staticMapping.reason}])),
             presetLazy:presetCapability,
@@ -224,6 +247,8 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
         'node_modules/fuse.js/package.json','src/character-card-parser.js','src/util.js','src/endpoints/worldinfo.js',
         'node_modules/lodash/package.json','node_modules/png-chunks-extract/package.json','node_modules/png-chunk-text/package.json',
         ...CHARACTER_BACKGROUND_FILES, ...PRESET_CATALOG_PATCH_FILES, ...QUICK_REPLY_PATCH_FILES, ...MACRO_TEXT_PATCH_FILES, ...STARTUP_PARALLEL_PATCH_FILES,
+        ...STARTUP_READ_AHEAD_PATCH_FILES, ...BACKGROUND_GALLERY_PATCH_FILES,
+        ...CHARACTER_WORKER_FILES,
     ].map(file=>path.join(root,file)).concat(entityProjection.files,staticRouting.files,['character-summary-worker-thread.js','character-png-reader.js'].map(file=>path.join(packageRoot,'server',file))),evaluateStatus);
     capabilityCache.files = [...new Set(capabilityCache.files)];
     const status = () => capabilityCache.get();
@@ -247,6 +272,12 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
             await atomicWrite(path.join(user.directories.root,'tavern-sprint.json'), JSON.stringify({providers},null,2));
         }
         chatRegistry.configure(user,providers.chatIndex==='tavern' && capabilities.chatIndex.supported);
+        const userRoot = path.resolve(user.directories.root);
+        const realUserRoot = await fs.realpath(userRoot);
+        for (const root of [userRoot, realUserRoot]) {
+            if (providers.heavyTaskBudget === 'tavern') heavyTaskUsers.add(root); else heavyTaskUsers.delete(root);
+        }
+        characterReads.configure(user, providers.characterWorker === 'tavern' && capabilities.characterWorker.supported);
         if (user.directories.characters) pngRegistry.configure(user,current.characterPng.supported && ['characterCatalog','characterStreaming'].some(feature=>providers[feature]==='tavern' && capabilities[feature].supported));
         return {providers, reasons, ...current, privateData:{scope:await privateDataScope(user)}, compression:compression.status(user)};
     }
@@ -273,6 +304,8 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
     }
     async function dispose() {
         disposed = true;
+        characterReads.dispose();
+        const heavyCleanup = heavyTasks.dispose();
         staticAssets.dispose();
         await privateData.dispose();
         await compression.dispose();
@@ -283,6 +316,8 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
         // Mark every catalog stopped before terminating its in-flight parser.
         // Do not wait for a stalled worker before reaching terminate().
         await Promise.all([...catalogCleanup, summaryWorker?.dispose()]);
+        await heavyCleanup;
+        heavyTaskUsers.clear();
         chatRegistry.dispose();pngRegistry.dispose();catalogs.clear();
     }
     const search=(catalog,input,options)=>{
@@ -290,12 +325,14 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
         return searchAdapter.search(catalog,input,options);
     };
     return {status, getConfig, saveConfig, plan, analysis, compression, staticAssets, privateData, quickReplies:readQuickReplies, startupAdapters, catalog, chatRegistry, pngRegistry,
+        characterReads, heavyTasks,
         entityCatalog:(user,collection)=>entityRegistry.forUser(user,collection), dispose, search};
 }
 export async function init(router) {
     const service = await createService(process.cwd());
     service.chatRegistry.attach();
     service.pngRegistry.attach();
+    service.characterReads.attach();
     activeService=service;
     // ST mounts plugins after authentication and CSRF. Also require the authenticated
     // directory context here so no route can accidentally run with a shared user.
@@ -387,7 +424,7 @@ export async function init(router) {
         const config=await service.getConfig(req.user);
         if(config.providers.characterCatalog!=='tavern' || !config.capabilities.characterCatalog.supported
             || (background && config.capabilities.characterCatalog.background !== true)) return res.status(503).json({code:'CATALOG_DISABLED'});
-        return action(await service.catalog(req.user),req,res);
+        return action(await service.catalog(req.user),req,res,config);
     });
     router.get('/catalog/characters/status',catalogRoute(async(catalog,_req,res)=>res.json(await catalog.status())));
     router.post('/catalog/characters/bootstrap',catalogRoute(async(catalog,req,res)=>res.json(await catalog.bootstrap(req.body)),{background:true}));
@@ -404,7 +441,17 @@ export async function init(router) {
             if(!res.destroyed)return res.status(result.status).json(result.body);
         }finally{res.off('close',onClose);}
     }));
-    router.post('/catalog/characters/get',catalogRoute(async(catalog,req,res)=>res.json(await catalog.get(req.body?.id))));
+    router.post('/catalog/characters/get',catalogRoute(async(catalog,req,res,config)=>{
+        if (config.providers.characterWorker !== 'tavern') return res.json(await catalog.get(req.body?.id));
+        const controller = new AbortController();
+        const onClose = () => { if (!res.writableEnded) controller.abort(); };
+        res.once('close', onClose);
+        try {
+            if (req.aborted || res.destroyed) controller.abort();
+            const body = await catalog.getSerialized(req.body?.id, {signal:controller.signal});
+            if (!res.destroyed) return res.type('application/json').send(body);
+        } finally { res.off('close', onClose); }
+    }));
     router.get('/bootstrap.js',(_req,res) => res.type('application/javascript').send('import("/api/plugins/tavern-sprint/assets/frontend/early.js").catch(error => console.warn("TavernSprint early start failed", error));'));
     for (const asset of assetNames) router.get(`/assets/${asset}`,(_req,res) => res.sendFile(path.join(packageRoot,asset)));
 }

@@ -53,3 +53,31 @@ test('repeated real 8 MiB card projections fit a 256 MiB heap without retaining 
   const metrics=JSON.parse(written.trim());assert.ok(metrics.maxRssBytes<768*1024*1024,`Repeated PNG export peak ${metrics.maxRssBytes}`);t.diagnostic(`PNG export bytes ${metrics.exportBytes}; peak RSS ${metrics.maxRssBytes}`);
  });
 });
+
+test('full native card projection shares the worker and preserves full JSON, world book and live chat stats', {skip:!process.env.SILLYTAVERN_ROOT}, async t => {
+    const root=process.env.SILLYTAVERN_ROOT, dir=await fs.mkdtemp(path.join(os.tmpdir(),'full-character-worker-'));
+    t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+    const directories={root:dir,characters:path.join(dir,'characters'),chats:path.join(dir,'chats'),worlds:path.join(dir,'worlds')};
+    await Promise.all(Object.values(directories).slice(1).map(value=>fs.mkdir(value)));
+    const parser=await import(pathToFileURL(path.join(root,'src/character-card-parser.js')).href), image=await fs.readFile(path.join(root,'public/img/ai4.png'));
+    const card={spec:'chara_card_v3',spec_version:'3.0',chat:'Existing',data:{name:'Full native',description:'x'.repeat(8*1024*1024),personality:'retained',scenario:'scene',first_mes:'hello',mes_example:'example',creator_notes:'note',tags:['kept'],extensions:{fav:true,custom:{retained:7}},character_book:{name:'Embedded',entries:[]}}};
+    const text=JSON.stringify(card);
+    await fs.writeFile(path.join(directories.characters,'full.png'),parser.write(image,text));
+    await fs.mkdir(path.join(directories.chats,'full'));
+    await fs.writeFile(path.join(directories.chats,'full','saved.jsonl'),'a chat\n');
+    const worker=await api.createCharacterSummaryWorker({root});t.after(()=>worker.dispose());
+    assert.equal(typeof worker.readCharacter,'function');
+    const full=await worker.readCharacter('full.png',directories), summary=await worker.readSummary('full.png',directories);
+    assert.equal(full.workerThreadId,summary.workerThreadId);
+    const value=JSON.parse(Buffer.from(full.serialized).toString());
+    assert.equal(value.shallow,undefined);assert.equal(value.avatar,'full.png');assert.equal(value.name,'Full native');
+    assert.equal(value.description,card.data.description);assert.deepEqual(value.data,card.data);
+    assert.equal(value.json_data,text);assert.equal(value.chat,'Existing');assert.equal(value.chat_size,7);
+    assert.ok(value.date_last_chat>0);assert.ok(value.date_added>0);
+    await fs.writeFile(path.join(directories.chats,'full','saved.jsonl'),'updated chat\n');
+    assert.equal(JSON.parse(Buffer.from((await worker.readCharacter('full.png',directories)).serialized)).chat_size,13);
+    await fs.writeFile(path.join(directories.characters,'bad.png'),'not a png');
+    await assert.rejects(worker.readCharacter('bad.png',directories),error=>error.nativeProjection===true);
+    const abort=new AbortController();abort.abort();
+    await assert.rejects(worker.readCharacter('full.png',directories,{signal:abort.signal}),{name:'AbortError'});
+});

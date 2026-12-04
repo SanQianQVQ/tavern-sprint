@@ -66,3 +66,21 @@ test('character background status distinguishes partial usability, completion an
     assert.deepEqual(status({phase:'complete',complete:true}), {state:'active',label:'角色目录已完整加载 · 正文按需读取'});
     assert.deepEqual(status({phase:'error',error:'磁盘读取失败'}), {state:'unavailable',label:'磁盘读取失败'});
 });
+
+test('startup pipeline experiments require an explicit provider choice', async () => {
+    const { FEATURES, defaultProviders } = await import('../shared/features.js');
+    for (const name of ['startupReadAhead', 'backgroundGalleryLazy', 'characterWorker', 'heavyTaskBudget', 'extensionInitTasks']) {
+        assert.equal(FEATURES[name]?.experimental, true, name);
+        assert.equal(defaultProviders()[name], 'native', name);
+        assert.equal(normalizeProviders({}, {})[name], 'native', name);
+        assert.equal(normalizeProviders({[name]:'tavern'}, {[name]:{supported:false}})[name], 'native', name);
+    }
+});
+
+test('startup task status reflects observed work and registered extension tasks', () => {
+    const base = { draft:'tavern', saved:'tavern', boot:'tavern', capability:{supported:true} };
+    assert.equal(featureStatus({...base,name:'startupReadAhead',globals:{__tavernSprintStartupReadAhead:{started:3,completed:3,failed:0}}}).state, 'active');
+    assert.equal(featureStatus({...base,name:'backgroundGalleryLazy',globals:{__tavernSprintBackgroundGallery:{snapshot:()=>({deferred:true,materialized:false,disposed:false})}}}).state, 'active');
+    assert.equal(featureStatus({...base,name:'extensionInitTasks',globals:{tavernSprintInit:{snapshot:()=>({enabled:true,settled:true,disposed:false,panels:[],tasks:[]})}}}).label, '已就绪 · 等待扩展注册');
+    assert.equal(featureStatus({...base,name:'extensionInitTasks',globals:{tavernSprintInit:{snapshot:()=>({enabled:true,settled:true,disposed:false,panels:[{id:'sample',state:'waiting'}],tasks:[]})}}}).state, 'active');
+});

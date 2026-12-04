@@ -30,10 +30,10 @@ export async function privateDataScope(user) {
     return createHash('sha256').update(JSON.stringify([root, String(stat.dev), String(stat.ino), String(stat.birthtimeNs), user.profile?.handle, user.profile?.created])).digest('hex');
 }
 
-export function createPrivateDataService({ worldId, entityCatalog, onBodyRead = () => {}, beforeBodyRead = async () => {} }) {
+export function createPrivateDataService({ worldId, entityCatalog, schedule, onBodyRead = () => {}, beforeBodyRead = async () => {} }) {
     const lifetime = new AbortController(), queue = [], jobs = new Set();
     let activeBodies = 0;
-    async function runBody(task, signal) {
+    async function runBody(task, signal, directories) {
         signal.throwIfAborted();
         if (activeBodies < 2) activeBodies++;
         else {
@@ -48,7 +48,7 @@ export function createPrivateDataService({ worldId, entityCatalog, onBodyRead = 
                 queue.push(entry); signal.addEventListener('abort', cancel, { once: true });
             });
         }
-        try { signal.throwIfAborted(); return await task(); }
+        try { signal.throwIfAborted(); return await (schedule ? schedule(task, { signal, priority: true, directories }) : task()); }
         finally {
             const next = queue.shift();
             if (next) { next.cleanup(); next.resolve(); } else activeBodies--;
@@ -103,7 +103,7 @@ export function createPrivateDataService({ worldId, entityCatalog, onBodyRead = 
         if (stat.size > BigInt(MAX_BODY)) return { scope, bypass: true };
         // Revision-only hits do not wait behind large body parsing. Recheck after
         // admission so a queued request does not read a superseded file revision.
-        if (!admitted) return runBody(() => worldRead(user, input, signal, true), signal);
+        if (!admitted) return runBody(() => worldRead(user, input, signal, true), signal, user.directories);
         const validFolder = async () => {
             const current = await fs.lstat(directory);
             if (!current.isDirectory() || current.isSymbolicLink() || `${current.dev}:${current.ino}` !== folderIdentity || await fs.realpath(directory) !== directory) throw fail(403, 'UNSAFE_WORLD_PATH');

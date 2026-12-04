@@ -70,6 +70,11 @@ export function createI18n({ globals = globalThis, loadLocale = async locale => 
             bindings.set(node, { render, attribute: null });
             node.textContent = render();
         },
+        bindAttribute(element, attribute, render) {
+            const record = { element, attribute, render };
+            bindings.set(record, record);
+            element.setAttribute(attribute, render());
+        },
         translateTree(root) {
             const walker = root.ownerDocument.createTreeWalker(root, 4);
             while (walker.nextNode()) {
@@ -82,11 +87,14 @@ export function createI18n({ globals = globalThis, loadLocale = async locale => 
                 for (const attribute of ['title', 'aria-label', 'placeholder']) {
                     if (!element.hasAttribute(attribute)) continue;
                     const source = element.getAttribute(attribute);
-                    // Attribute bindings are separate from a node's text binding.
-                    const record = { element, attribute, render: () => t(source) };
-                    bindings.set(record, record);
-                    element.setAttribute(attribute, record.render());
+                    instance.bindAttribute(element, attribute, () => t(source));
                 }
+            }
+        },
+        releaseTree(root) {
+            for (const [key, binding] of bindings) {
+                const node = binding.element || key;
+                if (node === root || root.contains(node)) bindings.delete(key);
             }
         },
         refresh() {
