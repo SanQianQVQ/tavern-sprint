@@ -362,3 +362,19 @@ test('native PNG optimization follows the authenticated user character provider 
     assert.equal(globalThis[Symbol.for('tavern-sprint.character-png-reader')], undefined);
     assert.equal(await service.pngRegistry.read(file), undefined);
 });
+
+test('new startup experiments are persisted off and incompatible host adapters cannot be enabled', async t => {
+    const f = await fixture(t);
+    const service = await api.createService(f.root);
+    t.after(() => service.dispose());
+    const config = await service.getConfig(f.user);
+    for (const name of ['startupReadAhead', 'backgroundGalleryLazy', 'characterWorker', 'heavyTaskBudget', 'extensionInitTasks']) {
+        assert.equal(config.providers[name], 'native', name);
+        assert.equal(typeof config.capabilities[name]?.supported, 'boolean', name);
+    }
+    const enabled = await service.saveConfig(f.user, { providers: { startupReadAhead:'tavern', backgroundGalleryLazy:'tavern', characterWorker:'tavern' } });
+    for (const name of ['startupReadAhead', 'backgroundGalleryLazy', 'characterWorker']) {
+        assert.equal(enabled.providers[name], 'native', name);
+        assert.ok(enabled.reasons[name], name);
+    }
+});
