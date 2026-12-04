@@ -1,0 +1,20 @@
+node_modules/
+work/
+.superpowers/
+*.log
+.DS_Store
+
+# Local planning, agent state and generated experiment artifacts
+**/superpowers/
+**/.agents/
+**/.claude/
+**/.codex/
+**/AGENTS.md
+**/CLAUDE.md
+docs/plans/
+docs/specs/
+docs/reviews.md
+docs/benchmark-data/
+docs/*-results.json
+*.har
+*.heapsnapshot

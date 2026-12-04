@@ -1,0 +1,14 @@
+#tavern-sprint-settings { --ts-gap: 0.8rem; }
+#tavern-sprint-settings .ts-status { margin: var(--ts-gap) 0; }
+#tavern-sprint-settings .ts-feature { display: grid; grid-template-columns: minmax(8rem,1fr) minmax(9rem,1fr); gap: .35rem .75rem; padding: .8rem 0; border-bottom: 1px solid var(--SmartThemeBorderColor); align-items: center; }
+#tavern-sprint-settings .ts-feature label { font-weight: 600; }
+#tavern-sprint-settings .ts-feature small { grid-column: 1 / -1; font-size: .9em; line-height: 1.45; opacity: .85; }
+#tavern-sprint-settings select { width: 100%; min-height: 2.2rem; }
+#tavern-sprint-settings select:disabled { opacity: .5; cursor: not-allowed; }
+#tavern-sprint-settings .ts-actions { display: flex; gap: .5rem; flex-wrap: wrap; margin-top: 1rem; }
+#tavern-sprint-settings .ts-actions .menu_button { width: auto; min-width: 7rem; white-space: normal; padding: .55rem .8rem; }
+#tavern-sprint-settings .ts-save { flex: 1 1 14rem; }
+#tavern-sprint-settings .ts-diagnostics { flex: 0 0 auto; }
+#tavern-sprint-settings .ts-feedback { line-height: 1.5; }
+#tavern-sprint-settings .ts-metrics { max-height: 20rem; overflow: auto; white-space: pre-wrap; font-size: .85em; }
+@media (max-width: 480px) { #tavern-sprint-settings .ts-feature { grid-template-columns: 1fr; } }

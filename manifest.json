@@ -1,0 +1,12 @@
+{
+  "display_name": "酒馆性能优化 · TavernSprint",
+  "loading_order": -2000,
+  "requires": [],
+  "optional": [],
+  "js": "frontend/index.js",
+  "css": "frontend/style.css",
+  "author": "SanQianQVQ",
+  "version": "0.1.1",
+  "homePage": "https://github.com/sanqianqvq/tavern-sprint",
+  "auto_update": false
+}

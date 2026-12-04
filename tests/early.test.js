@@ -1,0 +1,62 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
+import * as early from '../frontend/early.js';
+const { preloadModules } = early;
+test('preloads unique same-origin URLs without executing and bounds concurrent work', async () => {
+ const {document,Event} = new JSDOM('',{url:'http://localhost/'}).window;
+ document.defaultView.DOMTokenList.prototype.supports = () => true;
+ const promise = preloadModules(['/a.js','/b.js','/a.js','https://other.test/no.js','/c.js'],document,2);
+ assert.equal(document.querySelectorAll('link').length,2);
+ document.querySelector('link').dispatchEvent(new Event('load'));
+ await Promise.resolve(); await Promise.resolve();
+ assert.equal(document.querySelectorAll('link').length,3);
+ for(const node of document.querySelectorAll('link')) node.dispatchEvent(new Event('load'));
+ assert.equal((await promise).requested,3);
+ assert.equal(document.querySelectorAll('script').length,0);
+});
+test('supports the mjs URLs present in a module graph', async () => {
+ const {document,Event} = new JSDOM('',{url:'http://localhost/'}).window;
+ document.defaultView.DOMTokenList.prototype.supports = () => true;
+ const promise = preloadModules(['/module.mjs?v=1'],document);
+ assert.equal(document.querySelectorAll('link').length,1);
+ document.querySelector('link').dispatchEvent(new Event('load'));
+ assert.equal((await promise).requested,1);
+});
+
+test('core configuration and preloads do not wait for the extension plan', async () => {
+ const {document,Event} = new JSDOM('',{url:'http://localhost/'}).window;
+ document.defaultView.DOMTokenList.prototype.supports = () => true;
+ let finishExtensions;
+ const calls=[];
+ assert.equal(typeof early.startPreloading,'function');
+ const running=early.startPreloading(document,async url=>{
+  calls.push(url);
+  if(url.endsWith('/core'))return Response.json({core:['/core.js'],extensions:[],providers:{extensionPreload:'tavern'},capabilities:{extensionPreload:{supported:true}}});
+  return new Promise(resolve=>{finishExtensions=resolve;});
+ });
+ const plan=await running.plan;
+ assert.deepEqual(plan.core,['/core.js']);
+ assert.equal(document.querySelector('link').getAttribute('href'),'/core.js');
+ assert.deepEqual(calls,['/api/plugins/tavern-sprint/plan/core','/api/plugins/tavern-sprint/plan/extensions']);
+ finishExtensions(Response.json({extensions:['/core.js','/extension.js']}));
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(document.querySelectorAll('link').length,1);
+ document.querySelector('link').dispatchEvent(new Event('load'));
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(document.querySelectorAll('link').length,2);
+ document.querySelector('link[href="/extension.js"]').dispatchEvent(new Event('load'));
+ assert.deepEqual(await running.preload,{requested:2,failed:0});
+});
+
+test('disabled extension preload makes no extension plan request', async () => {
+ const {document} = new JSDOM('',{url:'http://localhost/'}).window;
+ document.defaultView.DOMTokenList.prototype.supports=()=>true;
+ const calls=[];
+ assert.equal(typeof early.startPreloading,'function');
+ const running=early.startPreloading(document,async url=>{
+  calls.push(url);return Response.json({core:[],extensions:[],providers:{extensionPreload:'native'},capabilities:{extensionPreload:{supported:true}}});
+ });
+ assert.deepEqual(await running.preload,{requested:0,failed:0});
+ assert.deepEqual(calls,['/api/plugins/tavern-sprint/plan/core']);
+});

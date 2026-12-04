@@ -1,0 +1,202 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import {EventEmitter} from 'node:events';
+const api=await import('../server/character-catalog.js').catch(()=>({}));
+function makeCatalog(t,options){
+    const watcher=new EventEmitter();watcher.close=()=>watcher.emit('close');
+    const catalog=new api.CharacterCatalog({watchDirectory:(_directory,_options,callback)=>{watcher.on('change',callback);return watcher;},...options});
+    t.after(()=>catalog.dispose());return catalog;
+}
+async function fixture(t){
+    const root=await fs.mkdtemp(path.join(os.tmpdir(),'catalog-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+    const cacheRoot=await fs.mkdtemp(path.join(os.tmpdir(),'catalog-service-cache-'));t.after(()=>fs.rm(cacheRoot,{recursive:true,force:true}));
+    const directories={root,characters:path.join(root,'characters'),chats:path.join(root,'chats')};
+    await fs.mkdir(directories.characters);await fs.mkdir(directories.chats);
+    let reads=0,active=0,maxActive=0;
+    const readCharacter=async(id,dirs,{shallow})=>{reads++;active++;maxActive=Math.max(active,maxActive);try{const value=JSON.parse(await fs.readFile(path.join(dirs.characters,id),'utf8'));return {...value,avatar:id,shallow};}finally{active--;}};
+    const write=async(id,name,extra={})=>fs.writeFile(path.join(directories.characters,id),JSON.stringify({name,fav:false,date_added:1,create_date:'2026-01-01',data_size:12,data:{name,creator_notes:'完整说明'.repeat(200),tags:['long tag']},...extra}));
+    return {root,cacheRoot,directories,readCharacter,write,metrics:()=>({reads,maxActive})};
+}
+async function ready(catalog){for(let i=0;i<1000;i++){const state=await catalog.status();if(state.state==='ready')return state;if(state.state==='error')throw new Error(state.error);await new Promise(resolve=>setImmediate(resolve));}throw new Error('catalog did not become ready');}
+const query={limit:1,sort:{field:'id',direction:'asc'},search:{mode:'name',text:''},filters:{fav:null}};
+test('query snapshots share immutable metadata while retaining separate order and revision fences',async t=>{
+    const f=await fixture(t);await f.write('a.png','Alpha');await f.write('b.png','Beta');
+    const catalog=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,readCharacter:f.readCharacter,adapterRevision:'v1'});
+    await catalog.query(query);await ready(catalog);
+    const first=await catalog.query(query),ascending=[...catalog.snapshots.values()][0];
+    await catalog.query({...query,sort:{field:'id',direction:'desc'}});
+    const descending=[...catalog.snapshots.values()][1];
+    assert.notEqual(ascending.rows,descending.rows);
+    assert.deepEqual(ascending.rows.map(row=>row.id),['a.png','b.png']);
+    assert.deepEqual(descending.rows.map(row=>row.id),['b.png','a.png']);
+    assert.equal(new Set([...ascending.rows,...descending.rows,...catalog.rows.values()]).size,2);
+    first.body.items[0].summary.name='Client edit';
+    assert.equal(catalog.rows.get('a.png').name,'Alpha');
+    await f.write('a.png','Changed');await catalog.query(query);await ready(catalog);
+    assert.equal(ascending.rows[0].name,'Alpha');
+    await assert.rejects(catalog.query({...query,cursor:first.body.nextCursor}),error=>error.status===409);
+    assert.equal((await catalog.query(query)).body.items[0].summary.name,'Changed');
+});
+test('catalog builds with explicit progress, keeps native summary fields and reads zero unchanged PNG bodies after restart',async t=>{
+    assert.equal(typeof api.CharacterCatalog,'function');const f=await fixture(t);await f.write('a.png','Álpha');await f.write('b.png','Beta',{fav:true});
+    const catalog=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,readCharacter:f.readCharacter,adapterRevision:'native-v1'});
+    assert.equal((await catalog.query(query)).status,202);await ready(catalog);
+    const page=await catalog.query(query);assert.equal(page.status,200);assert.equal(page.body.total,2);assert.equal(page.body.items[0].id,'a.png');assert.equal(page.body.items[0].summary.data.creator_notes,'完整说明'.repeat(200));assert.ok(page.body.nextCursor);
+    assert.equal(f.metrics().maxActive,1);const reads=f.metrics().reads;
+    const restarted=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,readCharacter:f.readCharacter,adapterRevision:'native-v1'});
+    const warm=await restarted.query({...query,cursor:page.body.nextCursor});assert.equal(warm.status,200);assert.equal(warm.body.items[0].id,'b.png');assert.equal(f.metrics().reads,reads);
+    assert.equal((await restarted.query({...query,search:{mode:'name',text:'alpha'}})).body.total,1);
+    assert.equal((await restarted.query({...query,filters:{fav:true}})).body.items[0].id,'b.png');
+});
+test('same-size edits with restored mtime, atomic rename and deletion invalidate generations without stale summaries',async t=>{
+    assert.equal(typeof api.CharacterCatalog,'function');const f=await fixture(t);await f.write('a.png','Alpha');await f.write('b.png','Bravo');
+    const catalog=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,readCharacter:f.readCharacter,adapterRevision:'v1'});await catalog.query(query);await ready(catalog);const old=await catalog.query(query);
+    const file=path.join(f.directories.characters,'a.png'),stat=await fs.stat(file);await f.write('a.png','Alphx');await fs.utimes(file,stat.atime,stat.mtime);
+    assert.equal((await catalog.query(query)).status,202);await ready(catalog);assert.equal((await catalog.query(query)).body.items[0].summary.name,'Alphx');
+    await assert.rejects(catalog.query({...query,cursor:old.body.nextCursor}),error=>error.status===409);
+    await fs.rename(path.join(f.directories.characters,'b.png'),path.join(f.directories.characters,'c.png'));await fs.rm(file);
+    await catalog.query(query);await ready(catalog);const changed=await catalog.query(query);assert.equal(changed.body.total,1);assert.equal(changed.body.items[0].id,'c.png');
+});
+test('entity get bypasses pending full index and uses the native full reader',async t=>{
+    assert.equal(typeof api.CharacterCatalog,'function');const f=await fixture(t);await f.write('one.png','One',{description:'unabridged description'});
+    const catalog=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,readCharacter:f.readCharacter,adapterRevision:'v1'});
+    const result=await catalog.get('one.png');assert.equal(result.character.description,'unabridged description');assert.equal(result.character.shallow,false);assert.equal(f.metrics().reads,1);
+    await assert.rejects(catalog.get('../one.png'),error=>error.status===400);
+});
+test('bad cards are reported, not returned as successful empty summaries; user indexes remain isolated',async t=>{
+    assert.equal(typeof api.CharacterCatalog,'function');const a=await fixture(t),b=await fixture(t);await a.write('same.png','Alice');await b.write('same.png','Bob');await fs.writeFile(path.join(a.directories.characters,'broken.png'),'bad JSON');
+    const ca=makeCatalog(t,{cacheRoot:a.cacheRoot,directories:a.directories,readCharacter:a.readCharacter,adapterRevision:'v1'}),cb=makeCatalog(t,{cacheRoot:b.cacheRoot,directories:b.directories,readCharacter:b.readCharacter,adapterRevision:'v1'});
+    await Promise.all([ca.query(query),cb.query(query)]);const status=await ready(ca);await ready(cb);
+    assert.equal(status.progress.failed,1);assert.equal((await ca.query(query)).body.items[0].summary.name,'Alice');assert.equal((await cb.query(query)).body.items[0].summary.name,'Bob');
+});
+test('chat statistics refresh without rereading unchanged cards and opaque cursors bind their query',async t=>{
+    assert.equal(typeof api.CharacterCatalog,'function');const f=await fixture(t);await f.write('a.png','A');await f.write('b.png','B');await fs.mkdir(path.join(f.directories.chats,'a'));await fs.writeFile(path.join(f.directories.chats,'a','chat.jsonl'),'12345');
+    const catalog=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,readCharacter:f.readCharacter,adapterRevision:'v1'});await catalog.query(query);await ready(catalog);
+    const page=await catalog.query(query);assert.equal(page.body.items[0].summary.chat_size,5);const reads=f.metrics().reads;
+    await fs.appendFile(path.join(f.directories.chats,'a','chat.jsonl'),'6789');assert.equal((await catalog.query(query)).body.items[0].summary.chat_size,9);assert.equal(f.metrics().reads,reads);
+    await assert.rejects(catalog.query({...query,cursor:page.body.nextCursor,search:{mode:'name',text:'B'}}),error=>error.status===400);
+});
+test('cache escape and PNG symlink escape cannot read another user; long legal avatar names remain supported',async t=>{
+    const a=await fixture(t),b=await fixture(t);await b.write('private.png','Secret');
+    await fs.symlink(path.join(b.directories.characters,'private.png'),path.join(a.directories.characters,'escape.png'));
+    const id='x'.repeat(245)+'.png';await a.write(id,'Long');
+    const catalog=makeCatalog(t,{cacheRoot:a.cacheRoot,directories:a.directories,readCharacter:a.readCharacter,adapterRevision:'v1'});
+    await catalog.query(query);await ready(catalog);assert.equal((await catalog.query(query)).body.total,1);assert.equal(a.metrics().reads,1);
+    await assert.rejects(catalog.get('escape.png'),error=>error.status===404);
+    const c=await fixture(t);await fs.rm(c.cacheRoot,{recursive:true});await fs.symlink(b.root,c.cacheRoot);
+    const unsafe=makeCatalog(t,{cacheRoot:c.cacheRoot,directories:c.directories,readCharacter:c.readCharacter,adapterRevision:'v1'});
+    await assert.rejects(unsafe.query(query),error=>error.code==='UNSAFE_ENTITY_CACHE_ROOT');assert.equal(c.metrics().reads,0);
+});
+test('corrupt summary and native adapter changes rebuild only affected source bodies',async t=>{
+    const f=await fixture(t);await f.write('a.png','A');await f.write('b.png','B');
+    const create=revision=>makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,readCharacter:f.readCharacter,adapterRevision:revision});
+    const catalog=create('v1');await catalog.query(query);await ready(catalog);
+    const cache=catalog.cache;
+    for(const name of await fs.readdir(cache))if(name!=='manifest.json') {const file=path.join(cache,name);if(JSON.parse(await fs.readFile(file,'utf8')).avatar==='a.png')await fs.writeFile(file,'null');}
+    const reads=f.metrics().reads;assert.equal((await catalog.query(query)).status,202);await ready(catalog);assert.equal(f.metrics().reads,reads+1);
+    const changed=create('v2');await changed.query(query);await ready(changed);assert.equal(f.metrics().reads,reads+3);
+});
+test('a card changed during initial indexing is reread before a ready snapshot is returned',async t=>{
+    const f=await fixture(t);await f.write('a.png','Old');let changed=false;
+    const reader=async(...args)=>{const data=await f.readCharacter(...args);if(!changed){changed=true;await f.write('a.png','New');}return data;};
+    const catalog=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,readCharacter:reader,adapterRevision:'v1'});
+    await catalog.query(query);await ready(catalog);assert.equal((await catalog.query(query)).body.items[0].summary.name,'New');assert.equal(f.metrics().reads,2);
+});
+test('index write failure is visible to status polling, and a new query can retry after repair',async t=>{
+    const f=await fixture(t);await f.write('a.png','A');
+    const catalog=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,readCharacter:f.readCharacter,adapterRevision:'v1'});
+    const persist=catalog.persist.bind(catalog);catalog.persist=async()=>{throw Object.assign(new Error('disk full'),{code:'ENOSPC'});};
+    await catalog.query(query);await catalog.job;
+    const failed=await catalog.status();assert.equal(failed.state,'error');assert.match(failed.error,/ENOSPC/);
+    catalog.persist=persist;assert.equal((await catalog.query(query)).status,200);
+});
+test('favorite filtering retains native FilterHelper truthiness including the string false',async t=>{
+    const f=await fixture(t);await f.write('a.png','A',{fav:'false'});await f.write('b.png','B',{fav:false});
+    const catalog=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,readCharacter:f.readCharacter,adapterRevision:'v1'});
+    await catalog.query(query);await ready(catalog);
+    assert.deepEqual((await catalog.query({...query,limit:100,filters:{fav:true}})).body.items.map(item=>item.id),['a.png']);
+    assert.deepEqual((await catalog.query({...query,limit:100,filters:{fav:false}})).body.items.map(item=>item.id),['b.png']);
+});
+test('a different chat-sort query does not invalidate an unchanged existing cursor',async t=>{
+ const f=await fixture(t);await f.write('a.png','Alpha');await f.write('b.png','Beta');
+ const catalog=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,readCharacter:f.readCharacter,adapterRevision:'v1'});t.after(()=>catalog.dispose?.());await catalog.query(query);await ready(catalog);
+ const ordered={...query,sort:{field:'chat_size',direction:'asc'}};const first=await catalog.query(ordered);
+ await catalog.query({...ordered,search:{mode:'name',text:'Alpha'}});
+ assert.equal((await catalog.query({...ordered,cursor:first.body.nextCursor})).body.items[0].id,'b.png');
+});
+test('cursor pages reuse the published snapshot without another whole-directory inventory scan',async t=>{
+ const f=await fixture(t);for(let i=0;i<8;i++)await f.write(`${i}.png`,`${i}`);
+ const catalog=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,readCharacter:f.readCharacter,adapterRevision:'v1'});t.after(()=>catalog.dispose?.());await catalog.query(query);await ready(catalog);
+ const first=await catalog.query(query),readdir=fs.readdir,stat=fs.lstat;let scans=0,cardStats=0;
+ t.mock.method(fs,'readdir',async(dir,...args)=>{if(dir===f.directories.characters)scans++;return readdir(dir,...args);});
+ t.mock.method(fs,'lstat',async(file,...args)=>{if(String(file).endsWith('.png'))cardStats++;return stat(file,...args);});
+ let cursor=first.body.nextCursor;while(cursor){const page=await catalog.query({...query,cursor});assert.equal(page.status,200);cursor=page.body.nextCursor;}
+ assert.equal(scans,0);assert.ok(cardStats<=14,`expected current-page fences only, got ${cardStats}`);
+});
+test('an initialized cache path replaced by a symlink cannot write or delete outside the user root',async t=>{
+ const f=await fixture(t),outside=await fixture(t);await f.write('a.png','Old');
+ const catalog=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,readCharacter:f.readCharacter,adapterRevision:'v1'});t.after(()=>catalog.dispose?.());await catalog.query(query);await ready(catalog);
+ const cache=catalog.cache;await fs.rename(cache,cache+'-old');await fs.symlink(outside.root,cache);await fs.mkdir(path.join(outside.root,'v1/characters'),{recursive:true});
+ await f.write('a.png','New');await assert.rejects(catalog.query(query),error=>error.code==='UNSAFE_INDEX_DIRECTORY');
+ assert.deepEqual(await fs.readdir(path.join(outside.root,'v1/characters')),[]);
+});
+test('cache parent replacement during card reading fails the build before publishing any summary outside',async t=>{
+ const f=await fixture(t),outside=await fixture(t);await f.write('a.png','A');let swapped=false;
+ const reader=async(...args)=>{const value=await f.readCharacter(...args);if(!swapped){swapped=true;const dir=catalog.cache;await fs.rename(dir,dir+'-old');await fs.mkdir(path.join(outside.root,'escaped'),{recursive:true});await fs.symlink(path.join(outside.root,'escaped'),dir);}return value;};
+ const catalog=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,readCharacter:reader,adapterRevision:'v1'});t.after(()=>catalog.dispose?.());await catalog.query(query);await catalog.job;
+ assert.equal(catalog.state,'error');assert.deepEqual(await fs.readdir(path.join(outside.root,'escaped')),[]);
+});
+test('new first query detects edits without watcher delivery; cursor hints and failed watchers reconcile safely',async t=>{
+ const f=await fixture(t);await f.write('a.png','A');await f.write('b.png','B');
+ const watcher=new EventEmitter();watcher.close=()=>watcher.emit('close');
+ const catalog=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,readCharacter:f.readCharacter,adapterRevision:'v1',watchDirectory:(_directory,_options,callback)=>{watcher.on('change',callback);return watcher;}});
+ await catalog.query(query);await ready(catalog);const first=await catalog.query(query);
+ await f.write('a.png','Changed');assert.equal((await catalog.query(query)).status,202);await ready(catalog);
+ await assert.rejects(catalog.query({...query,cursor:first.body.nextCursor}),error=>error.status===409);
+ const before=await catalog.query(query);await f.write('b.png','Hint');watcher.emit('change','change','b.png');
+ assert.equal((await catalog.query({...query,cursor:before.body.nextCursor})).status,202);await ready(catalog);
+ watcher.emit('error',new Error('watch failed'));const readdir=fs.readdir;let scans=0;t.mock.method(fs,'readdir',async(dir,...args)=>{if(dir===f.directories.characters)scans++;return readdir(dir,...args);});
+ const page=await catalog.query(query);await catalog.query({...query,cursor:page.body.nextCursor});assert.equal(scans,2);
+});
+test('disposing a catalog closes its watcher and rejects further queries',async t=>{
+ const f=await fixture(t);await f.write('a.png','A');let closed=0;const watcher=new EventEmitter();watcher.close=()=>{closed++;watcher.emit('close');};
+ const catalog=new api.CharacterCatalog({cacheRoot:f.cacheRoot,directories:f.directories,readCharacter:f.readCharacter,adapterRevision:'v1',watchDirectory:(_directory,_options,callback)=>{watcher.on('change',callback);return watcher;}});
+ await catalog.query(query);await ready(catalog);await catalog.dispose();assert.equal(closed,1);await assert.rejects(catalog.query(query),error=>error.code==='CATALOG_CLOSED');
+});
+test('transient source read failures are visible and retry without metadata changes instead of persisting invalid cards',async t=>{
+ const f=await fixture(t);await f.write('a.png','A');let fail=true;
+ const reader=(...args)=>{if(fail)throw Object.assign(new Error('temporary I/O failure'),{code:'EIO'});return f.readCharacter(...args);};
+ const catalog=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,readCharacter:reader,adapterRevision:'v1'});await catalog.query(query);await catalog.job;
+ assert.equal(catalog.state,'error');assert.match(catalog.error,/EIO/);
+ fail=false;await catalog.query(query);await ready(catalog);assert.equal((await catalog.query(query)).body.total,1);
+});
+test('search snapshots expose stable ids and revision fences without leaking internal rows',async t=>{
+ const f=await fixture(t);await f.write('a.png','A');const catalog=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,readCharacter:f.readCharacter,adapterRevision:'v2'});
+ assert.equal((await catalog.searchSnapshot()).status,202);await ready(catalog);const snapshot=(await catalog.searchSnapshot()).body;
+ assert.deepEqual(Object.keys(snapshot.items[0]),['id','revision']);await catalog.assertRevision(snapshot.items[0].id,snapshot.items[0].revision);
+ await f.write('a.png','Changed');await assert.rejects(catalog.assertRevision('a.png',snapshot.items[0].revision),error=>error.status===409);
+ await assert.rejects(catalog.assertGeneration(snapshot.generation),error=>error.status===409);await catalog.job;
+});
+test('a transient failure after an existing index is built recovers on restart without persisting a hidden card',async t=>{
+ const f=await fixture(t);await f.write('a.png','A');let fail=false;
+ const reader=(...args)=>{if(fail)throw Object.assign(new Error('temporary I/O'),{code:'EIO'});return f.readCharacter(...args);};
+ const first=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,readCharacter:reader,adapterRevision:'v2'});await first.query(query);await ready(first);
+ await f.write('a.png','Edited');fail=true;await first.query(query);await first.job;assert.equal(first.state,'error');await first.dispose();
+ fail=false;const restarted=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,readCharacter:reader,adapterRevision:'v2'});await restarted.query(query);await ready(restarted);
+ assert.equal((await restarted.query(query)).body.items[0].summary.name,'Edited');
+});
+
+test('character cache is required service storage and ignores legacy user-controlled cache links',async t=>{
+ const f=await fixture(t),outside=await fixture(t);await f.write('a.png','A');
+ assert.throws(()=>new api.CharacterCatalog({directories:f.directories,readCharacter:f.readCharacter}),{code:'TRUSTED_CACHE_ROOT_REQUIRED'});
+ await fs.symlink(outside.root,path.join(f.root,'tavern-sprint-index'));
+ const catalog=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,readCharacter:f.readCharacter,adapterRevision:'v1'});
+ await catalog.query(query);await ready(catalog);assert.equal((await catalog.query(query)).body.total,1);
+ assert.ok(catalog.cache.startsWith((await fs.realpath(f.cacheRoot))+path.sep));
+ assert.deepEqual((await fs.readdir(outside.root)).sort(),['characters','chats']);
+ const invalid=makeCatalog(t,{cacheRoot:f.directories.chats,directories:f.directories,readCharacter:f.readCharacter,adapterRevision:'v1'});
+ await assert.rejects(invalid.query(query),{code:'UNSAFE_ENTITY_CACHE_ROOT'});
+});

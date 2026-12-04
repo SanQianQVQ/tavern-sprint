@@ -1,0 +1,19 @@
+TavernSprint · 酒馆性能优化
+Copyright (c) 2026 SanQianQVQ
+
+This project is distributed under the GNU Affero General Public License v3.0.
+The compatibility anchors and source adapters for Quick Reply, startup,
+characters, presets, worldbook directories, chat previews and macro text processing
+contain portions of
+SillyTavern (https://github.com/SillyTavern/SillyTavern), licensed under AGPL-3.0.
+Copyright remains with the respective SillyTavern contributors.
+Native-source test fixtures, including quick-reply-eventemitter.js, are also
+derived from the corresponding SillyTavern 1.19.1 modules.
+
+The sandbox seeder reads avatar and media assets from the user's local
+SillyTavern checkout; those media assets are not included in this repository.
+
+The test fixture tests/fixtures/toolcool-color-picker.js is Tool Cool Color
+Picker 1.0.14 by Miriam Zusin, including @ctrl/tinycolor by Scott Cooper,
+under the MIT License. The original banner is preserved; the permission
+notices are reproduced in tests/fixtures/toolcool-color-picker.LICENSE.

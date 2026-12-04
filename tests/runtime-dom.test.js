@@ -1,0 +1,196 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
+import { detectCapabilities, installRuntime } from '../frontend/runtime.js';
+
+function environment(settings = {}) {
+    const dom = new JSDOM(`<head></head><body><div id="character_template"><div class="character_select"><img src=""></div></div><div id="user_avatar_template"><div class="avatar-container"><img src=""></div></div><div id="inline_avatar_template"><img src=""></div><div id="chat"><div class="mes" mesid="1">Entire message<button>Edit</button></div></div><img id="unrelated" src="other.png"></body>`, {url:'https://tavern.test'});
+    const globals=dom.window;
+    globals.fetch=async()=>Response.json({});
+    globals.Request=Request; globals.Response=Response;
+    globals.CSS={supports:()=>true};
+    Object.defineProperty(globals.HTMLImageElement.prototype,'loading',{configurable:true,writable:true,value:'eager'});
+    globals.SillyTavern={getContext:()=>({extensionSettings:settings})};
+    if(settings.baiBaiToolkit && !settings.disabledExtensions?.length) globals.__baiBaiToolkitExtensionInstalled={__baiBaiToolkitCharacterListAvatarLazyLoad:{enabled:settings.baiBaiToolkit.characterListAvatarLazyLoadEnabled!==false},longChatDomRenderOptimization:{installed:settings.baiBaiToolkit.longChatDomRenderOptimizationEnabled!==false}};
+    return {globals,document:globals.document};
+}
+
+test('native lazy attributes are inherited by all avatar template clones, preserve src and restore on dispose',async()=>{
+    const env=environment();
+    const runtime=installRuntime({...env,providers:{lazyAvatars:'tavern'}});
+    for(const id of ['character_template','user_avatar_template','inline_avatar_template']) {
+        const template=env.document.getElementById(id);
+        assert.equal(template.querySelector('img').getAttribute('loading'),'lazy');
+        const clone=template.cloneNode(true); clone.removeAttribute('id'); clone.querySelector('img').src='/thumbnail?type=avatar&file=one';
+        env.document.body.append(clone);
+        assert.equal(clone.querySelector('img').getAttribute('loading'),'lazy');
+        assert.match(clone.querySelector('img').src,/file=one/);
+    }
+    assert.equal(env.document.querySelector('#unrelated').getAttribute('loading'),null);
+    await runtime.dispose();
+    assert.equal(env.document.querySelector('#character_template img').getAttribute('loading'),null);
+    assert.equal(env.document.querySelector('[data-tavern-sprint-avatar]'),null);
+});
+
+test('chat optimization leaves DOM, edit events and searchable message text intact',async()=>{
+    const env=environment(); const chat=env.document.querySelector('#chat'); const before=chat.innerHTML;
+    let clicks=0; chat.querySelector('button').addEventListener('click',()=>clicks++);
+    const runtime=installRuntime({...env,providers:{chatRendering:'tavern'}});
+    assert.equal(chat.innerHTML,before); assert.match(chat.textContent,/Entire message/);
+    chat.querySelector('button').click(); assert.equal(clicks,1);
+    assert.ok(env.document.querySelector('#tavern-sprint-chat-rendering'));
+    assert.match(env.document.querySelector('#tavern-sprint-chat-rendering').textContent,/flex-shrink:\s*0/);
+    await runtime.dispose(); assert.equal(chat.innerHTML,before); assert.equal(env.document.querySelector('#tavern-sprint-chat-rendering'),null);
+});
+
+test('actual third-party settings and bridge block only their overlapping capabilities',()=>{
+    const env=environment({baiBaiToolkit:{characterListAvatarLazyLoadEnabled:true,longChatDomRenderOptimizationEnabled:true}});
+    env.globals.__baibaokuEarlyBridge={installed:true,settingsAccelerationEnabled:true};
+    const caps=detectCapabilities(env.document,env.globals);
+    for(const feature of ['lazyAvatars','chatRendering','saveQueue']) { assert.equal(caps[feature].supported,false); assert.match(caps[feature].reason,/柏宝/); }
+    assert.equal(caps.readCoalescing.supported,true); assert.equal(caps.parallelBackgrounds.supported,true);
+    assert.equal(caps.saveQueue.provider,'baibaoku');
+});
+
+test('unknown early extension settings remain pending and can be checked again after activation',()=>{
+    const env=environment(); delete env.globals.SillyTavern;
+    assert.equal(detectCapabilities(env.document,env.globals).lazyAvatars.pending,true);
+    env.globals.extension_settings={};
+    assert.equal(detectCapabilities(env.document,env.globals).lazyAvatars.supported,true);
+});
+
+test('stale capability input cannot bypass a newly detected conflict or install duplicate runtime',async()=>{
+    const env=environment(); const stale=detectCapabilities(env.document,env.globals);
+    env.globals.SillyTavern.getContext=()=>({extensionSettings:{baiBaiToolkit:{characterListAvatarLazyLoadEnabled:true}}});
+    env.globals.__baiBaiToolkitExtensionInstalled={__baiBaiToolkitCharacterListAvatarLazyLoad:{enabled:true}};
+    const runtime=installRuntime({...env,capabilities:stale,providers:{lazyAvatars:'tavern',readCoalescing:'native'}});
+    assert.notEqual(runtime.snapshot().providers.lazyAvatars,'tavern');
+    assert.equal(env.document.querySelector('#character_template img').getAttribute('loading'),null);
+    assert.equal(installRuntime({...env,providers:{lazyAvatars:'tavern'}}),runtime);
+    await runtime.dispose();
+});
+
+test('disabled third-party settings do not block independent capabilities, and conflicts retain underlying support',()=>{
+    const env=environment({disabledExtensions:['third-party/ST-BaiBai-Tools'],baiBaiToolkit:{characterListAvatarLazyLoadEnabled:true,longChatDomRenderOptimizationEnabled:true}});
+    assert.equal(detectCapabilities(env.document,env.globals).lazyAvatars.supported,true);
+    env.globals.__baiBaiToolkitExtensionInstalled={__baiBaiToolkitCharacterListAvatarLazyLoad:{enabled:true}};
+    const cap=detectCapabilities(env.document,env.globals).lazyAvatars;
+    assert.equal(cap.supported,false); assert.equal(cap.conflict,true); assert.equal(cap.underlyingSupported,true);
+});
+
+test('provider availability excludes disabled extensions and deleted extensions with residual settings',()=>{
+    const env=environment({disabledExtensions:['third-party/ST-BaiBai-Tools'],baiBaiToolkit:{characterListAvatarLazyLoadEnabled:true}});
+    assert.equal(detectCapabilities(env.document,env.globals).lazyAvatars.providerAvailability.baibaixiang.available,false);
+    env.globals.SillyTavern.getContext=()=>({extensionSettings:{baiBaiToolkit:{characterListAvatarLazyLoadEnabled:true}}});
+    const cap=detectCapabilities(env.document,env.globals,{findExtension:()=>null,getExtensionManifest:()=>null}).lazyAvatars;
+    assert.equal(cap.supported,true); assert.equal(cap.providerAvailability.baibaixiang.available,false);
+});
+
+test('extension registry blocks overlap before enabled third-party scripts activate', async()=>{
+    const env=environment({baiBaiToolkit:{characterListAvatarLazyLoadEnabled:true,longChatDomRenderOptimizationEnabled:true}});
+    delete env.globals.__baiBaiToolkitExtensionInstalled;
+    const registry={findExtension:()=>({name:'third-party/ST-BaiBai-Tools',enabled:true}),getExtensionManifest:()=>({js:'dist/index.js'})};
+    const caps=detectCapabilities(env.document,env.globals,registry);
+    assert.equal(caps.lazyAvatars.pending,true);
+    assert.equal(caps.lazyAvatars.conflict,undefined);
+    assert.equal(caps.chatRendering.providerAvailability.baibaixiang.available,false);
+    const runtime=installRuntime({...env,registry,providers:{lazyAvatars:'tavern',chatRendering:'tavern'}});
+    assert.equal(env.document.querySelector('#character_template img').getAttribute('loading'),null);
+    assert.equal(env.document.querySelector('#tavern-sprint-chat-rendering'),null);
+    await runtime.dispose();
+    registry.findExtension=()=>({name:'third-party/ST-BaiBai-Tools',enabled:false});
+    assert.equal(detectCapabilities(env.document,env.globals,registry).lazyAvatars.supported,true);
+});
+
+test('older registry without discovery leaves unknown configured third-party ownership pending',()=>{
+    const env=environment({baiBaiToolkit:{}}); delete env.globals.__baiBaiToolkitExtensionInstalled;
+    const caps=detectCapabilities(env.document,env.globals,{});
+    assert.equal(caps.lazyAvatars.pending,true); assert.equal(caps.chatRendering.pending,true);
+});
+
+
+test('settled activation does not mistake a registered extension or empty global object for feature support',async()=>{
+    for(const extra of [{requires:['missing']},{dependencies:['missing-extension']},{minimum_client_version:'999.0.0'}]) {
+        const env=environment({baiBaiToolkit:{}});
+        env.globals.__baiBaiToolkitExtensionInstalled={};
+        const registry={findExtension:()=>({name:'third-party/ST-BaiBai-Tools',enabled:true}),getExtensionManifest:()=>({js:'dist/index.js',...extra})};
+        const early=detectCapabilities(env.document,env.globals,registry);
+        assert.equal(early.lazyAvatars.pending,true);
+        const settled=detectCapabilities(env.document,env.globals,registry,{activationSettled:true});
+        for(const feature of ['lazyAvatars','chatRendering']) {
+            assert.equal(settled[feature].supported,true);
+            assert.equal(settled[feature].providerAvailability.baibaixiang.available,false);
+        }
+        const runtime=installRuntime({...env,registry,activationSettled:true,capabilities:early,providers:{lazyAvatars:'tavern',chatRendering:'tavern'}});
+        assert.equal(runtime.snapshot().providers.lazyAvatars,'tavern');
+        assert.ok(env.document.querySelector('#tavern-sprint-chat-rendering'));
+    assert.match(env.document.querySelector('#tavern-sprint-chat-rendering').textContent,/flex-shrink:\s*0/);
+        await runtime.dispose();
+    }
+});
+
+test('settled third-party feature state overrides stale saved flags independently per feature',()=>{
+    const env=environment({baiBaiToolkit:{characterListAvatarLazyLoadEnabled:true,longChatDomRenderOptimizationEnabled:true}});
+    env.globals.__baiBaiToolkitExtensionInstalled={__baiBaiToolkitCharacterListAvatarLazyLoad:{enabled:false}};
+    env.globals.__baibaokuEarlyBridge={};
+    const caps=detectCapabilities(env.document,env.globals,{}, {activationSettled:true});
+    assert.equal(caps.lazyAvatars.supported,true);
+    assert.equal(caps.lazyAvatars.providerAvailability.baibaixiang.available,true);
+    assert.equal(caps.lazyAvatars.providerAvailability.baibaixiang.active,false);
+    assert.equal(caps.chatRendering.supported,true);
+    assert.equal(caps.chatRendering.providerAvailability.baibaixiang.available,false);
+    assert.equal(caps.saveQueue.supported,true);
+    assert.equal(caps.saveQueue.providerAvailability.baibaoku.available,false);
+});
+
+test('lazy-only mode clears entity readers on account change and page exit',async()=>{
+    const env=environment();let presets=0,replies=0;
+    env.globals.__tavernSprintPresetCatalog={dispose:()=>presets++};
+    env.globals.__tavernSprintQuickReplies={dispose:()=>replies++};
+    const original=env.globals.fetch;
+    const runtime=installRuntime({globals:env.globals,providers:{presetLazy:'tavern'},activationSettled:true});
+    assert.notEqual(env.globals.fetch,original);
+    await env.globals.fetch('/api/users/logout',{method:'POST'});
+    assert.deepEqual([presets,replies],[1,1]);
+    env.globals.dispatchEvent(new env.globals.Event('pagehide'));
+    assert.deepEqual([presets,replies],[2,2]);
+    await runtime.dispose();
+    env.globals.dispatchEvent(new env.globals.Event('pagehide'));
+    assert.deepEqual([presets,replies],[2,2]);
+});
+
+test('full collection readers also close the QR readiness lifecycle on identity changes',async()=>{
+    for(const feature of ['quickReplyRead','settingsStreaming']) {
+        const env=environment();let closed=0;
+        env.globals.__tavernSprintQuickReplyLifecycle={dispose:()=>closed++};
+        const original=env.globals.fetch;
+        const runtime=installRuntime({globals:env.globals,providers:{[feature]:'tavern'},activationSettled:true});
+        assert.notEqual(env.globals.fetch,original);
+        await env.globals.fetch('/api/users/logout',{method:'POST'});
+        assert.equal(closed,1);
+        env.globals.dispatchEvent(new env.globals.Event('pagehide'));
+        assert.equal(closed,2);
+        await runtime.dispose();
+        env.globals.dispatchEvent(new env.globals.Event('pagehide'));
+        assert.equal(closed,2);
+    }
+});
+
+test('runtime disposal retains the confirmation gate until native compression can no longer submit a late write', async () => {
+    const env = environment(), sent = [];
+    env.globals.fetch = async (...args) => { sent.push(args); return Response.json({ result: 'ok' }); };
+    const runtime = installRuntime({ ...env, configurationWrites: true });
+    let release;
+    const compression = new Promise(resolve => { release = resolve; });
+    const pending = runtime.confirmSettingsSave('old-page', async () => {
+        await compression;
+        try {
+            await env.globals.fetch('/api/settings/save', { method: 'POST', body: JSON.stringify({ extension_settings: { tavernSprint: { saveRequestId: 'old-page' } } }) });
+        } catch { /* native save catches fetch errors */ }
+    }, runtime.configurationSignal);
+    const rejected = assert.rejects(pending, { name: 'AbortError' });
+    await new Promise(resolve => setImmediate(resolve));
+    const disposing = runtime.dispose(); await rejected;
+    release(); await disposing; await new Promise(resolve => setImmediate(resolve));
+    assert.equal(sent.length, 0);
+});
