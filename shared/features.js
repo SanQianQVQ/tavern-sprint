@@ -1,4 +1,6 @@
 export const FEATURES = {
+    helperEvents: { label: '酒馆助手事件回收', description: '按前端实例管理事件监听，修复停止监听、一次性事件与旧实例清理，减少残留引用。仅适配已识别的助手构建；保存并刷新后生效。', server: true, experimental: true, providers: ['tavern', 'native'], default: 'native' },
+    chatRenderBatch: { label: '聊天历史分批加载', description: '分批准备聊天历史，加载期间仍可切换聊天、打开设置和输入草稿；消息就绪前暂停发送、编辑、删除和切换回复。加载中同步修改聊天的扩展需改用原生模式或适配。保存并刷新后生效。', server: true, experimental: true, providers: ['tavern', 'native'], default: 'native' },
     markdownSpanScan: { label: 'Markdown 行内 HTML 还原优化', description: '减少长 Markdown 中行内 HTML 占位符的重复扫描，保留原有格式化、净化与扩展回调。实验性功能；保存并刷新后生效。', server: true, experimental: true, providers: ['tavern', 'native'], default: 'native' },
     chatDepth: { label: '聊天格式化计算优化', description: '减少历史消息深度的重复扫描，保留原有格式化、净化与扩展事件。实验性功能；保存并刷新后生效。', server: true, experimental: true, providers: ['tavern', 'native'], default: 'native' },
     activeApiStatus: { label: '仅检查当前 API', description: '只检查当前使用的 LLM API 和来源；切换后取消旧检查，防止旧响应覆盖当前状态与模型列表。不影响生成、语音或图像请求。保存并刷新后生效。', server: true, providers: ['tavern', 'native'], default: 'native' },

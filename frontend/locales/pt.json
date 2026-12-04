@@ -637,5 +637,16 @@
   "不透明响应无法核验状态或远端登录变化，缓存优先可能复用旧版或失效内容；异常时请立即失效并改用网络优先。": "Respostas opacas ocultam o status e mudanças na sessão remota. Priorizar o cache pode reutilizar conteúdo antigo ou inválido. Se houver problemas, invalide-o e priorize a rede.",
   "{0} 检测到可读资源变化，正在更新缓存。": "Foi detectada uma alteração no conteúdo legível de {0}; atualizando o cache.",
   "{0} 已重新获取不透明资源，正在替换缓存；内容变化无法确认。": "Recursos opacos obtidos novamente para {0}; substituindo o cache. Não é possível confirmar alterações no conteúdo.",
-  "{0} 外部缓存更新未完成，请稍后重试。": "A atualização do cache externo de {0} não foi concluída. Tente novamente mais tarde."
+  "{0} 外部缓存更新未完成，请稍后重试。": "A atualização do cache externo de {0} não foi concluída. Tente novamente mais tarde.",
+  "聊天历史分批加载": "Carregamento do histórico em lotes",
+  "分批准备聊天历史，加载期间仍可切换聊天、打开设置和输入草稿；消息就绪前暂停发送、编辑、删除和切换回复。加载中同步修改聊天的扩展需改用原生模式或适配。保存并刷新后生效。": "Prepara o histórico em lotes, permitindo trocar de conversa, abrir as configurações ou escrever um rascunho durante o carregamento. Enviar, editar, excluir e trocar respostas só fica disponível quando as mensagens estão prontas. Extensões que alteram a conversa de forma síncrona durante o carregamento precisam de adaptação ou do modo nativo. Salve e atualize a página para aplicar.",
+  "正在加载聊天历史…": "Carregando o histórico…",
+  "已准备 {0}/{1} 条消息": "{0}/{1} mensagens prontas",
+  "消息就绪后即可执行此操作": "Esta ação estará disponível quando as mensagens estiverem prontas",
+  "酒馆助手事件回收": "Limpeza de eventos do TavernHelper",
+  "按前端实例管理事件监听，修复停止监听、一次性事件与旧实例清理，减少残留引用。仅适配已识别的助手构建；保存并刷新后生效。": "Gerencia listeners por instância de frontend, corrigindo sua interrupção, eventos de execução única e a limpeza de instâncias antigas para reduzir referências retidas. Compatível apenas com versões reconhecidas do TavernHelper. Salve e atualize a página para aplicar.",
+  "事件注册次数": "Registros de listeners",
+  "事件解除次数": "Remoções de listeners",
+  "当前监听数": "Listeners ativos",
+  "本页聊天分批模块未能载入，使用酒馆原生加载；刷新后重试": "Não foi possível carregar o módulo de histórico em lotes. O carregamento nativo está ativo; atualize para tentar novamente."
 }

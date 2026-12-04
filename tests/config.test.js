@@ -75,7 +75,7 @@ test('external active owners are running and cache pending refresh is processing
 
 test('startup pipeline experiments require an explicit provider choice', async () => {
     const { FEATURES, defaultProviders } = await import('../shared/features.js');
-    for (const name of ['markdownSpanScan', 'chatDepth', 'startupReadAhead', 'backgroundGalleryLazy', 'characterWorker', 'heavyTaskBudget', 'extensionInitTasks']) {
+    for (const name of ['helperEvents', 'chatRenderBatch', 'markdownSpanScan', 'chatDepth', 'startupReadAhead', 'backgroundGalleryLazy', 'characterWorker', 'heavyTaskBudget', 'extensionInitTasks']) {
         assert.equal(FEATURES[name]?.experimental, true, name);
         assert.equal(defaultProviders()[name], 'native', name);
         assert.equal(normalizeProviders({}, {})[name], 'native', name);
@@ -105,4 +105,24 @@ test('MVU reports waiting, completed and failed warmup instead of a generic enab
 test('MVU source success never hides a different source failure', () => {
  const result=featureStatus({name:'mvuPreload',draft:'tavern',saved:'tavern',boot:'tavern',capability:{supported:true},runtime:{active:true,providers:{mvuPreload:'tavern'},mvu:{phase:'complete',completed:1,failed:1,scheduledGroups:1,completedGroups:1}}});
  assert.equal(result.label,'部分预热未完成');
+});
+
+test('chat batching reports actual per-page activation and loading progress', () => {
+    const base = { name: 'chatRenderBatch', draft: 'tavern', saved: 'tavern', boot: 'tavern', capability: { supported: true } };
+    const globals = { __tavernSprintChatRenderBatch: true, __tavernSprintChatRenderScheduler: { snapshot: () => ({ loading: true, completed: 2, total: 10 }) } };
+    assert.deepEqual(featureStatus({ ...base, globals }), { state: 'pending', label: '已准备 2/10 条消息' });
+    globals.__tavernSprintChatRenderScheduler.snapshot = () => ({ loading: false, completed: 10, total: 10 });
+    assert.equal(featureStatus({ ...base, globals }).state, 'active');
+    globals.__tavernSprintChatRenderBatch = false;
+    assert.equal(featureStatus({ ...base, globals }).state, 'inactive');
+});
+
+test('helper cleanup becomes active only after an adapted frontend registers a listener', () => {
+    const base = { name: 'helperEvents', draft: 'tavern', saved: 'tavern', boot: 'tavern', capability: { supported: true } };
+    const globals = { __tavernSprintHelperEvents: true };
+    assert.equal(featureStatus({ ...base, globals }).state, 'ready');
+    globals.__tavernSprintHelperEventsState = { active: true, activeListeners: 1 };
+    assert.equal(featureStatus({ ...base, globals }).state, 'active');
+    globals.__tavernSprintHelperEvents = false;
+    assert.equal(featureStatus({ ...base, globals }).state, 'inactive');
 });

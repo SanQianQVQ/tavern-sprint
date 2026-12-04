@@ -637,5 +637,16 @@
   "不透明响应无法核验状态或远端登录变化，缓存优先可能复用旧版或失效内容；异常时请立即失效并改用网络优先。": "Les réponses opaques masquent leur statut et les changements de connexion distante. Le cache prioritaire peut réutiliser du contenu ancien ou invalide. En cas de problème, invalidez-le et privilégiez le réseau.",
   "{0} 检测到可读资源变化，正在更新缓存。": "Une modification du contenu lisible de {0} a été détectée ; mise à jour du cache.",
   "{0} 已重新获取不透明资源，正在替换缓存；内容变化无法确认。": "Ressources opaques récupérées à nouveau pour {0} ; remplacement du cache. Les modifications du contenu ne peuvent pas être confirmées.",
-  "{0} 外部缓存更新未完成，请稍后重试。": "La mise à jour du cache externe de {0} n’a pas abouti. Réessayez plus tard."
+  "{0} 外部缓存更新未完成，请稍后重试。": "La mise à jour du cache externe de {0} n’a pas abouti. Réessayez plus tard.",
+  "聊天历史分批加载": "Chargement de l’historique par lots",
+  "分批准备聊天历史，加载期间仍可切换聊天、打开设置和输入草稿；消息就绪前暂停发送、编辑、删除和切换回复。加载中同步修改聊天的扩展需改用原生模式或适配。保存并刷新后生效。": "Prépare l’historique par lots tout en permettant de changer de discussion, d’ouvrir les paramètres ou de rédiger un brouillon. L’envoi, la modification, la suppression et le changement de réponse attendent que les messages soient prêts. Les extensions qui modifient la discussion de façon synchrone pendant le chargement nécessitent une adaptation ou le mode natif. Enregistrez puis actualisez pour appliquer.",
+  "正在加载聊天历史…": "Chargement de l’historique…",
+  "已准备 {0}/{1} 条消息": "{0}/{1} messages prêts",
+  "消息就绪后即可执行此操作": "Cette action sera disponible lorsque les messages seront prêts",
+  "酒馆助手事件回收": "Nettoyage des événements TavernHelper",
+  "按前端实例管理事件监听，修复停止监听、一次性事件与旧实例清理，减少残留引用。仅适配已识别的助手构建；保存并刷新后生效。": "Gère les écouteurs par instance de frontend et corrige leur arrêt, les événements uniques et le nettoyage des anciennes instances afin de réduire les références conservées. Réservé aux versions reconnues de TavernHelper. Enregistrez puis actualisez pour appliquer.",
+  "事件注册次数": "Enregistrements d’écouteurs",
+  "事件解除次数": "Retraits d’écouteurs",
+  "当前监听数": "Écouteurs actifs",
+  "本页聊天分批模块未能载入，使用酒馆原生加载；刷新后重试": "Le module de chargement par lots n’a pas pu se charger. Le chargement natif est actif ; actualisez pour réessayer."
 }

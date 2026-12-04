@@ -1,3 +1,4 @@
+import { normalizeChatRenderPatch } from './chat-render-patch.js';
 import fs from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -200,6 +201,7 @@ const legacyRecords = [{
 ];
 
 export function stripPresetCatalogConsumer(source, file) {
+    source = normalizeChatRenderPatch(source, file);
     for (const item of [...records, ...legacyRecords].reverse().filter(item => item.file === file)) {
         const count = source.split(item.replacement).length - 1;
         if (count && count !== item.count) throw new Error(`Modified preset consumer patch in ${file}: ${item.name}`);
@@ -213,7 +215,7 @@ async function inspect(root) {
     for (const file of files) {
         const target = path.join(root, file), stat = await fs.lstat(target);
         if (!stat.isFile()) throw new Error(`${file} is not a regular file`);
-        const source = await fs.readFile(target, 'utf8');
+        const source = normalizeChatRenderPatch(await fs.readFile(target, 'utf8'), file);
         let patched = stripPresetCatalogConsumer(source, file);
         for (const item of records.filter(item => item.file === file)) {
             if (patched.split(item.original).length - 1 !== item.count) throw new Error(`${file} native preset consumer is incompatible: ${item.name}`);

@@ -48,7 +48,7 @@ test('worker route serves valid classic code behind the same private user bounda
     assert.equal(typeof authenticated.body, 'string');
     assert.doesNotThrow(() => new vm.Script(authenticated.body));
     assert.match(authenticated.body, /createAssetWorker/);
-    for (const asset of ['i18n.js', ...['en','zh-CN','zh-TW','hi','es','ar','fr','bn','pt','id','ur','ru'].map(code => `locales/${code}.json`)]) {
+    for (const asset of ['chat-render-scheduler.js', 'chat-render-status.js', 'i18n.js', ...['en','zh-CN','zh-TW','hi','es','ar','fr','bn','pt','id','ur','ru'].map(code => `locales/${code}.json`)]) {
         const resource = response();
         const handler = handlers.get(`/assets/frontend/${asset}`);
         assert.equal(typeof handler, 'function', asset);
@@ -376,12 +376,12 @@ test('new startup experiments are persisted off and incompatible host adapters c
     const service = await api.createService(f.root);
     t.after(() => service.dispose());
     const config = await service.getConfig(f.user);
-    for (const name of ['markdownSpanScan', 'chatDepth', 'startupReadAhead', 'backgroundGalleryLazy', 'characterWorker', 'heavyTaskBudget', 'extensionInitTasks']) {
+    for (const name of ['helperEvents', 'chatRenderBatch', 'markdownSpanScan', 'chatDepth', 'startupReadAhead', 'backgroundGalleryLazy', 'characterWorker', 'heavyTaskBudget', 'extensionInitTasks']) {
         assert.equal(config.providers[name], 'native', name);
         assert.equal(typeof config.capabilities[name]?.supported, 'boolean', name);
     }
-    const enabled = await service.saveConfig(f.user, { providers: { markdownSpanScan:'tavern', chatDepth:'tavern', startupReadAhead:'tavern', backgroundGalleryLazy:'tavern', characterWorker:'tavern' } });
-    for (const name of ['markdownSpanScan', 'chatDepth', 'startupReadAhead', 'backgroundGalleryLazy', 'characterWorker']) {
+    const enabled = await service.saveConfig(f.user, { providers: { helperEvents:'tavern', chatRenderBatch:'tavern', markdownSpanScan:'tavern', chatDepth:'tavern', startupReadAhead:'tavern', backgroundGalleryLazy:'tavern', characterWorker:'tavern' } });
+    for (const name of ['helperEvents', 'chatRenderBatch', 'markdownSpanScan', 'chatDepth', 'startupReadAhead', 'backgroundGalleryLazy', 'characterWorker']) {
         assert.equal(enabled.providers[name], 'native', name);
         assert.ok(enabled.reasons[name], name);
     }

@@ -308,6 +308,7 @@ panel.addEventListener('change', event => { if (event.target.matches('select[dat
 panel.querySelector('.ts-refresh-status').addEventListener('click', () => { void connection.check(); updateStatuses(); });
 panel.querySelector('.inline-drawer-toggle').addEventListener('click', () => { void connection.check({ maxAge: 30000 }); });
 globalThis.__tavernSprintEarly?.then(result => { preloadMetrics = result; updateStatuses(); }).catch(() => {});
+globalThis.addEventListener('tavern-sprint:chat-render-status', updateStatuses, { signal: managementLifetime.signal });
 renderControls();
 // Registry membership alone does not prove an extension actually activated.
 // Resolve pending ownership before ST starts loading avatars and characters.

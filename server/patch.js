@@ -1,3 +1,5 @@
+import { removeChatRenderPatch } from './chat-render-patch.js';
+import { removeHelperResourcePatch } from './helper-resource-patch.js';
 import { removeMarkdownSpanPatch } from './markdown-span-patch.js';
 import { removeChatDepthPatch } from './chat-depth-patch.js';
 import { removeActiveApiStatusPatch } from './active-api-status-patch.js';
@@ -81,6 +83,8 @@ export async function installQuickReplyPatch(root) {
     }
 }
 export async function removePatch(root, {preserveUpdater = false} = {}) {
+    await removeChatRenderPatch(root);
+    await removeHelperResourcePatch(root);
     await removeStartupReadAheadPatch(root);
     await removeBackgroundGalleryPatch(root);
     await removeActiveApiStatusPatch(root);
