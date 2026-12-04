@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeProviders, providerOptions } from '../frontend/config.js';
+import { normalizeProviders, providerOptions, featureStatus } from '../frontend/config.js';
 test('unsupported native optimization is forced off, independent features remain on', () => {
  const state = normalizeProviders({corePreload:'tavern',readCoalescing:'tavern'}, {corePreload:{supported:false,reason:'missing entry'},readCoalescing:{supported:true}});
  assert.equal(state.corePreload,'native'); assert.equal(state.readCoalescing,'tavern');
@@ -51,4 +51,10 @@ test('character status uses its completed runtime even when resource timing entr
  assert.equal(featureStatus(input).state,'active');
  bridge.dispose();
  assert.equal(featureStatus(input).state,'ready');
+});
+
+test('cache status reflects observed runtime rather than just the saved toggle', () => {
+    const base={draft:'tavern',saved:'tavern',boot:'tavern',capability:{supported:true}};
+    assert.equal(featureStatus({...base,name:'assetCache',globals:{__tavernSprintAssetCache:{snapshot:()=>({active:false,supported:false,reason:'另一个 Service Worker 正在运行'})}}}).state,'unavailable');
+    assert.equal(featureStatus({...base,name:'worldCache',globals:{__tavernSprintPrivateData:{snapshot:()=>({active:true,worldEnabled:true,storageError:false})}}}).state,'active');
 });

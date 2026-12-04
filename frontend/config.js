@@ -28,6 +28,17 @@ export function featureStatus({ name, draft, saved, boot, capability = {}, runti
     if (boot !== 'tavern') return { state: 'inactive', label: 'TavernSprint 未接管' };
     if (!FEATURES[name].server) return runtime.active && runtime.providers?.[name] === 'tavern'
         ? { state: 'active', label: '本页已启用' } : { state: 'inactive', label: '本页未启用' };
+    if (['assetCache', 'silencePreload', 'littleWhiteBoxPreload', 'externalAssetCache'].includes(name)) {
+        const cache = globals.__tavernSprintAssetCache?.snapshot?.();
+        if (cache?.supported === false) return { state:'unavailable', label:cache.reason || '本页资源缓存不可用' };
+        return cache?.active ? { state:'active', label:cache.pendingReload ? '缓存已更新 · 待刷新' : '本页资源缓存已启用' } : { state:'pending', label:'等待资源缓存连接' };
+    }
+    if (['worldCache', 'presetCache'].includes(name)) {
+        const cache = globals.__tavernSprintPrivateData?.snapshot?.();
+        if (cache?.storageError) return { state:'unavailable', label:'浏览器存储不可用 · 使用原生读取' };
+        if (cache?.active && cache[name === 'worldCache' ? 'worldEnabled' : 'presetEnabled']) return { state:'active', label:'本地正文缓存已启用' };
+        return { state:'inactive', label:name === 'presetCache' ? '需同时启用预设正文按需加载' : '本页缓存尚未启用' };
+    }
     if (name === 'characterCatalog' && globals.__tavernSprintCharacterSearch?.snapshot?.().active) return { state: 'active', label: '角色目录已加载 · 正文按需读取' };
     if (name === 'presetLazy' && globals.__tavernSprintPresetCatalog?.assertActive) {
         try { globals.__tavernSprintPresetCatalog.assertActive(); return { state: 'active', label: '正文按需读取中' }; } catch { /* disposed runtime */ }

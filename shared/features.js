@@ -1,4 +1,10 @@
 export const FEATURES = {
+    worldCache: { label: '世界书本地缓存', description: '把用过的世界书保存在当前浏览器；生成和编辑前批量确认版本，未改正文不再重复下载。', server: true, providers: ['tavern', 'native'], default: 'native' },
+    presetCache: { label: '预设本地缓存', description: '按需模式下复用已确认版本的预设正文，减少刷新后的重复下载；只缓存实际使用的内容。', server: true, providers: ['tavern', 'native'], default: 'native' },
+    assetCache: { label: '通用扩展资源缓存', description: '缓存扩展的 JavaScript、CSS 和媒体资源；先核实版本清单，同一页面保持代码版本一致。', server: true, providers: ['tavern', 'native'], default: 'native' },
+    silencePreload: { label: 'Silence 音频加速', description: '提前准备 Silence 的静音音频，使用压缩传输和本地缓存，保留播放及 Range 请求行为。', server: true, providers: ['tavern', 'native'], default: 'native' },
+    littleWhiteBoxPreload: { label: '小白X 资源预加载', description: '利用小白X构建清单提前准备所需资源，不提前执行扩展代码。', server: true, providers: ['tavern', 'native'], default: 'native' },
+    externalAssetCache: { label: '外部静态资源缓存', description: '缓存允许跨域读取且声明 public、immutable 的版本化静态资源；其他外链保留浏览器原生验证。', server: true, providers: ['tavern', 'native'], default: 'native' },
     presetMemoryCleanup: { label: '预设列表资源回收', description: '清理柏宝箱切换预设后遗留的拖拽列表引用，不影响当前列表与正在进行的拖拽。', server: false, providers: ['tavern', 'native'], default: 'tavern' },
     startupParallel: { label: '启动模板并发预取', description: '并发下载启动所需模板，仍按酒馆原有顺序渲染和初始化；不改变扩展执行顺序。', server: true, providers: ['tavern', 'native'], default: 'tavern' },
     presetLazy: { label: '预设正文按需加载', description: '启动只读取目录和当前命名预设；选择、生成及导出前补全正文。旧同步扩展未适配时请选择酒馆默认，保留完整集合。', server: true, providers: ['tavern', 'native'], default: 'native' },

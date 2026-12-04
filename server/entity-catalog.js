@@ -267,6 +267,7 @@ class EntityCatalog {
     status() { return this.request(() => this.readStatus()); }
     query(input) { return this.request(() => this.readQuery(input)); }
     get(input, options) { return this.request(() => this.readEntity(input, options)); }
+    revision(input) { return this.request(() => this.readRevision(input)); }
     async initialize() {
         if (this.loaded) return;
         if (this.initializing) return this.initializing;
@@ -471,6 +472,14 @@ class EntityCatalog {
             offset++;
         }
         return { status: 200, body: { generation: this.generation, total: rows.length, items, nextCursor: offset < rows.length ? Buffer.from(JSON.stringify({ ...token, offset })).toString('base64url') : null, failed: [...this.rows.values()].filter(row => row.status === 'invalid').map(({ id, code }) => ({ id, code })) } };
+    }
+    async readRevision({ id, revision } = {}) {
+        if (!validId(id) || revision !== undefined && typeof revision !== 'string') throw error(400, 'INVALID_ENTITY_ID');
+        await this.initialize();
+        const current = await this.source.revision(id);
+        if (!current) throw error(404, 'ENTITY_NOT_FOUND');
+        if (revision !== undefined && current !== revision) throw error(409, 'ENTITY_CHANGED');
+        return { id, revision: current };
     }
     async readEntity({ id, revision } = {}, { signal } = {}) {
         signal?.throwIfAborted();

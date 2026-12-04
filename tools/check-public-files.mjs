@@ -7,7 +7,7 @@ const rootFiles = new Set([
 ]);
 const publicDocs = new Set([
     'baibai-sortable-cleanup.md', 'benchmarks.md', 'character-catalog.md',
-    'compatibility.md', 'compression.md', 'data-loading.md', 'entity-catalog.md',
+    'cache-and-cdn.md', 'compatibility.md', 'compression.md', 'data-loading.md', 'entity-catalog.md',
     'macro-text.md', 'maintenance.md', 'preset-catalog.md',
     'quick-reply-catalog.md', 'settings-streaming.md', 'startup-memory.md',
     'world-names.md',

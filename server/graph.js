@@ -37,7 +37,9 @@ export class ModuleAnalysis {
         await init;
         const source = await fs.readFile(file, 'utf8');
         let imports;
-        try { imports = parse(source)[0].filter(item => item.d === -1 && item.n).map(item => item.n); }
+        try { imports = path.extname(file).toLowerCase()==='.css'
+            ? [...source.replace(/\/\*[\s\S]*?\*\//g,'').matchAll(/@import\s+(?:url\(\s*)?['"]([^'"]+)['"]/g)].map(match=>match[1])
+            : parse(source)[0].filter(item => item.d === -1 && item.n).map(item => item.n); }
         catch { imports = []; }
         this.parses++;
         const result = {stamp, imports, bytes:stat.size};
@@ -51,8 +53,8 @@ export async function extensionEntries(root, user, settings, version) {
     const manifests = new Map();
     const groups = [
         [path.join(root,'public/scripts/extensions'), ''],
-        [user.directories.extensions, 'third-party/'],
         [path.join(root,'public/scripts/extensions/third-party'), 'third-party/'],
+        [user.directories.extensions, 'third-party/'],
     ];
     for (const [directory, prefix] of groups) {
         let folders;
@@ -68,20 +70,21 @@ export async function extensionEntries(root, user, settings, version) {
             catch (error) { if (!(error instanceof SyntaxError)) throw error; }
         }
     }
-    const entries = [];
+    const entries = [], styles = [];
     const allowed = new Set();
     for (const [name, manifest] of [...manifests].sort((a,b) => (Number(a[1].loading_order) || 0) - (Number(b[1].loading_order) || 0))) {
         // Extras modules and minimum client versions require browser-side negotiation.
         if ((Array.isArray(manifest.requires) && manifest.requires.length) || manifest.minimum_client_version) continue;
         if (Array.isArray(manifest.dependencies) && manifest.dependencies.some(dep => !manifests.has(dep) || disabled.has(dep))) continue;
         if (name.startsWith('third-party/') && manifest.auto_update && settings.currentVersion !== version) continue;
-        if (typeof manifest.js !== 'string' || !manifest.js) continue;
         const base = `${EXTENSION_PREFIX}${name}/`;
+        if(typeof manifest.css==='string'&&manifest.css){const style=moduleUrl(`./${manifest.css}`,base);if(style&&new URL(style,ORIGIN).pathname.startsWith(base)){styles.push(style);allowed.add(name);}}
+        if (typeof manifest.js !== 'string' || !manifest.js) continue;
         const url = moduleUrl(`./${manifest.js}`, base);
         if (!url || !new URL(url, ORIGIN).pathname.startsWith(base)) continue;
         allowed.add(name); entries.push(url);
     }
-    return {entries, allowed};
+    return {entries, styles, allowed};
 }
 export async function buildGraph({root, user, entries, allowed, analysis, byteBudget = Infinity, extensionOnly = false}) {
     const queue = [...entries]; const entrySet = new Set(entries); const seen = new Set();
@@ -109,8 +112,8 @@ export async function buildGraph({root, user, entries, allowed, analysis, byteBu
             if (extensionOnly && !allowed.has(name)) continue;
             if (name.startsWith('third-party/')) {
                 const relative = pathname.slice(`${EXTENSION_PREFIX}third-party/`.length);
-                file = await safeFile(user.directories.extensions, relative);
-                if (!file) file = await safeFile(path.join(root,'public/scripts/extensions/third-party'), relative);
+                file = await safeFile(path.join(root,'public/scripts/extensions/third-party'), relative);
+                if (!file) file = await safeFile(user.directories.extensions, relative);
             } else file = await safeFile(path.join(root,'public'), pathname.slice(1));
         } else file = await safeFile(path.join(root,'public'), pathname.slice(1));
         if (!file || !['.js','.mjs'].includes(path.extname(file))) continue;
@@ -122,6 +125,26 @@ export async function buildGraph({root, user, entries, allowed, analysis, byteBu
             const dependency = moduleUrl(specifier, url);
             if (dependency) queue.push(dependency);
         }
+    }
+    return result;
+}
+
+/** CSS imports are downloaded as styles, never executed as JavaScript modules. */
+export async function buildStyleGraph({root,user,entries,allowed,analysis}) {
+    const queue=[...entries],seen=new Set(),result=[];
+    for(let index=0;index<queue.length&&index<2048;index++) {
+        const url=queue[index];if(seen.has(url))continue;seen.add(url);
+        const pathname=decodeURIComponent(new URL(url,ORIGIN).pathname);
+        if(!pathname.startsWith(EXTENSION_PREFIX)||path.extname(pathname).toLowerCase()!=='.css')continue;
+        const parts=pathname.slice(EXTENSION_PREFIX.length).split('/');
+        const name=parts[0]==='third-party'?parts.slice(0,2).join('/'):parts[0];
+        if(!allowed.has(name))continue;
+        const relative=pathname.slice(`${EXTENSION_PREFIX}third-party/`.length);
+        const file=name.startsWith('third-party/')
+            ? await safeFile(path.join(root,'public/scripts/extensions/third-party'),relative)||await safeFile(user.directories.extensions,relative)
+            : await safeFile(path.join(root,'public'),pathname.slice(1));
+        if(!file)continue;result.push(url);
+        for(const specifier of (await analysis.read(file)).imports){const dependency=moduleUrl(specifier,url);if(dependency)queue.push(dependency);}
     }
     return result;
 }

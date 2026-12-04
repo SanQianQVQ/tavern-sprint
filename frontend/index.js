@@ -1,4 +1,6 @@
+import { cacheCapability } from './cache-capabilities.js';
 import { applyStartupOwnership, reconcileCharacterOwnership, reconcileSettingsOwnership, settingsOwnershipTarget } from './startup.js';
+import { createConnectionMonitor } from './connection.js';
 import { FEATURES, defaultProviders } from '../shared/features.js';
 import { normalizeProviders, providerOptions, featureStatus } from './config.js';
 import { detectCapabilities, installRuntime } from './runtime.js';
@@ -22,7 +24,7 @@ try {
 function readCapabilities(activationSettled = false) {
     const result = detectCapabilities(document, globalThis, registry, { activationSettled });
     for (const [name, feature] of Object.entries(FEATURES)) {
-        if (feature.server) result[name] = server?.capabilities[name] || { supported: false, reason: '需要安装并启用 TavernSprint 服务器插件' };
+        if (feature.server) result[name] = cacheCapability(name, server?.capabilities[name] || { supported: false, reason: '需要安装并启用 TavernSprint 服务器插件' });
     }
     return applyStartupOwnership(result, globalThis);
 }
@@ -37,24 +39,131 @@ globalThis.tavernSprint = { snapshot: () => runtime.snapshot(), early: () => glo
 const panel = document.createElement('section');
 panel.id = 'tavern-sprint-settings';
 panel.innerHTML = `<div class="inline-drawer"><div class="inline-drawer-toggle inline-drawer-header"><b>酒馆性能优化 · TavernSprint</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div><div class="inline-drawer-content ts-content">
-    <div class="ts-overview"><p class="ts-status"></p><button type="button" class="menu_button ts-refresh-status" title="读取本页实际运行状态">刷新状态</button></div>
-    <p class="ts-restart" hidden></p><div class="ts-features"></div>
-    <details class="ts-updates"><summary>版本与更新 <span class="ts-version"></span></summary>
+    <div class="ts-overview"><div class="ts-connection"><span class="ts-status" role="status"></span><span class="ts-server-version"></span></div><button type="button" class="menu_button ts-refresh-status" title="重新检测服务器连接"><i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i> 检测连接</button></div>
+    <p class="ts-connection-help ts-note" hidden></p><p class="ts-restart" hidden></p>
+    <div class="ts-tabs" role="tablist" aria-label="TavernSprint 设置分区">
+      <button type="button" id="ts-tab-performance" role="tab" aria-selected="true" aria-controls="ts-panel-performance" tabindex="0"><i class="fa-solid fa-gauge-high" aria-hidden="true"></i> 性能优化</button>
+      <button type="button" id="ts-tab-cache" role="tab" aria-selected="false" aria-controls="ts-panel-cache" tabindex="-1"><i class="fa-solid fa-hard-drive" aria-hidden="true"></i> 本地缓存</button>
+      <button type="button" id="ts-tab-maintenance" role="tab" aria-selected="false" aria-controls="ts-panel-maintenance" tabindex="-1"><i class="fa-solid fa-wrench" aria-hidden="true"></i> 维护</button>
+    </div>
+    <section id="ts-panel-performance" role="tabpanel" aria-labelledby="ts-tab-performance"><div class="ts-features"></div><details class="ts-compression"><summary>传输压缩</summary>
+      <p class="ts-compression-status ts-note" role="status"></p>
+      <div class="ts-feature"><label for="ts-compression-mode">全局响应压缩</label><select id="ts-compression-mode" class="text_pole ts-compression-mode"><option value="native">跟随酒馆默认</option><option value="off">关闭源站压缩</option><option value="auto">自动协商 Brotli / gzip</option><option value="gzip">仅 gzip</option></select></div>
+      <div class="ts-compression-levels"><label for="ts-gzip-level">gzip 等级 <input id="ts-gzip-level" class="text_pole" type="number" min="1" max="9" step="1"></label><label for="ts-brotli-quality">Brotli 等级 <input id="ts-brotli-quality" class="text_pole" type="number" min="0" max="11" step="1"></label></div>
+      <p class="ts-note">默认 gzip 6、Brotli 4。高等级会增加服务器 CPU 开销。由管理员统一设置，保存后用于新请求；首次安装压缩入口需重启服务器。Cloudflare 可能独立重新压缩，关闭源站压缩不会关闭 CDN 压缩。</p>
+    </details></section>
+    <section id="ts-panel-cache" role="tabpanel" aria-labelledby="ts-tab-cache" hidden><p class="ts-note">缓存保存在当前浏览器。私人正文按用户隔离，不上传到公共 CDN。</p><div class="ts-cache-features"></div><div class="ts-cache-actions"><button type="button" class="menu_button ts-clear-cache">清理本地缓存</button><span class="ts-cache-summary ts-note" role="status"></span></div></section>
+    <section id="ts-panel-maintenance" role="tabpanel" aria-labelledby="ts-tab-maintenance" hidden><details class="ts-updates"><summary>版本与更新 <span class="ts-version"></span></summary>
       <p class="ts-update-status" role="status" aria-live="polite">展开后查看两端版本；更新检查不会阻塞酒馆启动。</p>
       <label class="checkbox_label"><input type="checkbox" class="ts-update-check-enabled">自动检测更新</label>
       <label class="checkbox_label"><input type="checkbox" class="ts-update-auto-enabled">自动下载更新</label>
       <p class="ts-note">前端更新下载后需刷新；服务端更新准备完成后，重启酒馆才会安装。不会自动刷新页面或中断聊天。服务器更新由管理员管理。只装前端时请通过酒馆扩展管理器更新。</p>
       <div class="ts-update-actions"><button type="button" class="menu_button ts-check-update">检查更新</button><button type="button" class="menu_button ts-install-update">更新前端</button><button type="button" class="menu_button ts-stage-update">准备服务端更新</button></div>
-    </details>
+    </details></section>
     <div class="ts-actions"><button type="button" class="menu_button ts-save">保存设置</button><button type="button" class="menu_button ts-diagnostics">运行详情</button></div>
     <p class="ts-feedback" role="status" aria-live="polite">保存成功后刷新，应用新的优化方式。</p><pre class="ts-metrics" hidden></pre>
 </div></div>`;
-panel.querySelector('.ts-status').textContent = server ? '服务器已连接' : '仅前端模式';
-panel.querySelector('.ts-status').append(document.createTextNode(' · 不依赖第三方 Early Bridge'));
-const restartFeatures = Object.entries(server?.capabilities || {}).filter(([, capability]) => capability.requiresRestart);
+function showConnection(value) {
+    const labels = { online: '服务端在线', checking: '正在检测', missing: '服务端需安装或升级', auth: '需要登录', offline: '连接中断', unknown: '尚未检测' };
+    const chip = panel.querySelector('.ts-status'); chip.dataset.state = value.state; chip.textContent = labels[value.state];
+    panel.querySelector('.ts-server-version').textContent = value.version ? `v${value.version}` : '';
+    const help = panel.querySelector('.ts-connection-help'); help.textContent = value.message || ''; help.hidden = !value.message;
+    panel.querySelector('.ts-refresh-status').disabled = value.state === 'checking';
+}
+const connection = createConnectionMonitor({ fetchImpl: (...args) => fetch(...args), onChange: showConnection,
+    initial: server ? { state: 'online', version: server.version, checkedAt: Date.now() } : { state: 'unknown' } });
+showConnection(connection.snapshot());
+const tabs = [...panel.querySelectorAll('[role="tab"]')];
+function selectTab(selected) {
+    for (const tab of tabs) {
+        const active = tab === selected; tab.setAttribute('aria-selected', String(active)); tab.tabIndex = active ? 0 : -1;
+        panel.querySelector(`#${tab.getAttribute('aria-controls')}`).hidden = !active;
+    }
+    if (selected.id === 'ts-tab-cache') void updateCacheSummary();
+    if (selected.id === 'ts-tab-maintenance') panel.querySelector('.ts-updates').open = true;
+}
+for (const tab of tabs) {
+    tab.addEventListener('click', () => selectTab(tab));
+    tab.addEventListener('keydown', event => {
+        const index = tabs.indexOf(tab);
+        const next = event.key === 'ArrowRight' ? (index + 1) % tabs.length : event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : -1;
+        if (next < 0) return;
+        event.preventDefault(); selectTab(tabs[next]); tabs[next].focus();
+    });
+}
+
+let compressionState = server?.compression;
+let compressionDirty = false;
+const compressionMode = panel.querySelector('.ts-compression-mode');
+const gzipLevel = panel.querySelector('#ts-gzip-level');
+const brotliQuality = panel.querySelector('#ts-brotli-quality');
+function syncCompression() {
+    const available = compressionState?.supported && compressionState?.isAdmin;
+    compressionMode.disabled = !available;
+    gzipLevel.disabled = !available || !['auto', 'gzip'].includes(compressionMode.value);
+    brotliQuality.disabled = !available || compressionMode.value !== 'auto';
+    const status = panel.querySelector('.ts-compression-status');
+    status.textContent = compressionState?.supported
+        ? `${compressionDirty ? '修改尚未保存' : '当前：' + ({native:'酒馆默认',off:'源站压缩关闭',auto:'自动协商 Brotli / gzip',gzip:'仅 gzip'}[compressionState.active?.mode] || '未启用')}。${compressionState.isAdmin ? '影响此酒馆的所有用户。' : '仅管理员可以更改。'}`
+        : compressionState?.reason || '需要安装支持全局压缩的服务器插件。';
+}
+function setCompression(value) {
+    compressionState = value;
+    compressionMode.value = value?.policy?.mode || 'native'; gzipLevel.value = value?.policy?.gzipLevel ?? 6; brotliQuality.value = value?.policy?.brotliQuality ?? 4;
+    syncCompression();
+}
+setCompression(compressionState);
+for (const input of [compressionMode, gzipLevel, brotliQuality]) input.addEventListener('change', () => { compressionDirty = true; syncCompression(); });
+async function saveCompression(signal) {
+    if (!compressionDirty) return;
+    if (!compressionState?.supported || !compressionState?.isAdmin) throw new Error('全局压缩仅允许管理员修改，请重新登录并检测服务状态');
+    if (!gzipLevel.checkValidity() || !brotliQuality.checkValidity() || !gzipLevel.value || !brotliQuality.value) throw new Error('gzip 等级范围为 1–9，Brotli 等级范围为 0–11');
+    const policy = { mode:compressionMode.value, gzipLevel:Number(gzipLevel.value), brotliQuality:Number(brotliQuality.value) };
+    const response = await fetch(`${api}/compression`, { method:'POST', headers:context.getRequestHeaders(), body:JSON.stringify(policy), signal });
+    const result = await response.json(); signal.throwIfAborted();
+    if (!response.ok) throw new Error(result.error || `压缩策略保存失败 (${response.status})`);
+    if (Object.keys(policy).some(name => result.policy?.[name] !== policy[name] || result.active?.[name] !== policy[name])) throw new Error('服务器尚未确认压缩策略已保存并生效');
+    compressionState = result;
+}
+
+async function updateCacheSummary() {
+    const assets = globalThis.__tavernSprintAssetCache?.snapshot?.();
+    const privateRuntime = globalThis.__tavernSprintPrivateData;
+    let privateStats;
+    try { privateStats = await privateRuntime?.stats?.(); } catch { /* status only */ }
+    const bytes = (assets?.bytes || 0) + (privateStats?.bytes || 0);
+    panel.querySelector('.ts-cache-summary').textContent = `${(bytes / 1048576).toFixed(1)} MiB · 当前浏览器`;
+    panel.querySelector('.ts-clear-cache').disabled = !assets?.active && !privateRuntime?.snapshot?.().active;
+    updateStatuses();
+}
+panel.querySelector('.ts-clear-cache').addEventListener('click', async event => {
+    const button = event.currentTarget; button.disabled = true;
+    try {
+        await Promise.all([globalThis.__tavernSprintAssetCache?.clear?.(), globalThis.__tavernSprintPrivateData?.clear?.()]);
+        globalThis.toastr.success('本地缓存已清理，需要时会重新读取。', 'TavernSprint');
+    } catch (error) { globalThis.toastr.error(`缓存清理失败：${error.message}`, 'TavernSprint', { escapeHtml:true }); }
+    finally { await updateCacheSummary(); }
+});
+const cacheStatusChanged = () => {
+    const observed = readCapabilities(activationSettled);
+    for (const name of ['assetCache','silencePreload','littleWhiteBoxPreload','externalAssetCache']) {
+        const select = panel.querySelector(`select[data-feature="${name}"]`);
+        const unavailable = observed[name]?.supported === false;
+        select.querySelector('option[value="tavern"]').disabled = unavailable;
+        select.disabled = unavailable;
+        if (unavailable) {
+            select.value = 'native';
+            select.parentElement.querySelector('.ts-feature-help').textContent = observed[name].reason;
+        }
+    }
+    updateStatuses();
+};
+globalThis.addEventListener('tavern-sprint:asset-cache-status', cacheStatusChanged);
+
+const restartFeatures = Object.entries({ ...server?.capabilities, compression:server?.compression || {} }).filter(([, capability]) => capability.requiresRestart);
 if (restartFeatures.length) {
     const notice = panel.querySelector('.ts-restart'); notice.hidden = false;
-    notice.textContent = `${restartFeatures.map(([name]) => FEATURES[name]?.label || name).join('、')}需要重启酒馆服务器后启用。请在原启动终端或托管面板重启，再刷新页面。`;
+    notice.textContent = `${restartFeatures.map(([name]) => FEATURES[name]?.label || (name === 'compression' ? '全局压缩' : name)).join('、')}需要重启酒馆服务器后启用。请在原启动终端或托管面板重启，再刷新页面。`;
 }
 function ownersFor(name) {
     return Object.fromEntries(Object.entries(capabilities[name]?.providerAvailability || {}).map(([provider, state]) => [provider, state.available]));
@@ -64,6 +173,8 @@ const groups = [
     ['启动与请求', ['corePreload', 'extensionPreload', 'startupParallel', 'parallelBackgrounds', 'readCoalescing', 'saveQueue'], false],
     ['界面与内存', ['lazyAvatars', 'chatRendering', 'presetMemoryCleanup'], false],
     ['完整兼容读取', ['settingsStreaming', 'characterStreaming', 'quickReplyRead'], false],
+    ['私人正文', ['worldCache', 'presetCache'], true, 'cache'],
+    ['扩展静态资源', ['assetCache', 'silencePreload', 'littleWhiteBoxPreload', 'externalAssetCache'], true, 'cache'],
 ];
 function updateStatuses() {
     const observed = readCapabilities(activationSettled);
@@ -77,12 +188,13 @@ function updateStatuses() {
     }
 }
 function renderControls() {
-    const container = panel.querySelector('.ts-features');
-    const expanded = new Set([...container.querySelectorAll('details[open]')].map(group => group.dataset.group));
-    const firstRender = !container.childElementCount;
-    container.replaceChildren();
+    const containers = [...panel.querySelectorAll('.ts-features, .ts-cache-features')];
+    const expanded = new Set([...panel.querySelectorAll('.ts-feature-group[open]')].map(group => group.dataset.group));
+    const firstRender = containers.every(container => !container.childElementCount);
+    for (const container of containers) container.replaceChildren();
     const selected = normalizeProviders(providers, capabilities);
-    for (const [title, names, open] of groups) {
+    for (const [title, names, open, area] of groups) {
+        const container = panel.querySelector(area === 'cache' ? '.ts-cache-features' : '.ts-features');
         const section = document.createElement('details'); section.className = 'ts-feature-group'; section.dataset.group = title;
         section.open = firstRender ? open : expanded.has(title);
         const summary = document.createElement('summary'); summary.textContent = title; section.append(summary);
@@ -110,7 +222,8 @@ function renderControls() {
     updateStatuses();
 }
 panel.addEventListener('change', event => { if (event.target.matches('select[data-feature]')) updateStatuses(); });
-panel.querySelector('.ts-refresh-status').addEventListener('click', updateStatuses);
+panel.querySelector('.ts-refresh-status').addEventListener('click', () => { void connection.check(); updateStatuses(); });
+panel.querySelector('.inline-drawer-toggle').addEventListener('click', () => { void connection.check({ maxAge: 30000 }); });
 globalThis.__tavernSprintEarly?.then(result => { preloadMetrics = result; updateStatuses(); }).catch(() => {});
 renderControls();
 // Registry membership alone does not prove an extension actually activated.
@@ -125,7 +238,7 @@ context.eventSource?.once?.(context.eventTypes?.EXTENSION_SETTINGS_LOADED, async
 panel.querySelector('.ts-save').addEventListener('click', async event => {
     const button = event.currentTarget; button.disabled = true; saving = true;
     const feedback = panel.querySelector('.ts-feedback');
-    const selected = Object.fromEntries([...panel.querySelectorAll('select')].map(select => [select.dataset.feature, select.value]));
+    const selected = Object.fromEntries([...panel.querySelectorAll('select[data-feature]')].map(select => [select.dataset.feature, select.value]));
     const signal = runtime.configurationSignal;
     let updatePolicy = selectedUpdatePolicy();
     const updatePolicyChanged = updatePolicyDirty;
@@ -175,17 +288,20 @@ panel.querySelector('.ts-save').addEventListener('click', async event => {
             signal.throwIfAborted();
             if (updateServer.policy?.checkEnabled !== updatePolicy.checkEnabled || updateServer.policy?.autoUpdate !== updatePolicy.autoUpdate) throw new Error('服务器未确认更新策略');
         }
+        await saveCompression(signal);
+        signal.throwIfAborted();
         const saveRequestId = Array.from(globalThis.crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16).padStart(8, '0')).join('');
         context.extensionSettings[key] = { ...context.extensionSettings[key], providers: selected, updates: updatePolicy, saveRequestId };
         if (typeof native.tavernSprintSaveSettingsConfirmed === 'function') await native.tavernSprintSaveSettingsConfirmed(signal);
         else await runtime.confirmSettingsSave(saveRequestId, () => native.saveSettings(), signal);
         signal.throwIfAborted();
         providers = { ...selected };
+        compressionDirty = false; syncCompression();
         savedUpdatePolicy = updatePolicy;
         if (updatePolicyChanged) updatePolicyInitialized = true;
         updatePolicyDirty = false;
         updateStatuses();
-        feedback.textContent = Object.values(server?.capabilities || {}).some(capability => capability.requiresRestart)
+        feedback.textContent = Object.values({ ...server?.capabilities, compression:compressionState || {} }).some(capability => capability.requiresRestart)
             ? '配置已保存。刷新页面后应用已可用的选项；标记为需要重启的功能仍需管理员重启酒馆服务器后启用。'
             : '配置已保存。刷新页面后启用新的接管方式，无需重启酒馆服务器。';
         globalThis.toastr.success(feedback.textContent, 'TavernSprint');
@@ -195,7 +311,7 @@ panel.querySelector('.ts-save').addEventListener('click', async event => {
     } finally {
         for (const [select, disabled] of controls) select.disabled = disabled;
         saving = false; button.disabled = false;
-        syncUpdateButtons();
+        syncUpdateButtons(); syncCompression();
         panel.querySelector('.ts-update-auto-enabled').disabled = !panel.querySelector('.ts-update-check-enabled').checked;
     }
 });
@@ -349,6 +465,8 @@ const scheduleUpdates = () => {
 };
 if (context.eventTypes?.APP_READY) context.eventSource?.once?.(context.eventTypes.APP_READY, scheduleUpdates);
 globalThis.addEventListener('pagehide', () => {
+    connection.dispose();
+    globalThis.removeEventListener('tavern-sprint:asset-cache-status', cacheStatusChanged);
     if (typeof globalThis.cancelIdleCallback === 'function') globalThis.cancelIdleCallback(idleUpdate);
     else globalThis.clearTimeout(idleUpdate);
 }, { once: true });

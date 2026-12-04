@@ -94,3 +94,14 @@ test('the writer installs one drain listener even when middleware proxies drain 
  await server.writeFrames(response,server.objectFrames({presets:Array.from({length:30},()=> 'body')},'settings'));
  assert.equal(registrations,1);
 });
+
+test('preset activation uses the fetch installed while waiting for the early plan',async t=>{
+    const original=globalThis.fetch; t.after(()=>{globalThis.fetch=original;});
+    const calls=[];const response=()=>splitResponse('{"type":"start","protocol":1,"kind":"settings","shape":"object"}\n{"type":"end","fields":0,"items":0,"arrays":{}}\n');
+    globalThis.fetch=async()=>{calls.push('old');return response();};
+    let release;const planPromise=new Promise(resolve=>{release=resolve;});
+    const pending=browser.readStartup('settings',{method:'POST'},{planPromise,activatePresets:async(_data,{fetchImpl})=>{await fetchImpl('/catalog/preset');}});
+    globalThis.fetch=async()=>{calls.push('private');return response();};
+    release({providers:{presetLazy:'tavern'},capabilities:{presetLazy:{supported:true}}});await pending;
+    assert.deepEqual(calls,['private','private']);
+});

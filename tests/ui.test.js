@@ -6,16 +6,18 @@ import * as features from '../shared/features.js';
 import * as config from '../frontend/config.js';
 import * as runtime from '../frontend/runtime.js';
 import * as updates from '../frontend/updates.js';
+import { cacheCapability } from '../frontend/cache-capabilities.js';
+import { createConnectionMonitor } from '../frontend/connection.js';
 import { applyStartupOwnership, reconcileCharacterOwnership, reconcileSettingsOwnership, settingsOwnershipTarget } from '../frontend/startup.js';
 
-async function mount({ providers = {}, bridge, early = true, fastConfigResponse, requestResponse, nativeSave, nativeAvailable = true, legacyNative = false, appReady = false } = {}) {
+async function mount({ compression, providers = {}, bridge, early = true, fastConfigResponse, requestResponse, nativeSave, nativeAvailable = true, legacyNative = false, appReady = false } = {}) {
     const dom = new JSDOM('<head></head><body><div id="extensions_settings2"></div><div id="chat"></div><div id="character_template"><img></div><div id="user_avatar_template"><img></div><div id="inline_avatar_template"><img></div></body>', {url:'http://localhost/',runScripts:'outside-only'});
     if (bridge && typeof bridge.settingsAccelerationEnabled === 'boolean' && !bridge.setSettingsAccelerationEnabled) bridge.setSettingsAccelerationEnabled = function (enabled) { this.settingsAccelerationEnabled = enabled; if (!enabled) this.lazyThemeLoadingEnabled = false; };
     const w = dom.window, calls = [], listeners = new Map(), toasts = [], idle = [];
     if (appReady) { w.requestIdleCallback = callback => { idle.push(callback); return idle.length; }; w.cancelIdleCallback = () => {}; }
     Object.assign(w,{Request,Response,Headers,structuredClone,CSS:{supports:()=>true},__baibaokuEarlyBridge:bridge});
     Object.defineProperty(w.HTMLImageElement.prototype,'loading',{configurable:true,value:'eager'});
-    const payload = {providers:{...features.defaultProviders(),...providers},baseline:'1.19.1',capabilities:Object.fromEntries(Object.entries(features.FEATURES).filter(([,v])=>v.server).map(([k])=>[k,{supported:true,reason:''}]))};
+    const payload = {compression,providers:{...features.defaultProviders(),...providers},baseline:'1.19.1',capabilities:Object.fromEntries(Object.entries(features.FEATURES).filter(([,v])=>v.server).map(([k])=>[k,{supported:true,reason:''}]))};
     w.fetch=async (url, options) => { if (url instanceof Request) { options = { method: url.method, headers: Object.fromEntries(url.headers), body: await url.clone().text(), signal: url.signal }; url = new URL(url.url).pathname; } calls.push({url,options}); if (requestResponse) { const result = requestResponse(url, options); if (result) return result; } if (url.endsWith('/updates/status')) return Response.json({policy:{checkEnabled:true,autoUpdate:false},isAdmin:true,server:{currentVersion:'0.1.1'},capabilities:{canCheck:true,canStage:true}}); if (url.endsWith('/updates/policy')) return Response.json({policy:JSON.parse(options.body),isAdmin:true,server:{currentVersion:'0.1.1'},capabilities:{canCheck:true,canStage:true}}); return url.includes('fast-config') && fastConfigResponse ? fastConfigResponse() : Response.json(url.includes('fast-config') ? {ok:true,data:JSON.parse(options.body)} : url.endsWith('/config') && options?.method === 'POST' ? {...payload,providers:JSON.parse(options.body).providers} : url === '/api/settings/save' ? {result:'ok'} : payload); };
     if(early) w.__tavernSprintPlan=Promise.resolve(payload);
     const context={extensionSettings:{},eventTypes:{EXTENSION_SETTINGS_LOADED:'settled',...(appReady?{APP_READY:'ready'}:{})},eventSource:{once:(name,callback)=>listeners.set(name,callback)},getRequestHeaders:()=>({'Content-Type':'application/json','X-CSRF-Token':'test'}),saveSettingsDebounced:()=>{}};
@@ -31,11 +33,11 @@ async function mount({ providers = {}, bridge, early = true, fastConfigResponse,
         }
     } } : {};
     if (legacyNative) { w.__native.saveSettings = () => w.__nativeSave(); w.__nativeSave = w.__native.tavernSprintSaveSettingsConfirmed.bind(null, new AbortController().signal); delete w.__native.tavernSprintSaveSettingsConfirmed; }
-    w.__testDeps={...features,...config,...runtime,...updates,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,settingsOwnershipTarget,installRuntime: options => runtime.installRuntime({...options,globals:w,document:w.document})};
+    w.__testDeps={cacheCapability:(name,capability)=>cacheCapability(name,capability,w),createConnectionMonitor,...features,...config,...runtime,...updates,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,settingsOwnershipTarget,installRuntime: options => runtime.installRuntime({...options,globals:w,document:w.document})};
     w.__registry={findExtension:()=>null,getExtensionManifest:()=>null,extensionTypes:{'third-party/tavern-sprint':'local'}};
     let source=await fs.readFile(new URL('../frontend/index.js',import.meta.url),'utf8');
     source=source.replace(/^import .+;\n/gm,'').replace("await import('/scripts/extensions.js')",'globalThis.__registry').replace("await import('/script.js')", 'globalThis.__native').replaceAll('import.meta.url', '"http://localhost/scripts/extensions/third-party/tavern-sprint/frontend/index.js"');
-    await w.eval(`(async()=>{const {FEATURES,defaultProviders,normalizeProviders,providerOptions,featureStatus,extensionUpdateTarget,createUpdateClient,waitForUpdateReadiness,detectCapabilities,installRuntime,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,settingsOwnershipTarget}=globalThis.__testDeps;\n${source}\n})()`);
+    await w.eval(`(async()=>{const {cacheCapability,createConnectionMonitor,FEATURES,defaultProviders,normalizeProviders,providerOptions,featureStatus,extensionUpdateTarget,createUpdateClient,waitForUpdateReadiness,detectCapabilities,installRuntime,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,settingsOwnershipTarget}=globalThis.__testDeps;\n${source}\n})()`);
     return {w,calls,listeners,context,toasts,runIdle:()=>idle.shift()?.(),dispose:()=>dom.window.close()};
 }
 const flush = () => new Promise(resolve=>setImmediate(resolve));
@@ -43,7 +45,7 @@ test('UI reuses early configuration without adding initialization requests',asyn
     const env=await mount();
     assert.equal(env.calls.length,0);
     await env.listeners.get('settled')();
-    assert.equal(env.w.document.querySelectorAll('#tavern-sprint-settings select').length,Object.keys(features.FEATURES).length);
+    assert.equal(env.w.document.querySelectorAll('#tavern-sprint-settings select[data-feature]').length,Object.keys(features.FEATURES).length);
     env.dispose();
 });
 test('UI without early bootstrap obtains configuration in one request',async()=>{
@@ -327,7 +329,7 @@ test('native HTTP 200 disk failure cannot produce a success toast in either save
 
 test('grouped settings expose actual state and keep pending saved changes distinct', async t => {
     const env=await mount(); t.after(env.dispose);
-    assert.equal(env.w.document.querySelectorAll('.ts-feature-group').length,4);
+    assert.equal(env.w.document.querySelector('#ts-panel-performance').querySelectorAll('.ts-feature-group').length,4);
     const select=env.w.document.querySelector('#ts-readCoalescing');
     assert.match(select.parentElement.textContent,/本页已启用/);
     select.value='native'; select.dispatchEvent(new env.w.Event('change',{bubbles:true}));
@@ -438,4 +440,61 @@ test('a missing Git error discovered during manual checking refreshes availabili
     assert.ok([...env.w.document.querySelectorAll('.ts-update-actions button')].every(button=>button.disabled));
     assert.match(env.w.document.querySelector('.ts-update-status').textContent,/安装 Git/);
     assert.equal(env.toasts.filter(toast=>toast.type==='error').length,0);
+});
+
+
+test('section navigation preserves unsaved provider choices and supports keyboard focus', async t => {
+    const env = await mount(); t.after(env.dispose);
+    const tabs = [...env.w.document.querySelectorAll('[role="tab"]')];
+    assert.equal(tabs.length, 3);
+    const select = env.w.document.querySelector('#ts-readCoalescing'); select.value = 'native';
+    tabs[1].click();
+    assert.equal(env.w.document.querySelector('#ts-panel-cache').hidden, false);
+    assert.equal(env.w.document.querySelector('#ts-panel-performance').hidden, true);
+    tabs[1].dispatchEvent(new env.w.KeyboardEvent('keydown', {key:'ArrowRight',bubbles:true}));
+    assert.equal(tabs[2].getAttribute('aria-selected'),'true');
+    tabs[0].click(); assert.equal(select.value,'native');
+});
+
+test('connection chip rechecks the actual server without overwriting drafts', async t => {
+    let online = false;
+    const env = await mount({requestResponse:url=>url.endsWith('/health') ? online ? Response.json({id:'tavern-sprint',version:'0.1.3',ready:true}) : Response.json({}, {status:503}) : undefined}); t.after(env.dispose);
+    const select = env.w.document.querySelector('#ts-readCoalescing'); select.value = 'native';
+    env.w.document.querySelector('.ts-refresh-status').click(); await flush();
+    assert.equal(env.w.document.querySelector('.ts-status').dataset.state,'offline');
+    online = true; env.w.document.querySelector('.ts-refresh-status').click(); await flush();
+    assert.equal(env.w.document.querySelector('.ts-status').dataset.state,'online');
+    assert.equal(select.value,'native');
+    assert.doesNotMatch(env.w.document.querySelector('.ts-overview').textContent,/Early Bridge/);
+});
+
+test('compression UI saves an administrator policy only after response and native save confirmation',async()=>{
+    const initial={supported:true,isAdmin:true,policy:{mode:'native',gzipLevel:6,brotliQuality:4},active:{mode:'native',gzipLevel:6,brotliQuality:4}};
+    let ack;const env=await mount({compression:initial,requestResponse:(url,options)=>url.endsWith('/compression')?new Promise(resolve=>{ack=()=>resolve(Response.json({...initial,policy:JSON.parse(options.body),active:JSON.parse(options.body)}));}):null});
+    const select=env.w.document.querySelector('.ts-compression-mode');assert.ok(select);select.value='gzip';select.dispatchEvent(new env.w.Event('change',{bubbles:true}));
+    env.w.document.querySelector('.ts-save').click();await flush();assert.equal(env.toasts.length,0);assert.ok(ack);ack();await flush();
+    assert.ok(env.calls.some(call=>call.url==='/api/settings/save'));assert.equal(env.toasts.at(-1).type,'success');
+    const submitted=JSON.parse(env.calls.find(call=>call.url.endsWith('/config')&&call.options?.method==='POST').options.body);assert.equal(Object.hasOwn(submitted.providers,'undefined'),false);env.dispose();
+});
+test('compression is read-only for non-admin users',async()=>{
+    const env=await mount({compression:{supported:true,isAdmin:false,policy:{mode:'auto',gzipLevel:6,brotliQuality:4},active:{mode:'auto',gzipLevel:6,brotliQuality:4}}});
+    assert.equal(env.w.document.querySelector('.ts-compression-mode').disabled,true);assert.match(env.w.document.querySelector('.ts-compression-status').textContent,/管理员/);env.dispose();
+});
+
+test('first compression installation explains required server restart',async()=>{
+    const env=await mount({compression:{supported:false,requiresRestart:true,isAdmin:true,reason:'首次启用需要重启酒馆服务器'}});
+    assert.equal(env.w.document.querySelector('.ts-restart').hidden,false);assert.match(env.w.document.querySelector('.ts-restart').textContent,/全局压缩/);
+    env.w.document.querySelector('.ts-save').click();await flush();assert.equal(env.toasts.at(-1).type,'success');assert.doesNotMatch(env.toasts.at(-1).message,/无需重启/);env.dispose();
+});
+test('browser without storage cannot enable cache optimizations',async()=>{
+    const env=await mount();for(const name of ['worldCache','presetCache','assetCache','silencePreload'])assert.equal(env.w.document.querySelector(`#ts-${name} option[value=tavern]`).disabled,true);env.dispose();
+});
+
+test('asynchronous worker failure disables only cache controls and retains unrelated drafts',async()=>{
+    const env=await mount();const w=env.w;
+    Object.assign(w,{isSecureContext:true,caches:{}});Object.defineProperty(w.navigator,'serviceWorker',{value:{},configurable:true});
+    w.__tavernSprintAssetCache={snapshot:()=>({supported:true,active:true})};await env.listeners.get('settled')();
+    const select=w.document.querySelector('#ts-assetCache');select.value='tavern';w.document.querySelector('#ts-corePreload').value='native';
+    w.__tavernSprintAssetCache.snapshot=()=>({supported:false,active:false,reason:'Other Service Worker'});w.dispatchEvent(new w.Event('tavern-sprint:asset-cache-status'));
+    assert.equal(select.querySelector('option[value=tavern]').disabled,true);assert.equal(select.value,'native');assert.equal(w.document.querySelector('#ts-corePreload').value,'native');env.dispose();
 });

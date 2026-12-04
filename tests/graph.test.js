@@ -67,3 +67,18 @@ test('eight MiB module contents do not hide static imports and warm graph reuses
     assert.deepEqual(await buildGraph(input),['/entry.js','/dep.js']);
     assert.equal(analysis.parses,2);
 });
+test('CSS graph follows local quoted imports without including disabled extensions',async t=>{
+ const {extensionEntries,buildStyleGraph}=await import('../server/graph.js');const f=await fixture(t),folder=path.join(f.user.directories.extensions,'demo');await fs.mkdir(folder,{recursive:true});
+ await fs.writeFile(path.join(folder,'manifest.json'),JSON.stringify({js:'index.js',css:'style.css'}));await fs.writeFile(path.join(folder,'index.js'),'export {};');await fs.writeFile(path.join(folder,'style.css'),'@import "./nested.css"; @import url("https://remote.test/x.css");');await fs.writeFile(path.join(folder,'nested.css'),'body{color:red}');
+ const entries=await extensionEntries(f.root,f.user,{},'1');assert.equal(entries.styles.length,1);assert.deepEqual(await buildStyleGraph({...f,entries:entries.styles,allowed:entries.allowed,analysis:new ModuleAnalysis()}),['/scripts/extensions/third-party/demo/style.css','/scripts/extensions/third-party/demo/nested.css']);
+ assert.equal((await extensionEntries(f.root,f.user,{extension_settings:{disabledExtensions:['third-party/demo']}},'1')).styles.length,0);
+});
+test('extension graph resolves public middleware winners before same-name user-local source',async t=>{
+ const {extensionEntries}=await import('../server/graph.js');const f=await fixture(t);
+ const global=path.join(f.root,'public/scripts/extensions/third-party/demo'),local=path.join(f.user.directories.extensions,'demo');
+ for(const folder of [global,local])await fs.mkdir(folder,{recursive:true});
+ await fs.writeFile(path.join(global,'manifest.json'),JSON.stringify({js:'index.js',css:'global.css'}));await fs.writeFile(path.join(local,'manifest.json'),JSON.stringify({js:'local.js',css:'local.css'}));
+ await fs.writeFile(path.join(global,'index.js'),'import "./global-dep.js";');await fs.writeFile(path.join(global,'global-dep.js'),'export {};');await fs.writeFile(path.join(local,'index.js'),'import "./local-dep.js";');await fs.writeFile(path.join(local,'local-dep.js'),'export {};');
+ const entry=await extensionEntries(f.root,f.user,{},'1');assert.deepEqual(entry.styles,['/scripts/extensions/third-party/demo/global.css']);
+ assert.deepEqual(await buildGraph({...f,entries:entry.entries,allowed:entry.allowed,analysis:new ModuleAnalysis(),extensionOnly:true}),['/scripts/extensions/third-party/demo/index.js','/scripts/extensions/third-party/demo/global-dep.js']);
+});

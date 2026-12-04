@@ -1,9 +1,10 @@
+import { cacheCapability } from './cache-capabilities.js';
 // Preload only: extension execution and activation order remain owned by ST.
-export async function preloadModules(urls, document, concurrency = 4) {
-    if (!document.createElement('link').relList.supports('modulepreload')) return { requested: 0, failed: 0 };
+async function preloadLinks(urls, document, concurrency, style = false) {
+    if (!document.createElement('link').relList.supports(style ? 'preload' : 'modulepreload')) return { requested: 0, failed: 0 };
     const origin = new URL(document.baseURI).origin;
     const pending = [...new Set(urls)].filter(value => {
-        try { const url = new URL(value, document.baseURI); return url.origin === origin && /\.m?js$/.test(url.pathname); }
+        try { const url = new URL(value, document.baseURI); return url.origin === origin && (style ? /\.css$/ : /\.m?js$/).test(url.pathname); }
         catch { return false; }
     });
     const metrics = { requested: 0, failed: 0 };
@@ -12,9 +13,10 @@ export async function preloadModules(urls, document, concurrency = 4) {
             const url = pending.shift();
             await new Promise(resolve => {
                 const link = document.createElement('link');
-                link.rel = 'modulepreload';
+                link.rel = style ? 'preload' : 'modulepreload';
+                if (style) link.as = 'style';
                 link.href = url;
-                link.crossOrigin = 'anonymous';
+                if (!style) link.crossOrigin = 'anonymous';
                 let timer;
                 const done = failed => {
                     clearTimeout(timer);
@@ -33,24 +35,70 @@ export async function preloadModules(urls, document, concurrency = 4) {
     await Promise.all(Array.from({ length: Math.min(concurrency, pending.length) }, worker));
     return metrics;
 }
-export function startPreloading(document, fetchImpl = globalThis.fetch) {
+export const preloadModules = (urls, document, concurrency = 4) => preloadLinks(urls, document, concurrency);
+export const preloadStyles = (urls, document, concurrency = 2) => preloadLinks(urls, document, concurrency, true);
+export function startPreloading(document, fetchImpl = globalThis.fetch, { globals = globalThis, importModule = url => import(url) } = {}) {
     async function readPlan(phase) {
         const response = await fetchImpl(`/api/plugins/tavern-sprint/plan/${phase}`, { cache: 'no-store' });
         if (!response.ok) throw Object.assign(new Error(`预加载计划读取失败 (${response.status})`), { status: response.status });
         return response.json();
     }
-    const plan = readPlan('core');
-    const preload = plan.then(async current => {
-        // Start critical downloads immediately; extension discovery can run on the
-        // server in parallel, but its downloads must not occupy the core's slots.
-        const coreWork = preloadModules(current.core, document);
-        const extensionPlan = current.providers.extensionPreload === 'tavern' && current.capabilities.extensionPreload.supported
-            ? readPlan('extensions') : Promise.resolve({ extensions: [] });
-        const [core, extensions] = await Promise.all([coreWork, extensionPlan]);
-        const required = new Set(current.core);
-        const extra = await preloadModules(extensions.extensions.filter(url => !required.has(url)), document);
-        return { requested: core.requested + extra.requested, failed: core.failed + extra.failed, core, extensions: extra };
+    const rawPlan = readPlan('core').then(current => {
+        for (const name of ['worldCache','presetCache','assetCache','silencePreload','littleWhiteBoxPreload','externalAssetCache']) {
+            const capability = cacheCapability(name,current.capabilities?.[name],globals);
+            if (capability) current.capabilities[name] = capability;
+            if (capability?.supported === false) current.providers[name] = 'native';
+        }
+        return current;
     });
+    const coreWork = rawPlan.then(current => preloadModules(current.core, document));
+    // Native consumers await this promise. Install private data interception before
+    // releasing it, while critical module downloads proceed independently above.
+    const plan = rawPlan.then(async current => {
+        if (['worldCache','presetCache'].some(name => current.providers[name] === 'tavern' && current.capabilities?.[name]?.supported)) {
+            try {
+                const { installPrivateDataCache } = await importModule('./private-data.js');
+                installPrivateDataCache({ globals, plan: current });
+            } catch (error) {
+                globals.console?.warn('[TavernSprint] Private cache initialization failed', error);
+                for (const name of ['worldCache','presetCache']) {
+                    current.providers[name] = 'native';
+                    current.capabilities[name] = { supported:false, reason:'本页私人缓存模块未能载入，使用酒馆原生读取；刷新后重试' };
+                }
+            }
+        }
+        return current;
+    });
+    const assetRuntime = rawPlan.then(async current => {
+        if (!['assetCache','silencePreload','littleWhiteBoxPreload','externalAssetCache'].some(name => current.providers[name] === 'tavern')) return null;
+        const { installAssetCache } = await importModule('./asset-cache.js');
+        return installAssetCache({ globals, document });
+    });
+    const preload = rawPlan.then(async current => {
+        const preloadExtensions = current.providers.extensionPreload === 'tavern' && current.capabilities.extensionPreload.supported;
+        const discoverExtensions = preloadExtensions || ['silencePreload','littleWhiteBoxPreload'].some(name => current.providers[name] === 'tavern');
+        const extensionPlan = discoverExtensions ? readPlan('extensions') : Promise.resolve({ extensions: [], styles: [] });
+        const [core, extensions] = await Promise.all([coreWork, extensionPlan]);
+        // Large media cannot occupy the core's download slots. This work is not a
+        // startup dependency and never changes extension execution order.
+        globals.__tavernSprintAssetWarmup = assetRuntime.then(async runtime => {
+            if (!runtime) return;
+            if (current.providers.corePreload !== 'tavern' && document.readyState === 'loading') {
+                await new Promise(resolve => document.addEventListener('DOMContentLoaded', resolve, { once: true }));
+            }
+            return runtime.prepare({ modules: extensions.extensions, styles: extensions.styles || [], providers: current.providers });
+        }).catch(error => { globals.console?.warn('[TavernSprint]', error); });
+        const required = new Set(current.core);
+        const [extra, styles] = preloadExtensions ? await Promise.all([
+            preloadModules(extensions.extensions.filter(url => !required.has(url)), document),
+            preloadStyles(extensions.styles || [], document),
+        ]) : [{ requested: 0, failed: 0 }, { requested: 0, failed: 0 }];
+        const result = { requested: core.requested + extra.requested + styles.requested, failed: core.failed + extra.failed + styles.failed, core, extensions: extra };
+        if (styles.requested) result.styles = styles;
+        return result;
+    });
+    // Registration errors cannot become unhandled rejections while the graph runs.
+    assetRuntime.catch(error => globals.console?.warn('[TavernSprint]', error));
     return { plan, preload };
 }
 if (typeof window !== 'undefined' && !window.__tavernSprintEarly) {

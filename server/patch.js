@@ -1,3 +1,5 @@
+import { removeCompressionPatch } from './compression-patch.js';
+import { removePrivateDataPatch } from './private-data-patch.js';
 import { removeStartupParallelPatch } from './startup-parallel-patch.js';
 import { removeUpdatePatches } from './update-patch.js';
 import { removeMacroTextPatch } from './macro-text-patch.js';
@@ -70,6 +72,8 @@ export async function installQuickReplyPatch(root) {
     }
 }
 export async function removePatch(root, {preserveUpdater = false} = {}) {
+    await removeCompressionPatch(root);
+    await removePrivateDataPatch(root);
     await removeStartupParallelPatch(root);
     await removeMacroTextPatch(root);
     await removeQuickReplyCatalogPatch(root);

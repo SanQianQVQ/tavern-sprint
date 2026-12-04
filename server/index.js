@@ -1,10 +1,15 @@
+import { createCompressionService } from './compression.js';
+import { installCompressionPatch, COMPRESSION_PATCH_FILES } from './compression-patch.js';
+import { createStaticAssetService, staticAssetCapability } from './static-assets.js';
+import { loadPrivateDataAdapter, privateDataScope, createPrivateDataService, mountPrivateDataRoutes } from './private-data.js';
+import { installPrivateDataPatch, privateDataPatchStatus } from './private-data-patch.js';
 import { STARTUP_PARALLEL_PATCH_FILES, installStartupParallelPatch, startupParallelPatchStatus } from './startup-parallel-patch.js';
 import { createUpdateService, mountUpdateRoutes } from './updates.js';
 import { installMacroTextPatch, macroTextPatchStatus, MACRO_TEXT_PATCH_FILES } from './macro-text-patch.js';
 import { settingsSavePatchStatus } from './settings-save-patch.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { FEATURES, defaultProviders } from '../shared/features.js';
 import { PATCH, installPatch, installQuickReplyPatch, removePatch, atomicWrite } from './patch.js';
 import { QR_PATCHED, quickReplyAdapter, readQuickReplies } from './quick-replies.js';
@@ -23,14 +28,15 @@ import { installQuickReplyCatalogPatch, quickReplyCatalogPatchStatus, QUICK_REPL
 import { EntityCatalogRegistry, ENTITY_COLLECTIONS } from './entity-catalog.js';
 import { installCharacterCatalogPatch, characterCatalogPatchStatus } from './character-catalog-patch.js';
 import { installChatIndexPatch, chatIndexCapability, createChatIndexRegistry } from './chat-index-patch.js';
-import { ModuleAnalysis, safeFile, extensionEntries, buildGraph } from './graph.js';
+import { ModuleAnalysis, safeFile, extensionEntries, buildGraph, buildStyleGraph } from './graph.js';
 
 export { installPatch, removePatch };
 export const info = {id:'tavern-sprint', name:'TavernSprint', description:'酒馆性能优化'};
 let activeService;
 let activeUpdates;
+const PLUGIN_VERSION = '0.1.3';
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const assetNames = ['frontend/early.js','frontend/startup-parallel.js','frontend/runtime.js','frontend/transport.js','frontend/config.js','frontend/startup.js','frontend/character-catalog.js','frontend/character-search.js','frontend/entity-catalog.js','frontend/preset-catalog.js','frontend/quick-reply-catalog.js','frontend/baibai-sortable-cleanup.js','shared/features.js'];
+const assetNames = ['frontend/cache-capabilities.js','frontend/asset-cache.js','frontend/private-data.js','frontend/private-store.js','frontend/early.js','frontend/startup-parallel.js','frontend/runtime.js','frontend/transport.js','frontend/config.js','frontend/startup.js','frontend/character-catalog.js','frontend/character-search.js','frontend/entity-catalog.js','frontend/preset-catalog.js','frontend/quick-reply-catalog.js','frontend/baibai-sortable-cleanup.js','shared/features.js'];
 function badRequest(message) { return Object.assign(new Error(message), {status:400}); }
 function validateConfig(input) {
     if (!input || typeof input !== 'object' || Array.isArray(input) || !input.providers || typeof input.providers !== 'object' || Array.isArray(input.providers)) throw badRequest('providers must be an object');
@@ -66,6 +72,22 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
             cacheIssues[name] = {supported:false, reason:`服务索引缓存不可用 (${error.code || error.name})；修复数据目录权限后重启酒馆`};
         }
     }));
+    await installCompressionPatch(root);
+    const compression = await createCompressionService(root,{dataRoot});
+    const staticRouting = await staticAssetCapability(root);
+    let extensionsGuard;
+    if (staticRouting.supported) {
+        try { ({ extensionsEnabledFeatureGuard:extensionsGuard } = await import(pathToFileURL(path.join(root,'src/endpoints/extensions.js')).href)); }
+        catch { /* This cache cannot read user-local extension files without their native guard. */ }
+    }
+    const staticAssets = createStaticAssetService(root,{userExtensionsEnabled:() => {
+        if (typeof extensionsGuard !== 'function') return false;
+        let enabled = false;
+        extensionsGuard({}, { sendStatus() {} }, error => { if (!error) enabled = true; });
+        return enabled;
+    }});
+    await installPrivateDataPatch(root);
+    const privateAdapter = await loadPrivateDataAdapter(root);
     const installed = await installPatch(root);
     const qrInstalled = await installQuickReplyPatch(root);
     const startupInstalled = await installStartupPatches(root);
@@ -81,6 +103,7 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
     const chatInstalled = await installChatIndexPatch(root);
     const chatRegistry = createChatIndexRegistry({cacheRoot:caches['chat-lines']});
     const entityRegistry = new EntityCatalogRegistry({cacheRoot:caches.entities, qrSaveId:entityProjection.qrSaveId, projectionRevision:entityProjection.revision});
+    const privateData = createPrivateDataService({worldId:privateAdapter.worldId,entityCatalog:(user,collection)=>entityRegistry.forUser(user,collection)});
     const catalogs = new Map();
     const searchCoordinator = createCharacterSearchCoordinator();
     let disposed = false;
@@ -142,9 +165,14 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
             ? {supported:false, requiresRestart:true, reason:'快速回复目录投影规则已变更；需要重启酒馆服务器'} : projection;
         const presetCapability = cacheIssues.entities || (!presetConsumer.supported ? presetConsumer : settingsReader);
         const qrCapability = cacheIssues.entities || (!qrConsumer.supported ? qrConsumer : projectionStatus);
-        return {version:'0.1.2' , baseline:JSON.parse(pkg).version, settingsSave:await settingsSavePatchStatus(root), macroText:await macroTextPatchStatus(root), capabilities:{
+        const staticMapping = await staticAssetCapability(root);
+        const privatePatch = await privateDataPatchStatus(root);
+        const worldCache = !privateAdapter.supported ? privateAdapter : privatePatch;
+        return {version:PLUGIN_VERSION , baseline:JSON.parse(pkg).version, settingsSave:await settingsSavePatchStatus(root), macroText:await macroTextPatchStatus(root), capabilities:{
             ...await startupCapabilities(root,startupAdapters,startupInstalled),
             startupParallel:await startupParallelPatchStatus(root),
+            worldCache, presetCache:presetCapability,
+            ...Object.fromEntries(['assetCache','silencePreload','littleWhiteBoxPreload','externalAssetCache'].map(name=>[name,{supported:core && staticMapping.supported,reason:!core?'早期入口尚未安装':staticMapping.reason}])),
             presetLazy:presetCapability,
             quickReplyLazy:{supported:qrCapability.supported, reason:qrCapability.reason, requiresRestart:Boolean(qrCapability.requiresRestart)},
             characterCatalog:cacheIssues.characters || {supported:catalogSupported,requiresRestart:catalogRestart || Boolean(searchAdapter.requiresRestart),
@@ -159,11 +187,11 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
     const capabilityCache = new CapabilityCache([
         'public/index.html','public/script.js','public/scripts/extensions.js',
         'public/scripts/extensions/quick-reply/index.js','public/scripts/world-info.js',
-        'src/endpoints/settings.js','src/endpoints/characters.js','src/endpoints/chats.js','package.json',
+        'src/endpoints/worldinfo.js',...COMPRESSION_PATCH_FILES,'src/endpoints/settings.js','src/endpoints/characters.js','src/endpoints/chats.js','package.json',
         'public/lib.js','public/scripts/power-user.js','public/scripts/group-chats.js',
         'public/scripts/slash-commands.js','public/scripts/personas.js','public/scripts/filters.js',
         'node_modules/fuse.js/package.json', ...PRESET_CATALOG_PATCH_FILES, ...QUICK_REPLY_PATCH_FILES, ...MACRO_TEXT_PATCH_FILES, ...STARTUP_PARALLEL_PATCH_FILES,
-    ].map(file=>path.join(root,file)).concat(entityProjection.files),evaluateStatus);
+    ].map(file=>path.join(root,file)).concat(entityProjection.files,staticRouting.files),evaluateStatus);
     capabilityCache.files = [...new Set(capabilityCache.files)];
     const status = () => capabilityCache.get();
     function serialize(user, action) {
@@ -186,7 +214,7 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
             await atomicWrite(path.join(user.directories.root,'tavern-sprint.json'), JSON.stringify({providers},null,2));
         }
         chatRegistry.configure(user,providers.chatIndex==='tavern' && capabilities.chatIndex.supported);
-        return {providers, reasons, ...current};
+        return {providers, reasons, ...current, privateData:{scope:await privateDataScope(user)}, compression:compression.status(user)};
     }
     const getConfig = user => serialize(user, () => configUnlocked(user));
     const saveConfig = (user, input) => serialize(user, () => {
@@ -199,17 +227,21 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
         const {providers} = current;
         const core = phase !== 'extensions' && providers.corePreload === 'tavern' && current.capabilities.corePreload.supported
             ? await buildGraph({root,user,entries:['/script.js'],allowed:new Set(),analysis}) : [];
-        let extensions = [];
-        if (phase !== 'core' && providers.extensionPreload === 'tavern' && current.capabilities.extensionPreload.supported) {
+        let extensions = [], styles = [];
+        if (phase !== 'core' && current.capabilities.extensionPreload.supported && (providers.extensionPreload === 'tavern' || ['assetCache','silencePreload','littleWhiteBoxPreload','externalAssetCache'].some(name=>providers[name]==='tavern'))) {
             const settings = await readUserJson(user,'settings.json',{});
-            const {entries,allowed} = await extensionEntries(root,user,settings,current.baseline);
+            const {entries,allowed,styles:entryStyles=[]} = await extensionEntries(root,user,settings,current.baseline);
+            styles = await buildStyleGraph({root,user,entries:entryStyles,allowed,analysis});
             extensions = await buildGraph({root,user,entries,allowed,analysis,extensionOnly:true});
         }
         const coreSet = new Set(core);
-        return {...current, core, extensions:extensions.filter(url => !coreSet.has(url))};
+        return {...current, core, styles, extensions:extensions.filter(url => !coreSet.has(url))};
     }
     async function dispose() {
         disposed = true;
+        staticAssets.dispose();
+        await privateData.dispose();
+        await compression.dispose();
         await searchCoordinator.dispose();
         await entityRegistry.dispose();
         await Promise.all([...catalogs.values()].map(async pending => {
@@ -222,7 +254,7 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
         if(disposed || !searchAdapter.supported) return Promise.reject(unavailable());
         return searchAdapter.search(catalog,input,options);
     };
-    return {status, getConfig, saveConfig, plan, analysis, quickReplies:readQuickReplies, startupAdapters, catalog, chatRegistry,
+    return {status, getConfig, saveConfig, plan, analysis, compression, staticAssets, privateData, quickReplies:readQuickReplies, startupAdapters, catalog, chatRegistry,
         entityCatalog:(user,collection)=>entityRegistry.forUser(user,collection), dispose, search};
 }
 export async function init(router) {
@@ -244,6 +276,19 @@ export async function init(router) {
     activeUpdates = await createUpdateService(process.cwd());
     mountUpdateRoutes(router, activeUpdates);
     activeUpdates.start();
+    mountPrivateDataRoutes(router,{service:service.privateData,getConfig:service.getConfig});
+    router.get('/compression',route(async(req,res)=>res.json(service.compression.status(req.user))));
+    router.post('/compression',route(async(req,res)=>res.json(await service.compression.save(req.user,req.body))));
+    router.get('/static-assets/plan',route(async(req,res)=>{const config=await service.getConfig(req.user);res.json(await service.staticAssets.plan(req.user,config.providers));}));
+    router.get('/static-assets/read',route(async(req,res)=>{
+        const config=await service.getConfig(req.user),policy=service.compression.policy();
+        const asset=await service.staticAssets.read(req.user,config.providers,req.query,{acceptEncoding:req.headers['accept-encoding'],compressionMode:policy.mode,gzipLevel:policy.gzipLevel});
+        res.type(asset.type);res.set('Vary','Accept-Encoding');
+        if(asset.encoding)res.set('Content-Encoding',asset.encoding);
+        res.set('Content-Length',String(asset.body.length));res.send(asset.body);
+    }));
+    router.get('/asset-worker.js',(_req,res)=>{res.set('Service-Worker-Allowed','/');res.type('application/javascript').sendFile(path.join(packageRoot,'frontend/asset-worker.js'));});
+    router.get('/health',route(async (_req,res) => res.json({id:'tavern-sprint',version:PLUGIN_VERSION,ready:true})));
     router.get('/status',route(async (_req,res) => res.json(await service.status())));
     router.get('/config',route(async (req,res) => res.json(await service.getConfig(req.user))));
     router.post('/config',route(async (req,res) => res.json(await service.saveConfig(req.user,req.body))));

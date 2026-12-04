@@ -45,9 +45,15 @@ export function isReady(snapshot, previousTimeOrigin) {
     return snapshot?.timeOrigin !== previousTimeOrigin && Number.isFinite(snapshot?.appReady) && Number.isFinite(snapshot?.domReady);
 }
 
+export function measurementCoverage(condition, serviceWorker) {
+    return { valid: !(condition === 'constrained' && serviceWorker), networkTotalsComplete: !serviceWorker,
+        reason: serviceWorker ? '单页 CDP 不完整统计 Service Worker 请求，也不能保证其共享限速。请使用统一网络网关或 tc 限速，并从网关采集真实流量；本工具使用 --conditions local 记录页面耗时。' : '' };
+}
+
 export function summarize(results) {
     const groups = new Map();
     for (const result of results) {
+        if (result.validMeasurement === false) continue;
         const key = `${result.condition}/${result.cache}`;
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key).push(result);
@@ -56,7 +62,8 @@ export function summarize(results) {
         const [condition, cache] = key.split('/');
         const summary = { condition, cache, runs: rows.length };
         for (const field of ['appReadyMs', 'domReadyMs', 'requestCount', 'transferredBytes', 'longestTaskMs', 'totalBlockingMs']) {
-            const values = rows.map(row => row[field]).sort((a, b) => a - b);
+            const values = rows.map(row => row[field]).filter(Number.isFinite).sort((a, b) => a - b);
+            if (!values.length) { summary[field] = null; continue; }
             const middle = Math.floor(values.length / 2);
             summary[field] = { median: values.length % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2, min: values[0], max: values.at(-1) };
         }
@@ -181,16 +188,18 @@ export async function runBenchmark(options) {
                 }
                 if (!ready) throw new Error(`APP_READY/visible DOM timeout (${condition}/${cache}); request failures: ${JSON.stringify(failures)}`);
                 await sleep(5000);
-                const { result } = await browser.send('Runtime.evaluate', { expression: `({ marks: window.__sprintBenchmark.marks, longTasks: window.__sprintBenchmark.longTasks, lcp: window.__sprintBenchmark.lcp, navigation: performance.getEntriesByType('navigation').map(e => ({duration:e.duration, domContentLoaded:e.domContentLoadedEventEnd, load:e.loadEventEnd, ttfb:e.responseStart}))[0], paints: performance.getEntriesByType('paint').map(e => ({name:e.name,start:e.startTime})), resources: performance.getEntriesByType('resource').map(e => ({url:e.name, start:e.startTime, end:e.responseEnd, transferredBytes:e.transferSize, encodedBytes:e.encodedBodySize, decodedBytes:e.decodedBodySize})), visible:{welcome:!!document.querySelector('#chat .welcomePanel'), composer:!!document.querySelector('#send_textarea'), recentChats:document.querySelectorAll('#chat .recentChat').length}, viewport:{width:innerWidth,height:innerHeight}, userAgent:navigator.userAgent })`, returnByValue: true });
+                const { result } = await browser.send('Runtime.evaluate', { expression: `({ serviceWorkerControlled:!!navigator.serviceWorker?.controller, marks: window.__sprintBenchmark.marks, longTasks: window.__sprintBenchmark.longTasks, lcp: window.__sprintBenchmark.lcp, navigation: performance.getEntriesByType('navigation').map(e => ({duration:e.duration, domContentLoaded:e.domContentLoadedEventEnd, load:e.loadEventEnd, ttfb:e.responseStart}))[0], paints: performance.getEntriesByType('paint').map(e => ({name:e.name,start:e.startTime})), resources: performance.getEntriesByType('resource').map(e => ({url:e.name, start:e.startTime, end:e.responseEnd, transferredBytes:e.transferSize, encodedBytes:e.encodedBodySize, decodedBytes:e.decodedBodySize})), visible:{welcome:!!document.querySelector('#chat .welcomePanel'), composer:!!document.querySelector('#send_textarea'), recentChats:document.querySelectorAll('#chat .recentChat').length}, viewport:{width:innerWidth,height:innerHeight}, userAgent:navigator.userAgent })`, returnByValue: true });
                 const data = result.value;
                 data.resources = data.resources.map(({ url, ...item }) => ({ path: safePath(url), ...item }));
-                const row = { condition, run, cache, appReadyMs: data.marks.appReady, domReadyMs: data.marks.domReady, requestCount: requests.length, transferredBytes: transferredBytes(requests), longestTaskMs: Math.max(0, ...data.longTasks.map(task => task.duration)), totalBlockingMs: data.longTasks.reduce((sum, task) => sum + Math.max(0, task.duration - 50), 0), ...data, requests, failures, exceptions };
+                const coverage = measurementCoverage(condition, data.serviceWorkerControlled || requests.some(item => item.serviceWorker));
+                const row = { validMeasurement:coverage.valid, measurementWarning:coverage.reason, pageRequestCount:requests.length, pageTransferredBytes:transferredBytes(requests), condition, run, cache, appReadyMs: data.marks.appReady, domReadyMs: data.marks.domReady, requestCount: coverage.networkTotalsComplete ? requests.length : null, transferredBytes: coverage.networkTotalsComplete ? transferredBytes(requests) : null, longestTaskMs: Math.max(0, ...data.longTasks.map(task => task.duration)), totalBlockingMs: data.longTasks.reduce((sum, task) => sum + Math.max(0, task.duration - 50), 0), ...data, requests, failures, exceptions };
                 results.push(row);
                 if (run === 1 && condition === 'local') {
                     const { data: png } = await browser.send('Page.captureScreenshot', { format: 'png' });
                     await fs.writeFile(output.replace(/\.json$/, '') + `-${cache}.png`, Buffer.from(png, 'base64'));
                 }
                 await fs.writeFile(output, JSON.stringify({ metadata, summary: summarize(results), results }, null, 2) + '\n');
+                if (!coverage.valid) throw new Error(coverage.reason);
                 console.log(JSON.stringify({ label: options.label, condition, run, cache, appReadyMs: Math.round(row.appReadyMs), requests: row.requestCount, bytes: row.transferredBytes, longestTaskMs: row.longestTaskMs, failures: failures.length, exceptions: exceptions.length }));
             }
         } finally { await browser.close(); }

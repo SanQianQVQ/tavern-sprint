@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import path from 'node:path';
+import { installCompressionPatch } from '../server/compression-patch.js';
+import { installPrivateDataPatch } from '../server/private-data-patch.js';
 import { installStartupParallelPatch } from '../server/startup-parallel-patch.js';
 import { installUpdatePatches } from '../server/update-patch.js';
 import { installMacroTextPatch } from '../server/macro-text-patch.js';
@@ -16,6 +18,8 @@ if(!root) {
     process.exitCode=1;
 } else {
     const outcomes=await installStartupPatches(path.resolve(root));
+    outcomes.compression=await installCompressionPatch(path.resolve(root));
+    outcomes.privateData=await installPrivateDataPatch(path.resolve(root));
     outcomes.macroText=await installMacroTextPatch(path.resolve(root));
     outcomes.characterCatalog=await installCharacterCatalogPatch(path.resolve(root));
     outcomes.characterBehavior=await installCharacterBehaviorPatches(path.resolve(root));
