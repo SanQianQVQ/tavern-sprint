@@ -39,6 +39,12 @@ https://github.com/sanqianqvq/tavern-sprint
 
 开发者可在 `frontend/locales/` 添加语言包并更新 `frontend/i18n.js` 的语言清单和服务端静态资源清单。文案使用源文本键，动态参数用 `{0}`、`{1}` 表示；各语言须保持相同的键和参数，缺失翻译回退英文。运行 `node --test tests/i18n.test.js tests/i18n-panels.test.js tests/ui.test.js` 验证语言解析、文案完整性和交互。
 
+## 关于与官方来源
+
+在插件设置的「关于」查看前端／服务端版本、作者 Sanqian、官方仓库、AGPL-3.0-only 及第三方声明，也可进入现有更新管理。页面提供免责说明和使用风险提示，随插件语言切换。
+
+本项目免费开源，可从[官方 GitHub 仓库](https://github.com/SanQianQVQ/tavern-sprint)免费获取。请警惕冒充作者或官方的收费分发与服务；第三方收费不代表作者授权、合作或背书。使用、修改和再分发的权利以 AGPL-3.0-only 为准。
+
 ## 怎么开启
 
 - **大量角色和历史聊天**：将「角色索引与按需读取」「聊天列表索引」「世界书名称精简读取」选为 TavernSprint。角色索引后台构建，当前角色优先，重启后继续已保存的进度。
