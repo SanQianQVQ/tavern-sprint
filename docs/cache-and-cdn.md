@@ -56,6 +56,8 @@ Webpack 生成的 `/lib.js` 和动态用户样式 `/css/user.css` 保留酒馆�
 
 常用集合包含 `cdn`、`testingcf`、`fastly`、`gcore.jsdelivr.net` 四个域名的 `MagicalAstrogy/MagVarUpdate/artifact/bundle.js` 和 `MagicalAstrogy/MagVarUpdate@master/artifact/bundle.js`，以及 GitHub raw 的 `MagicalAstrogy/MagVarUpdate/master/artifact/bundle.js`，共 9 个精确地址。未指定版本与 `@master` 可能返回不同版本，缓存各自保留；不会重写或替换作者的版本。
 
+这些地址指向同一个上游仓库，并非九个独立框架。`cdn.jsdelivr.net` 是标准入口；jsDelivr 维护者将 `testingcf`、`fastly`、`gcore` 列为[官方测试端点，非生产就绪入口](https://github.com/jsdelivr/jsdelivr/issues/18656)。保留它们是为了匹配已有角色卡使用的精确 URL，不保证它们与主入口具有相同稳定性。预热只下载、不执行，也不对上游代码作安全背书；可变版本仍存在上游供应链风险。请求不携带 Cookie 或聊天正文，但 CDN 会看到 IP 等常规请求信息。
+
 酒馆助手可用时，另外读取全局、预设及当前角色中启用脚本的 URL 字面量，支持直接导入、具名导入、常量模板字符串和多源数组配合 `import(url)` 的加载器。只接受上述官方仓库的指定 CDN / GitHub raw 路径；忽略注释、嵌套代码文本、查询参数和任意其他主机。不执行脚本来计算拼接或动态生成的地址，也不扫描未打开的所有卡片。启动、聊天切换和宿主提供的预设切换事件会补充扫描。
 
 多个来源分别预热，不改变作者的加载顺序、失败回退或错误处理。每页每个地址最多安排一次；某个源失败不会阻塞后续源。一次只进行一个低优先级下载，每次开始前等待空闲（最长等待 2 秒；无空闲接口时延后 250 ms），每个请求超时 15 秒。最多 32 个地址，每个正文上限 8 MiB，全页累计读取预算 16 MiB；按流式数据块核对预算，超限时取消读取，跳过剩余任务。关闭页面、切换账号或停用运行时会取消任务。`priority: low` 是浏览器调度提示，不是带宽限速。
