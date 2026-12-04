@@ -2,6 +2,9 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
+import { checkUpdateLockSupport } from './update-lock.js';
+import { prepareLockDependencies } from './update-lock-bundle.js';
+import { BOOTSTRAP_MARKER } from './update-bootstrap.js';
 import { readJson,writeJson,ensureUpdateDirectory,writeText,replaceRunner } from './update-common.js';
 
 const packageRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
@@ -21,6 +24,8 @@ export async function updatePatchStatus(root,{pluginRoot=packageRoot}={}) {
         root=await fs.realpath(root);pluginRoot=await fs.realpath(pluginRoot);
         const records=replacements(root,pluginRoot);
         for(const record of records)if(!(await fs.readFile(path.join(root,record.file),'utf8')).includes(record.replacement))return {supported:false,reason:'更新启动适配尚未安装；请停服后运行 prepare-startup，再启动酒馆'};
+        const bootstrap=await fs.readFile(path.join(root,'.tavern-sprint-updates/bootstrap.mjs'),'utf8');
+        if(!bootstrap.includes(BOOTSTRAP_MARKER))return {supported:false,reason:'更新启动锁仍为旧版；请停服后运行 prepare-startup，再启动酒馆'};
         return {supported:true,reason:''};
     } catch(error) {return {supported:false,reason:`无法检查更新启动适配 (${error.code||error.message})`};}
 }
@@ -38,11 +43,15 @@ export async function installUpdatePatches(root,{pluginRoot=packageRoot}={}) {
             entries.push({file,source,mode:stat.mode,record});
         }
         const directory=await ensureUpdateDirectory(root);
+        checkUpdateLockSupport(root);
+        const lockBundle=await prepareLockDependencies(directory);
         const built=path.join(directory,`runner-build-${randomUUID()}`);
         await fs.mkdir(path.join(built,'server'),{recursive:true});
         for(const name of ['update-common.js','update-transaction.js'])await fs.copyFile(path.join(packageRoot,'server',name),path.join(built,'server',name));
+        const lockSource=await fs.readFile(path.join(packageRoot,'server/update-lock.js'),'utf8');
+        await fs.writeFile(path.join(built,'server/update-lock.js'),lockBundle ? lockSource.replace("'fs-ext-extra-prebuilt'",JSON.stringify(`../../${lockBundle}/node_modules/fs-ext-extra-prebuilt/dist/fs-ext.js`)) : lockSource);
         const apply=await fs.readFile(path.join(packageRoot,'tools/apply-update.js'),'utf8');
-        await fs.writeFile(path.join(built,'apply-update.js'),apply.replace('../server/update-transaction.js','./server/update-transaction.js'));
+        await fs.writeFile(path.join(built,'apply-update.js'),apply);
         await writeJson(path.join(built,'package.json'),{type:'module'});
         await replaceRunner(directory,built);
         await writeText(path.join(directory,'bootstrap.mjs'),await fs.readFile(path.join(packageRoot,'server/update-bootstrap.js')));

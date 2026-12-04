@@ -20,5 +20,8 @@
     "jsdom": "^26.1.0",
     "sortablejs": "1.14.0"
   },
-  "license": "AGPL-3.0-only"
+  "license": "AGPL-3.0-only",
+  "optionalDependencies": {
+    "fs-ext-extra-prebuilt": "2.2.17"
+  }
 }

@@ -319,6 +319,10 @@ for(const failure of ['optional','io','updater'])test(`update preparation handle
     const f=await fixture(t);const repository=new URL('../',import.meta.url).pathname;
     for(const name of ['server','tools','shared'])await fs.cp(path.join(repository,name),path.join(f.author,name),{recursive:true});
     await fs.cp(path.join(repository,'node_modules/es-module-lexer'),path.join(f.root,'node_modules/es-module-lexer'),{recursive:true});
+    if(process.platform!=='linux') {
+        const lockDependencies=JSON.parse(await fs.readFile(path.join(f.root,'.tavern-sprint-updates/lock-dependencies.json'),'utf8'));
+        await fs.cp(path.join(f.root,'.tavern-sprint-updates',lockDependencies.directory,'node_modules'),path.join(f.root,'node_modules'),{recursive:true});
+    }
 
     await exec('git',['add','.'],{cwd:f.author});await exec('git',['commit','-qm','real preparation tool'],{cwd:f.author});await exec('git',['push'],{cwd:f.author});
     const service=await updates.createUpdateService(f.root,{pluginRoot:f.pluginRoot,runner:f.runner});t.after(()=>service.dispose());
