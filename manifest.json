@@ -6,7 +6,7 @@
   "js": "frontend/index.js",
   "css": "frontend/style.css",
   "author": "SanQianQVQ",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "homePage": "https://github.com/sanqianqvq/tavern-sprint",
   "auto_update": false
 }
