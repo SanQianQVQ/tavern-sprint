@@ -1,3 +1,4 @@
+import { sourceText } from './i18n.js';
 import { FEATURES, defaultProviders } from '../shared/features.js';
 export const PROVIDER_LABELS = { tavern: 'TavernSprint', native: '酒馆默认（不接管）', baibaoku: '柏宝库', baibaixiang: '柏宝箱' };
 export function normalizeProviders(input, capabilities) {
@@ -17,51 +18,51 @@ export function providerOptions(key, capability, thirdParty) {
 }
 
 /** Report this page's observed owner separately from draft and persisted choices. */
-export function featureStatus({ name, draft, saved, boot, capability = {}, runtime = {}, globals = globalThis, resources = [], preload }) {
-    if (draft !== saved) return { state: 'unsaved', label: '尚未保存' };
-    if (capability.requiresRestart) return { state: 'restart', label: '需要重启服务器' };
-    if (saved !== boot) return { state: 'reload', label: '已保存 · 待刷新' };
+export function featureStatus({ name, draft, saved, boot, capability = {}, runtime = {}, globals = globalThis, resources = [], preload, translate: t = sourceText }) {
+    if (draft !== saved) return { state: 'unsaved', label: t('尚未保存') };
+    if (capability.requiresRestart) return { state: 'restart', label: t('需要重启服务器') };
+    if (saved !== boot) return { state: 'reload', label: t('已保存 · 待刷新') };
     const external = Object.entries(capability.providerAvailability || {}).find(([, state]) => state.active)?.[0];
-    if (external) return { state: 'external', label: `${PROVIDER_LABELS[external]}处理中` };
-    if (capability.pending) return { state: 'pending', label: '等待扩展就绪' };
-    if (capability.supported === false) return { state: 'unavailable', label: '当前不可用' };
-    if (boot !== 'tavern') return { state: 'inactive', label: 'TavernSprint 未接管' };
+    if (external) return { state: 'external', label: t`${t(PROVIDER_LABELS[external])}处理中` };
+    if (capability.pending) return { state: 'pending', label: t('等待扩展就绪') };
+    if (capability.supported === false) return { state: 'unavailable', label: t('当前不可用') };
+    if (boot !== 'tavern') return { state: 'inactive', label: t('TavernSprint 未接管') };
     if (!FEATURES[name].server) return runtime.active && runtime.providers?.[name] === 'tavern'
-        ? { state: 'active', label: '本页已启用' } : { state: 'inactive', label: '本页未启用' };
+        ? { state: 'active', label: t('本页已启用') } : { state: 'inactive', label: t('本页未启用') };
     if (['assetCache', 'silencePreload', 'littleWhiteBoxPreload', 'externalAssetCache'].includes(name)) {
         const cache = globals.__tavernSprintAssetCache?.snapshot?.();
-        if (cache?.supported === false) return { state:'unavailable', label:cache.reason || '本页资源缓存不可用' };
-        return cache?.active ? { state:'active', label:cache.pendingReload ? '缓存已更新 · 待刷新' : '本页资源缓存已启用' } : { state:'pending', label:'等待资源缓存连接' };
+        if (cache?.supported === false) return { state:'unavailable', label:t(cache.reason) || t('本页资源缓存不可用') };
+        return cache?.active ? { state:'active', label:cache.pendingReload ? t('缓存已更新 · 待刷新') : t('本页资源缓存已启用') } : { state:'pending', label:t('等待资源缓存连接') };
     }
     if (['worldCache', 'presetCache'].includes(name)) {
         const cache = globals.__tavernSprintPrivateData?.snapshot?.();
-        if (cache?.storageError) return { state:'unavailable', label:'浏览器存储不可用 · 使用原生读取' };
-        if (cache?.active && cache[name === 'worldCache' ? 'worldEnabled' : 'presetEnabled']) return { state:'active', label:'本地正文缓存已启用' };
-        return { state:'inactive', label:name === 'presetCache' ? '需同时启用预设正文按需加载' : '本页缓存尚未启用' };
+        if (cache?.storageError) return { state:'unavailable', label:t('浏览器存储不可用 · 使用原生读取') };
+        if (cache?.active && cache[name === 'worldCache' ? 'worldEnabled' : 'presetEnabled']) return { state:'active', label:t('本地正文缓存已启用') };
+        return { state:'inactive', label:name === 'presetCache' ? t('需同时启用预设正文按需加载') : t('本页缓存尚未启用') };
     }
     if (name === 'characterCatalog') {
         const background = globals.__tavernSprintCharacterBackground?.snapshot?.();
-        if (background?.error) return { state:'unavailable', label:background.error };
-        if (background?.complete) return { state:'active', label:'角色目录已完整加载 · 正文按需读取' };
-        if (background) return { state:'pending', label:`后台索引 ${background.progress?.done ?? 0}/${background.progress?.total ?? '…'} · 完整目录依赖稍后启用` };
-        if (globals.__tavernSprintCharacterSearch?.snapshot?.().active) return { state: 'active', label: '角色目录已加载 · 正文按需读取' };
+        if (background?.error) return { state:'unavailable', label:t(background.error) };
+        if (background?.complete) return { state:'active', label:t('角色目录已完整加载 · 正文按需读取') };
+        if (background) return { state:'pending', label:t`后台索引 ${background.progress?.done ?? 0}/${background.progress?.total ?? '…'} · 完整目录依赖稍后启用` };
+        if (globals.__tavernSprintCharacterSearch?.snapshot?.().active) return { state: 'active', label: t('角色目录已加载 · 正文按需读取') };
     }
     if (name === 'presetLazy' && globals.__tavernSprintPresetCatalog?.assertActive) {
-        try { globals.__tavernSprintPresetCatalog.assertActive(); return { state: 'active', label: '正文按需读取中' }; } catch { /* disposed runtime */ }
+        try { globals.__tavernSprintPresetCatalog.assertActive(); return { state: 'active', label: t('正文按需读取中') }; } catch { /* disposed runtime */ }
     }
     if (name === 'quickReplyLazy' && globals.__tavernSprintQuickReplies?.snapshot) {
-        try { globals.__tavernSprintQuickReplies.check(); return { state: 'active', label: '正文按需读取中' }; } catch { /* disposed runtime */ }
+        try { globals.__tavernSprintQuickReplies.check(); return { state: 'active', label: t('正文按需读取中') }; } catch { /* disposed runtime */ }
     }
-    if (name === 'startupParallel' && globals.__tavernSprintStartupParallel?.started > 0) return { state: 'active', label: '本页已并发预取' };
+    if (name === 'startupParallel' && globals.__tavernSprintStartupParallel?.started > 0) return { state: 'active', label: t('本页已并发预取') };
     if (['corePreload', 'extensionPreload'].includes(name)) {
-        if (preload?.error) return { state: 'unavailable', label: '本页预加载失败' };
+        if (preload?.error) return { state: 'unavailable', label: t('本页预加载失败') };
         const phase = preload?.[name === 'corePreload' ? 'core' : 'extensions'];
-        if (phase?.failed > 0) return { state: 'unavailable', label: '部分预加载失败' };
-        if (phase?.requested > 0) return { state: 'active', label: '本页已执行预加载' };
+        if (phase?.failed > 0) return { state: 'unavailable', label: t('部分预加载失败') };
+        if (phase?.requested > 0) return { state: 'active', label: t('本页已执行预加载') };
     }
     const route = { characterCatalog: '/catalog/characters/query', settingsStreaming: '/startup/settings', characterStreaming: '/startup/characters', quickReplyRead: '/quick-replies', worldNames: '/world-names' }[name];
     if (route && resources.some(entry => {
         try { return new URL(entry.name).pathname === `/api/plugins/tavern-sprint${route}` && entry.responseStatus >= 200 && entry.responseStatus < 300; } catch { return false; }
-    })) return { state: 'active', label: '本页已调用优化接口' };
-    return { state: 'ready', label: '已就绪' };
+    })) return { state: 'active', label: t('本页已调用优化接口') };
+    return { state: 'ready', label: t('已就绪') };
 }

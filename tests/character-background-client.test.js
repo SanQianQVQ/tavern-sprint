@@ -113,3 +113,15 @@ test('an initial current avatar removed before its summary is ready does not kee
  await gate.attach({characters:result.data,normalize:x=>x,render:async()=>{},commitComplete:async ids=>assert.deepEqual(ids,['a.png'])});await gate.ready;
  assert.equal(requests,3);assert.equal(gate.complete,true);assert.match(gate.notice,/角色已移除/);
 });
+
+test('background HTTP failures localize both prefix and status while preserving the status number', async t=>{
+ const {createI18n}=await import('../frontend/i18n.js');
+ const fs=await import('node:fs/promises');
+ const dom=new JSDOM('',{url:'https://example.test/'});t.after(()=>dom.window.close());const globals=dom.window;
+ const localization=createI18n({globals,loadLocale:async code=>JSON.parse(await fs.readFile(new URL(`../frontend/locales/${code}.json`,import.meta.url),'utf8'))});
+ globals[Symbol.for('tavernSprint.i18n')]=localization; await localization.setLanguage('en');
+ globals.__tavernSprintPlan=Promise.resolve(plan);await api.prepareCharacterBackground({globals});
+ await assert.rejects(api.readBackgroundCharacterCatalog(init,{globals,fetchImpl:async()=>new Response('',{status:500})}),error=>{
+  assert.match(error.message,/500/);assert.doesNotMatch(error.message,/[\u3400-\u9fff]/u);return true;
+ });
+});

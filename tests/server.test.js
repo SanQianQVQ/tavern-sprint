@@ -48,6 +48,14 @@ test('worker route serves valid classic code behind the same private user bounda
     assert.equal(typeof authenticated.body, 'string');
     assert.doesNotThrow(() => new vm.Script(authenticated.body));
     assert.match(authenticated.body, /createAssetWorker/);
+    for (const asset of ['i18n.js', ...['en','zh-CN','zh-TW','hi','es','ar','fr','bn','pt','id','ur','ru'].map(code => `locales/${code}.json`)]) {
+        const resource = response();
+        const handler = handlers.get(`/assets/frontend/${asset}`);
+        assert.equal(typeof handler, 'function', asset);
+        handler({ user:f.user }, resource);
+        const content = await fs.readFile(resource.file, 'utf8');
+        if (asset.endsWith('.json')) assert.equal(typeof JSON.parse(content)['保存设置'], 'string');
+    }
 });
 test('patch is idempotent, uninstall preserves later upstream changes', async t => {
     assert.equal(typeof api.installPatch, 'function');
