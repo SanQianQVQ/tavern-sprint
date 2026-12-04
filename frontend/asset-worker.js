@@ -121,7 +121,6 @@ function sameRevision(a,b){return a?.revision===b?.revision;}
 
 /** Requests retain their original URL; cache storage is partitioned by authenticated user. */
 export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorage=globalThis.caches,clients=globalThis.clients,registration=globalThis.registration,now=Date.now}={}) {
-    const pendingSources = new Map();
     const bindings=new Map(),opening=new Map(),reading=new Map(),inventories=new Map(),externalAttempts=new Map(),metrics={hits:0,misses:0,bytes:0};
     let epoch=0,activeNamespace,storageUnavailable=false,activeReads=0,activeExternalWrites=0,identityChanges=0;
     const readWaiters=[],missingPages=new Set(),missingBindings=new Map();
@@ -145,6 +144,7 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
     let storageWrites=Promise.resolve(), pinsReady;
     const clientPins=new Map(), namespacePins=new Map(), assetMaps=new WeakMap();
     const currentGeneration = generation => { if (generation !== epoch) throw new Error('Asset cache identity changed'); };
+    const pendingSources = new Map();
     const inventorySession=`${now()}-${Math.random()}`;
     const bindingKey=id=>`${origin}${META}client/${encodeURIComponent(id)}`;
     const key=(plan,item)=>`${origin}${META}body?source=${encodeURIComponent(item.url)}&revision=${encodeURIComponent(item.revision)}&bytes=${item.bytes}`;
@@ -912,7 +912,6 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
         try {
             currentGeneration(generation);
             const {type,urls=[]}=event.data||{};
-            if(type==='tavern-sprint-assets-sources'){await recordSources(id,event.data.entries,generation);currentGeneration(generation);port?.postMessage({ok:true});return;}
             if(type==='tavern-sprint-assets-manage'){const result=await management(id,event.data,generation,value=>{if(generation===epoch)port?.postMessage({type:'tavern-sprint-assets-progress',...value});});currentGeneration(generation);port?.postMessage({ok:true,managementVersion:1,...result});return;}
             if(type==='tavern-sprint-assets-clear'){const result=await management(id,{action:'remove',target:{level:'default'}},generation);currentGeneration(generation);port?.postMessage({ok:true,...result});return;}
             if(type==='tavern-sprint-assets-dispose'){
@@ -923,6 +922,7 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
                 });storageWrites=job;await job;currentGeneration(generation);port?.postMessage({ok:true});return;
             }
             if(type==='tavern-sprint-assets-refresh'){const result=await refresh(id,generation);currentGeneration(generation);port?.postMessage({ok:true,...result});return;}
+            if(type==='tavern-sprint-assets-sources'){await recordSources(id,event.data.entries,generation);currentGeneration(generation);port?.postMessage({ok:true});return;}
             const plan=await getBinding(id);
             if(generation!==epoch)throw new Error('Asset cache identity changed');
             if(type==='tavern-sprint-assets-prepare' && plan?.enabled) {
