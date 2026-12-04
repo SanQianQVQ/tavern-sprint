@@ -92,3 +92,25 @@ test('obsolete load failures do not reject or undo a newer successful language',
     assert.equal(i18n.preference,'ar');
     assert.equal(dom.window.localStorage.getItem('tavernSprint.language'),'ar');
 });
+
+test('attribute bindings update independently without replacing labels or input children', async t => {
+    const { dom, i18n } = environment(); t.after(() => dom.window.close());
+    const input=dom.window.document.querySelector('input'); input.placeholder='保存设置';
+    i18n.bindAttribute(input,'placeholder',()=>i18n.t('保存设置'));
+    await i18n.setLanguage('fr');
+    assert.equal(input.placeholder,'Enregistrer'); assert.equal(input.value,'draft');
+});
+
+test('replaced subtrees release text and attribute bindings without affecting live siblings', async t => {
+    const {dom,i18n}=environment();t.after(()=>dom.window.close());
+    const panel=dom.window.document.querySelector('#panel'),input=panel.querySelector('input');let staleRenders=0;
+    i18n.bindAttribute(input,'placeholder',()=>i18n.t('保存设置'));
+    for(let index=0;index<100;index++){
+        const subtree=dom.window.document.createElement('div');panel.append(subtree);
+        i18n.bindText(subtree,()=>{staleRenders++;return i18n.t('保存设置');});
+        i18n.bindAttribute(subtree,'title',()=>{staleRenders++;return i18n.t('保存设置');});
+        i18n.releaseTree(subtree);subtree.remove();
+    }
+    const rendered=staleRenders;await i18n.setLanguage('fr');
+    assert.equal(staleRenders,rendered);assert.equal(input.placeholder,'Enregistrer');
+});

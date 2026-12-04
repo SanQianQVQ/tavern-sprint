@@ -389,14 +389,17 @@ test('recovery inventory covers every source adapter file set and patch record',
     const {STARTUP_PARALLEL_PATCH_FILES}=await import('../server/startup-parallel-patch.js');
     const {CHARACTER_BACKGROUND_FILES}=await import('../server/character-background-patch.js');
     const {CHARACTER_PNG_FILE}=await import('../server/character-png-patch.js');
+    const {STARTUP_READ_AHEAD_PATCH_FILES}=await import('../server/startup-read-ahead-patch.js');
+    const {BACKGROUND_GALLERY_PATCH_FILES}=await import('../server/background-gallery-patch.js');
+    const {CHARACTER_WORKER_FILES}=await import('../server/character-worker-patch.js');
     const character=JSON.parse(await fs.readFile(new URL('./fixtures/character-native.json',import.meta.url),'utf8'));
-    const modules=['patch','startup-patch','settings-save-patch','character-catalog-patch','character-background-patch','character-png-patch','character-behavior-patch','chat-index-patch','world-names','macro-text-patch','preset-catalog-patch','quick-reply-catalog-patch','startup-parallel-patch','update-patch','private-data-patch','compression-patch'];
+    const modules=['patch','startup-patch','settings-save-patch','character-catalog-patch','character-background-patch','character-png-patch','character-behavior-patch','chat-index-patch','world-names','macro-text-patch','preset-catalog-patch','quick-reply-catalog-patch','startup-parallel-patch','update-patch','private-data-patch','compression-patch','startup-read-ahead-patch','background-gallery-patch','character-worker-patch'];
     const records=[];
     for(const module of modules) {
         const source=await fs.readFile(new URL(`../server/${module}.js`,import.meta.url),'utf8');
         records.push(...source.matchAll(/\.tavern-sprint-[a-z-]+\.json/g));
     }
-    const expected=[...new Set(['public/index.html','public/script.js','public/scripts/world-info.js','server.js','src/server-main.js','src/plugin-loader.js','src/endpoints/settings.js','src/endpoints/characters.js','src/endpoints/chats.js',CHARACTER_PNG_FILE,...Object.keys(character),...CHARACTER_BACKGROUND_FILES,...MACRO_TEXT_PATCH_FILES,...PRESET_CATALOG_PATCH_FILES,...QUICK_REPLY_PATCH_FILES,...STARTUP_PARALLEL_PATCH_FILES,...records.map(match=>match[0])].map(file=>path.posix.normalize(file)))].sort();
+    const expected=[...new Set(['public/index.html','public/script.js','public/scripts/world-info.js','server.js','src/server-main.js','src/plugin-loader.js','src/endpoints/settings.js','src/endpoints/characters.js','src/endpoints/chats.js',CHARACTER_PNG_FILE,...Object.keys(character),...CHARACTER_BACKGROUND_FILES,...MACRO_TEXT_PATCH_FILES,...PRESET_CATALOG_PATCH_FILES,...QUICK_REPLY_PATCH_FILES,...STARTUP_PARALLEL_PATCH_FILES,...STARTUP_READ_AHEAD_PATCH_FILES,...BACKGROUND_GALLERY_PATCH_FILES,...CHARACTER_WORKER_FILES,...records.map(match=>match[0])].map(file=>path.posix.normalize(file)))].sort();
     const actual=JSON.parse(await fs.readFile(new URL('../server/update-files.json',import.meta.url),'utf8'));
     assert.deepEqual(actual,expected);
 });

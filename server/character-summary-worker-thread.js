@@ -30,16 +30,18 @@ if (!body.includes('await parse(imgFile)')) throw new Error('Unsupported native 
 const project = new Function('fs', 'path', '_', 'parse', 'deepMerge', 'humanizedDateTime', 'tryParse', 'readWorldInfoFile',
     `${helpers}\n${conversion}\nreturn async (item, directories, shallow) => { ${body} };`)(fs, path, require('lodash'), parse, deepMerge, humanizedDateTime, tryParse, readWorldInfoFile);
 
-parentPort.on('message', async ({ sequence, id, directories }) => {
+parentPort.on('message', async ({ sequence, id, directories, shallow = true }) => {
+    let nativeProjection = false;
     try {
         const rootPath = fs.realpathSync(directories.characters), file = fs.realpathSync(path.join(directories.characters, id));
         const relative = path.relative(rootPath, file);
         if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw Object.assign(new Error('Unsafe character path'), { code: 'UNSAFE_CHARACTER_PATH' });
-        const summary = await project(id, directories, true);
+        nativeProjection = true;
+        const summary = await project(id, directories, shallow);
         if (!summary?.name) throw Object.assign(new Error('Invalid character'), { code: 'INVALID_CHARACTER' });
         const serialized = new TextEncoder().encode(JSON.stringify(summary));
         const metadata = { name: summary.name, fav: summary.fav, date_added: summary.date_added, create_date: summary.create_date, data_size: summary.data_size };
         parentPort.postMessage({ sequence, result: { serialized, metadata, workerThreadId: threadId } }, [serialized.buffer]);
-    } catch (error) { parentPort.postMessage({ sequence, error: { name: error.name, code: error.code } }); }
+    } catch (error) { parentPort.postMessage({ sequence, error: { name: error.name, code: error.code, nativeProjection } }); }
 });
 parentPort.postMessage({ ready: true });

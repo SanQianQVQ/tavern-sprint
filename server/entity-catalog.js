@@ -139,13 +139,14 @@ class PrivateFiles {
 }
 
 export class EntityCatalogRegistry {
-    constructor({ cacheRoot, qrSaveId, projectionRevision, concurrency = 2, maxQueuedRequests = 32, onBodyRead = () => {}, beforeBodyRead = async() => {}, watchDirectory = watch } = {}) {
+    constructor({ cacheRoot, qrSaveId, projectionRevision, schedule, concurrency = 2, maxQueuedRequests = 32, onBodyRead = () => {}, beforeBodyRead = async() => {}, watchDirectory = watch } = {}) {
         if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 8) throw error(400, 'INVALID_CONCURRENCY');
         if (!Number.isInteger(maxQueuedRequests) || maxQueuedRequests < 0 || maxQueuedRequests > 256) throw error(400, 'INVALID_QUEUE_LIMIT');
         this.cacheRoot = requireTrustedCacheRoot(cacheRoot);
         if (qrSaveId !== undefined && (typeof qrSaveId !== 'function' || typeof projectionRevision !== 'string')) throw error(500, 'INVALID_ENTITY_PROJECTION');
         this.qrSaveId = qrSaveId;
         this.projectionRevision = projectionRevision ?? 'no-qr-save-projection';
+        this.schedule = schedule;
         this.concurrency = concurrency;
         this.maxQueuedRequests = maxQueuedRequests;
         this.onBodyRead = onBodyRead;
@@ -159,14 +160,14 @@ export class EntityCatalogRegistry {
         this.closed = false;
         this.lifetime = new AbortController();
     }
-    run(task, { signal, internal = false } = {}) {
+    run(task, { signal, internal = false, directories } = {}) {
         const combined = AbortSignal.any(signal ? [signal, this.lifetime.signal] : [this.lifetime.signal]);
-        const job = this.execute(task, combined, internal);
+        const job = this.execute(task, combined, internal, directories);
         this.jobs.add(job);
         job.then(() => this.jobs.delete(job), () => this.jobs.delete(job));
         return job;
     }
-    async execute(task, signal, internal) {
+    async execute(task, signal, internal, directories) {
         signal.throwIfAborted();
         if (this.closed) throw error(503, 'ENTITY_CATALOG_CLOSED');
         if (this.active < this.concurrency) {
@@ -190,7 +191,7 @@ export class EntityCatalogRegistry {
         }
         try {
             signal.throwIfAborted();
-            return await task(signal);
+            return await (this.schedule ? this.schedule(() => task(signal), { signal, priority: !internal, directories }) : task(signal));
         } finally {
             const next = this.queue.shift();
             if (next) {
@@ -377,7 +378,7 @@ class EntityCatalog {
             this.state = 'ready';
         }
     }
-    async readBody(id, options = {}) {
+    async readBody(id, options = {}, project = result => result) {
         return this.registry.run(async signal => {
             if (this.closed) throw error(503, 'ENTITY_CATALOG_CLOSED');
             await this.registry.beforeBodyRead({ collection: this.collection, id, signal });
@@ -386,8 +387,8 @@ class EntityCatalog {
             this.metrics.bodyReads++;
             this.metrics.bodyBytes += Buffer.byteLength(result.text);
             this.registry.onBodyRead({ collection: this.collection, id, bytes: Buffer.byteLength(result.text) });
-            return result;
-        }, options);
+            return project(result);
+        }, { ...options, directories: { root: this.source.root } });
     }
     async build(pending) {
         const started = performance.now(), before = { ...this.metrics };
@@ -395,12 +396,15 @@ class EntityCatalog {
             if (this.closed) return;
             let descriptor, invalid;
             try {
-                const result = await this.readBody(id, { internal: true });
-                if (result.revision !== revision) continue;
-                const value = JSON.parse(result.text);
-                descriptor = { id, name: this.spec.raw ? id.slice(0, -5) : value?.name ?? null, revision, metadata: this.collection === 'quickreplies' ? qrMetadata(value) : { version: VERSION, namePresent: this.spec.raw || Object.hasOwn(Object(value), 'name'), bodyKind: this.spec.raw ? 'json-string' : 'json-value' } };
-                if (this.collection === 'quickreplies' && this.registry.qrSaveId) descriptor.metadata.nativeSaveId = this.registry.qrSaveId(value?.name);
-                if (this.collection === 'instruct' && Object.hasOwn(Object(value), 'activation_regex'))descriptor.metadata.activation_regex = value.activation_regex;
+                descriptor = await this.readBody(id, { internal: true }, result => {
+                    if (result.revision !== revision) return null;
+                    const value = JSON.parse(result.text);
+                    const descriptor = { id, name: this.spec.raw ? id.slice(0, -5) : value?.name ?? null, revision, metadata: this.collection === 'quickreplies' ? qrMetadata(value) : { version: VERSION, namePresent: this.spec.raw || Object.hasOwn(Object(value), 'name'), bodyKind: this.spec.raw ? 'json-string' : 'json-value' } };
+                    if (this.collection === 'quickreplies' && this.registry.qrSaveId) descriptor.metadata.nativeSaveId = this.registry.qrSaveId(value?.name);
+                    if (this.collection === 'instruct' && Object.hasOwn(Object(value), 'activation_regex')) descriptor.metadata.activation_regex = value.activation_regex;
+                    return descriptor;
+                });
+                if (!descriptor) continue;
             } catch (cause) {
                 if (cause instanceof SyntaxError)invalid = 'INVALID_JSON';
                 else if (cause.code === 'INVALID_QR_SET')invalid = cause.code;
@@ -490,15 +494,16 @@ class EntityCatalog {
         const before = await this.source.revision(id);
         if (!before) throw error(404, 'ENTITY_NOT_FOUND');
         if (revision !== undefined && before !== revision) throw error(409, 'ENTITY_CHANGED');
-        const result = await this.readBody(id, { signal });
-        signal?.throwIfAborted();
-        if (result.revision !== before) throw error(409, 'ENTITY_CHANGED');
-        let value;try {
-            value = JSON.parse(result.text);
-        } catch {
-            throw error(422, 'INVALID_JSON');
-        }
-        return { id, revision: result.revision, body: this.spec.raw ? result.text : value };
+        return this.readBody(id, { signal }, result => {
+            signal?.throwIfAborted();
+            if (result.revision !== before) throw error(409, 'ENTITY_CHANGED');
+            let value;try {
+                value = JSON.parse(result.text);
+            } catch {
+                throw error(422, 'INVALID_JSON');
+            }
+            return { id, revision: result.revision, body: this.spec.raw ? result.text : value };
+        });
     }
     async dispose() {
         this.closed = true;

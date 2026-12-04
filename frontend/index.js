@@ -177,6 +177,7 @@ function ownersFor(name) {
     return Object.fromEntries(Object.entries(capabilities[name]?.providerAvailability || {}).map(([provider, state]) => [provider, state.available]));
 }
 const groups = [
+    ['实验性功能（默认关闭）', Object.keys(FEATURES).filter(name => FEATURES[name].experimental), false],
     ['内容按需读取', ['characterCatalog', 'presetLazy', 'quickReplyLazy', 'chatIndex', 'worldNames'], true],
     ['启动与请求', ['corePreload', 'extensionPreload', 'startupParallel', 'parallelBackgrounds', 'readCoalescing', 'saveQueue'], false],
     ['界面与内存', ['lazyAvatars', 'chatRendering', 'presetMemoryCleanup'], false],
@@ -199,7 +200,7 @@ function renderControls() {
     const containers = [...panel.querySelectorAll('.ts-features, .ts-cache-features')];
     const expanded = new Set([...panel.querySelectorAll('.ts-feature-group[open]')].map(group => group.dataset.group));
     const firstRender = containers.every(container => !container.childElementCount);
-    for (const container of containers) container.replaceChildren();
+    for (const container of containers) { i18n.releaseTree(container); container.replaceChildren(); }
     const selected = normalizeProviders(providers, capabilities);
     for (const [title, names, open, area] of groups) {
         const container = panel.querySelector(area === 'cache' ? '.ts-cache-features' : '.ts-features');
