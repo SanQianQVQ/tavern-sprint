@@ -11,6 +11,50 @@ function fixture({fetchAsset}={}){
  const request=(range)=>worker.handle({clientId:'one',request:new Request('https://st.test/scripts/extensions/demo/audio.m4a',{headers:range?{range}:{}})});
  return {worker,calls,plan,request,caches};
 }
+test('MVU observations report worker fetch timing without conflating forwarding with cache hits', async () => {
+ const url='https://cdn.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate/artifact/bundle.js';
+ for (const [transferSize,responseStart,expected] of [[0,2,'http-cache'],[400,2,'network'],[300,2,'revalidated'],[0,0,'unknown']]) {
+  let callback; const tasks=[], origin=Date.now();
+  const timing={performance:{timeOrigin:origin,now:()=>1},setTimeout,clearTimeout,PerformanceObserver:class{constructor(fn){callback=fn;}observe(){}disconnect(){}}};
+  const worker=createAssetWorker({origin:'https://st.test',timing,cacheStorage:storage(),clients:{async get(id){return {id,url:'https://st.test/'};}},fetchImpl:async input=>String(input?.url||input).includes('/plan')?Response.json({version:1,enabled:false,assets:[],namespace:'a'}):new Response('ok')});
+  const request=new Request(url);Object.defineProperty(request,'destination',{value:'script'});
+  const response=await worker.handle({clientId:'one',request,waitUntil:task=>tasks.push(task)});
+  assert.equal(await response.text(),'ok');
+  callback({getEntries:()=>[{name:url,startTime:1,responseStart,transferSize,encodedBodySize:100,decodedBodySize:200}]});
+  await Promise.all(tasks);
+  let reply;
+  await worker.message({source:{id:'one'},data:{type:'tavern-sprint-mvu-load',url,after:origin,before:origin+10},ports:[{postMessage:value=>reply=value}]});
+  assert.equal(reply.load.source,expected);
+  await worker.message({source:{id:'another'},data:{type:'tavern-sprint-mvu-load',url,after:origin,before:origin+10},ports:[{postMessage:value=>reply=value}]});
+  assert.equal(reply.load,null);
+ }
+});
+
+test('MVU cache-storage evidence preserves the response and stays separate from HTTP-cache evidence', async () => {
+ const url='https://cdn.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate/artifact/bundle.js', origin=Date.now();let tick=1,downloads=0;
+ const timing={performance:{timeOrigin:origin,now:()=>tick},setTimeout,clearTimeout};
+ const worker=createAssetWorker({origin:'https://st.test',timing,cacheStorage:storage(),clients:{async get(){return {url:'about:srcdoc',type:'window'};}},fetchImpl:async input=>{
+  if(String(input?.url||input).includes('/plan'))return Response.json({version:1,enabled:true,characterResources:true,namespace:'a',assets:[]});
+  downloads++;return corsResponse(url,'module',{ 'cache-control':'public,max-age=600','content-type':'text/javascript' });
+ }});
+ for(let i=0;i<2;i++){
+  const request=new Request(url),tasks=[];Object.defineProperty(request,'destination',{value:'script'});
+  const response=await worker.handle({clientId:'frame',request,waitUntil:task=>tasks.push(task)});
+  assert.equal(response.url,url);assert.equal(response.type,'cors');assert.equal(await response.text(),'module');await Promise.all(tasks);tick+=10;
+ }
+ let result;await worker.message({source:{id:'frame'},data:{type:'tavern-sprint-mvu-load',url,after:origin+10,before:origin+15},ports:[{postMessage:value=>result=value}]});
+ assert.equal(downloads,1);assert.equal(result.load.source,'cache-storage');assert.equal(result.load.transferBytes,0);
+});
+
+test('overlapping MVU fetches cannot misattribute another request resource timing', async () => {
+ const url='https://cdn.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate/artifact/bundle.js', callbacks=[], tasks=[], origin=Date.now();
+ const timing={performance:{timeOrigin:origin,now:()=>1},setTimeout,clearTimeout,PerformanceObserver:class{constructor(fn){callbacks.push(fn);}observe(){}disconnect(){}}};
+ const worker=createAssetWorker({origin:'https://st.test',timing,cacheStorage:storage(),clients:{async get(){return {url:'https://st.test/'};}},fetchImpl:async input=>String(input?.url||input).includes('/plan')?Response.json({version:1,enabled:false,namespace:'a',assets:[]}):new Response('ok')});
+ for(const id of ['one','two']){const request=new Request(url);Object.defineProperty(request,'destination',{value:'script'});await (await worker.handle({clientId:id,request,waitUntil:task=>tasks.push(task)})).text();}
+ for(const fn of callbacks)fn({getEntries:()=>[{name:url,startTime:1,responseStart:2,transferSize:0,encodedBodySize:10,decodedBodySize:20}]});await Promise.all(tasks);
+ let result;await worker.message({source:{id:'one'},data:{type:'tavern-sprint-mvu-load',url,after:origin,before:origin+10},ports:[{postMessage:value=>result=value}]});assert.equal(result.load.source,'unknown');
+});
+
 test('transparent media cache returns decoded bytes with correct full and Range headers',async()=>{
  const f=fixture();let response=await f.request();assert.equal(await response.text(),'0123456789');assert.equal(response.headers.get('content-encoding'),null);assert.equal(response.headers.get('content-length'),'10');
  response=await f.request('bytes=2-5');assert.equal(response.status,206);assert.equal(await response.text(),'2345');assert.equal(response.headers.get('content-range'),'bytes 2-5/10');assert.equal(response.headers.get('content-length'),'4');
