@@ -1,3 +1,4 @@
+import { removeActiveApiStatusPatch } from './active-api-status-patch.js';
 import { removeCompressionPatch } from './compression-patch.js';
 import { removeCdnPatch } from './cdn-patch.js';
 import { removeCharacterBackgroundPatch } from './character-background-patch.js';
@@ -80,6 +81,7 @@ export async function installQuickReplyPatch(root) {
 export async function removePatch(root, {preserveUpdater = false} = {}) {
     await removeStartupReadAheadPatch(root);
     await removeBackgroundGalleryPatch(root);
+    await removeActiveApiStatusPatch(root);
     await removeCharacterWorkerPatch(root);
     await removeCharacterBackgroundPatch(root);
     await removeCharacterPngPatch(root);

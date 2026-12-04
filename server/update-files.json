@@ -1,4 +1,5 @@
 [
+  ".tavern-sprint-active-api-status-patch.json",
   ".tavern-sprint-background-gallery-patch.json",
   ".tavern-sprint-cdn-patch.json",
   ".tavern-sprint-character-background-patch.json",
@@ -35,6 +36,7 @@
   "public/scripts/extensions/quick-reply/src/ui/ctx/ContextMenu.js",
   "public/scripts/extensions/shared.js",
   "public/scripts/group-chats.js",
+  "public/scripts/horde.js",
   "public/scripts/i18n.js",
   "public/scripts/instruct-mode.js",
   "public/scripts/kai-settings.js",

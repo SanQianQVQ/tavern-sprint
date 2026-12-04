@@ -3,7 +3,7 @@ Copyright (c) 2026 SanQianQVQ
 
 This project is distributed under the GNU Affero General Public License v3.0.
 The compatibility anchors and source adapters for Quick Reply, startup,
-characters, presets, worldbook directories, chat previews and macro text processing
+characters, presets, worldbook directories, chat previews, API status checks and macro text processing
 contain portions of
 SillyTavern (https://github.com/SillyTavern/SillyTavern), licensed under AGPL-3.0.
 Copyright remains with the respective SillyTavern contributors.
