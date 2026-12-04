@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { installMarkdownSpanPatch } from '../server/markdown-span-patch.js';
 import { installChatDepthPatch } from '../server/chat-depth-patch.js';
 import { installActiveApiStatusPatch } from '../server/active-api-status-patch.js';
 import path from 'node:path';
@@ -43,6 +44,7 @@ if(!root) {
     outcomes.backgroundGalleryLazy=await installBackgroundGalleryPatch(path.resolve(root));
     outcomes.activeApiStatus=await installActiveApiStatusPatch(path.resolve(root));
     outcomes.chatDepth=await installChatDepthPatch(path.resolve(root));
+    outcomes.markdownSpanScan=await installMarkdownSpanPatch(path.resolve(root));
     outcomes.characterWorker=await installCharacterWorkerPatch(path.resolve(root));
     outcomes.updates=await installUpdatePatches(path.resolve(root));
     console.log(JSON.stringify(outcomes,null,2));
