@@ -179,7 +179,7 @@ function ownersFor(name) {
 const groups = [
     ['实验性功能（默认关闭）', Object.keys(FEATURES).filter(name => FEATURES[name].experimental), false],
     ['内容按需读取', ['characterCatalog', 'presetLazy', 'quickReplyLazy', 'chatIndex', 'worldNames'], true],
-    ['启动与请求', ['corePreload', 'extensionPreload', 'startupParallel', 'parallelBackgrounds', 'readCoalescing', 'saveQueue'], false],
+    ['启动与请求', ['activeApiStatus', 'corePreload', 'extensionPreload', 'startupParallel', 'parallelBackgrounds', 'readCoalescing', 'saveQueue'], false],
     ['界面与内存', ['lazyAvatars', 'chatRendering', 'presetMemoryCleanup'], false],
     ['完整兼容读取', ['settingsStreaming', 'characterStreaming', 'quickReplyRead'], false],
     ['私人正文', ['worldCache', 'presetCache'], true, 'cache'],

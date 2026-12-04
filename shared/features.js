@@ -1,4 +1,5 @@
 export const FEATURES = {
+    activeApiStatus: { label: '仅检查当前 API', description: '只检查当前使用的 LLM API 和来源；切换后取消旧检查，防止旧响应覆盖当前状态与模型列表。不影响生成、语音或图像请求。保存并刷新后生效。', server: true, providers: ['tavern', 'native'], default: 'native' },
     mvuPreload: { label: 'MVU 框架资源预热', description: '识别酒馆助手中启用的 MagVarUpdate 脚本，以低优先级准备实际框架地址，复用浏览器 HTTP 缓存；聊天变量始终实时读取。', server: false, providers: ['tavern', 'native'], default: 'native' },
     worldCache: { label: '世界书本地缓存', description: '把用过的世界书保存在当前浏览器；生成和编辑前批量确认版本，未改正文不再重复下载。', server: true, providers: ['tavern', 'native'], default: 'native' },
     presetCache: { label: '预设本地缓存', description: '按需模式下复用已确认版本的预设正文，减少刷新后的重复下载；只缓存实际使用的内容。', server: true, providers: ['tavern', 'native'], default: 'native' },

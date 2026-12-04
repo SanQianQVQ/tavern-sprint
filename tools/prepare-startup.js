@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { installActiveApiStatusPatch } from '../server/active-api-status-patch.js';
 import path from 'node:path';
 import { installCompressionPatch } from '../server/compression-patch.js';
 import { installCdnPatch } from '../server/cdn-patch.js';
@@ -39,6 +40,7 @@ if(!root) {
     outcomes.characterPng=await installCharacterPngPatch(path.resolve(root));
     outcomes.startupReadAhead=await installStartupReadAheadPatch(path.resolve(root));
     outcomes.backgroundGalleryLazy=await installBackgroundGalleryPatch(path.resolve(root));
+    outcomes.activeApiStatus=await installActiveApiStatusPatch(path.resolve(root));
     outcomes.characterWorker=await installCharacterWorkerPatch(path.resolve(root));
     outcomes.updates=await installUpdatePatches(path.resolve(root));
     console.log(JSON.stringify(outcomes,null,2));
