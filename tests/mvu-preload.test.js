@@ -14,27 +14,27 @@ test('preload uses native HTTP cache with bounded reads, deduplicates URLs, and 
     const calls = [], handlers = new Map();
     const globals = { fetch:async (input, options) => {calls.push({input,options}); return new Response('throw new Error("must not execute");');},
         TavernHelper:{getScriptTrees:() => [script(`import '${url}'`)]},
-        setTimeout, clearTimeout, AbortController };
-    const context = {eventTypes:{CHAT_CHANGED:'chat',APP_READY:'ready'}, eventSource:{on:(name,fn)=>handlers.set(name,fn),removeListener:(name)=>handlers.delete(name)}};
+        setTimeout, clearTimeout, AbortController, requestIdleCallback:fn=>setTimeout(fn,0), cancelIdleCallback:clearTimeout };
+    const context = {eventTypes:{CHAT_CHANGED:'chat'}, eventSource:{on:(name,fn)=>handlers.set(name,fn),removeListener:(name)=>handlers.delete(name)}};
     const runtime = installMvuPreload({globals,context});
     await runtime.scan();
-    assert.equal(calls.length,1);
+    assert.equal(calls.length,9);
     assert.equal(calls[0].options.credentials,'omit');
     assert.equal(calls[0].options.cache,'default');
-    assert.equal(runtime.snapshot().completed,1);
-    await runtime.scan(); assert.equal(calls.length,1);
+    assert.equal(runtime.snapshot().completed,9);
+    await runtime.scan(); assert.equal(calls.length,9);
     runtime.dispose(); assert.equal(handlers.size,0);
 });
-test('missing helper and aborted preloads release resources without blocking chat events', async () => {
+test('disposal before idle cancels predictive warmup without requiring a helper', async () => {
     const globals = {setTimeout,clearTimeout,AbortController,fetch:async()=>{throw Error('not expected');}};
     const runtime = installMvuPreload({globals,context:{}});
-    await runtime.scan(); assert.equal(runtime.snapshot().available,false); runtime.dispose();
+    assert.equal(runtime.snapshot().available,false); assert.equal(runtime.snapshot().predictiveAvailable,true); runtime.dispose();
     await runtime.scan(); assert.equal(runtime.snapshot().active,0);
 });
 test('a chat switch during a download discovers the new chat and disposal aborts outstanding work', async () => {
     let content = `import '${url}'`, release, signal;
     const requests = [];
-    const globals = { setTimeout,clearTimeout,TavernHelper:{getScriptTrees:()=>[script(content)]},
+    const globals = { setTimeout,clearTimeout,requestIdleCallback:fn=>setTimeout(fn,0),cancelIdleCallback:clearTimeout,TavernHelper:{getScriptTrees:()=>[script(content)]},
         fetch:async (input, options) => {
             requests.push(input); signal = options.signal;
             if (requests.length === 1) return new Promise(resolve => { release=()=>resolve(new Response('first')); });
@@ -49,4 +49,94 @@ test('a chat switch during a download discovers the new chat and disposal aborts
     assert.equal(requests.length,2);
     runtime.dispose(); assert.equal(signal.aborted,true);
     await Promise.all([first,next]); assert.equal(runtime.snapshot().active,0);
+});
+
+test('third-party multi-source loaders expose exact URLs without executing variable imports', () => {
+    const sources = [
+        'https://cdn.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate/artifact/bundle.js',
+        'https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate/artifact/bundle.js',
+        'https://fastly.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate/artifact/bundle.js',
+        'https://raw.githubusercontent.com/MagicalAstrogy/MagVarUpdate/master/artifact/bundle.js',
+    ];
+    const content = `(async function () { var mvuSources = ${JSON.stringify(sources)}; for (const url of mvuSources) { try { await import(url); break; } catch (error) {} } })();`;
+    assert.deepEqual(collectMvuImports([script(content)]), sources);
+    assert.deepEqual(collectMvuImports([script(`import * as framework from '${url}';`)]), [url]);
+    assert.deepEqual(collectMvuImports([script('import(`' + url + '`)')]), [url]);
+});
+
+test('discovery rejects comments, embedded code text, unsafe hosts and malformed raw paths', () => {
+    const inputs = [
+        `// '${url}'`, `/* '${url}' */`, `const text = "import '${url}'"`,
+        "import 'https://raw.githubusercontent.com/MagicalAstrogy/MagVarUpdate/artifact/bundle.js'",
+        "import 'https://cdn.jsdelivr.net.evil.test/gh/MagicalAstrogy/MagVarUpdate/artifact/bundle.js'",
+        'import(`https://cdn.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate@${version}/artifact/bundle.js`)',
+        `import '${url}?token=secret'`, `import '${url}#fragment'`,
+    ];
+    for (const input of inputs) assert.deepEqual(collectMvuImports([script(input)]), [], input);
+});
+
+test('opt-in prewarms common multi-source URLs after app ready and idle without any helper or card', async () => {
+    const { EventEmitter } = await import('node:events');
+    const events = new EventEmitter(), idle = [], calls = [];
+    const globals = { setTimeout, clearTimeout, requestIdleCallback: callback => { idle.push(callback); return idle.length; }, cancelIdleCallback() {},
+        fetch: async (input, options) => { calls.push({input,options}); return new Response('framework'); } };
+    const runtime = installMvuPreload({globals,context:{eventTypes:{APP_READY:'ready',CHAT_CHANGED:'chat'},eventSource:events}});
+    try {
+        assert.equal(calls.length, 0); assert.equal(idle.length, 0);
+        events.emit('ready');
+        const pending = runtime.scan();
+        assert.equal(calls.length, 0);
+        for (let i=0;i<100 && runtime.snapshot().completed<9;i++) {
+            idle.shift()?.(); await new Promise(resolve=>setImmediate(resolve));
+        }
+        await pending;
+        assert.equal(calls.length, 9);
+        assert.equal(new Set(calls.map(call=>call.input)).size, 9);
+        assert.ok(calls.some(call=>call.input === 'https://cdn.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate/artifact/bundle.js'));
+        assert.ok(calls.some(call=>call.input === 'https://gcore.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate@master/artifact/bundle.js'));
+        assert.ok(calls.some(call=>call.input === 'https://raw.githubusercontent.com/MagicalAstrogy/MagVarUpdate/master/artifact/bundle.js'));
+        for (const {options} of calls) { assert.equal(options.priority,'low'); assert.equal(options.cache,'default'); assert.equal(options.credentials,'omit'); }
+        assert.equal(runtime.snapshot().available, false);
+        assert.equal(runtime.snapshot().completed, 9);
+        assert.equal(runtime.snapshot().resources.length, 9);
+    } finally { runtime.dispose(); }
+    assert.equal(events.listenerCount('ready')+events.listenerCount('chat'),0);
+});
+
+test('one failed source does not stop other sources and snapshots cannot mutate queue records', async () => {
+    let calls=0, active=0, peak=0;
+    const globals={setTimeout,clearTimeout,requestIdleCallback:fn=>setTimeout(fn,0),cancelIdleCallback:clearTimeout,
+        fetch:async()=>{calls++;active++;peak=Math.max(peak,active);await new Promise(resolve=>setImmediate(resolve));active--;return calls===1 ? new Response('',{status:503}) : new Response('ok');}};
+    const runtime=installMvuPreload({globals,context:{}});
+    try {
+        await runtime.scan();
+        const state=runtime.snapshot();assert.equal(state.failed,1);assert.equal(state.completed,8);assert.equal(peak,1);
+        assert.equal(state.resources[0].error,'HTTP 503');assert.equal(state.bytes,16);
+        state.resources[0].error='modified';assert.equal(runtime.snapshot().resources[0].error,'HTTP 503');
+    } finally {runtime.dispose();}
+});
+
+test('predictive downloads stop at the page byte budget and release the oversized body', async () => {
+    let calls=0,cancelled=0;
+    const globals={setTimeout,clearTimeout,requestIdleCallback:fn=>setTimeout(fn,0),cancelIdleCallback:clearTimeout,
+        fetch:async()=>{calls++;return new Response(new ReadableStream({pull(controller){controller.enqueue(new Uint8Array(1024*1024));},cancel(){cancelled++;}}));}};
+    const runtime=installMvuPreload({globals,context:{}});
+    try {
+        await runtime.scan();
+        const state=runtime.snapshot();assert.equal(calls,2);assert.equal(cancelled,2);assert.equal(state.failed,2);assert.equal(state.skipped,7);assert.equal(state.phase,'complete');
+        assert.ok(state.receivedBytes<=17*1024*1024);assert.equal(state.bytes,0);
+    } finally {runtime.dispose();}
+});
+
+test('helper discovered new versions are queued later without rewriting versions or fetching duplicates', async () => {
+    const calls=[];let content=`import '${url}'`;
+    const globals={setTimeout,clearTimeout,requestIdleCallback:fn=>setTimeout(fn,0),cancelIdleCallback:clearTimeout,
+        TavernHelper:{getScriptTrees:()=>[script(content)]},fetch:async input=>{calls.push(input);return new Response('ok');}};
+    const runtime=installMvuPreload({globals,context:{}});
+    try {
+        await runtime.scan();assert.equal(calls.length,9);assert.equal(runtime.snapshot().discovered,1);
+        content=`const sources=['${url.replace('@master','@beta')}']; sources.forEach(url=>import(url));`;
+        await runtime.scan();assert.equal(calls.length,10);assert.equal(calls.at(-1),url.replace('@master','@beta'));
+        await runtime.scan();assert.equal(calls.length,10);
+    } finally {runtime.dispose();}
 });

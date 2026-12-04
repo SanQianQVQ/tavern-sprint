@@ -1,4 +1,5 @@
 import { getI18n } from './i18n.js';
+import { mvuStatus } from './config.js';
 
 /** Read existing counters only; opening diagnostics must not start a disabled feature. */
 export function createDiagnostics({ container, read, globals = globalThis, i18n = getI18n(globals) }) {
@@ -35,6 +36,7 @@ export function createDiagnostics({ container, read, globals = globalThis, i18n 
             list.append(term, detail);
         }
         block.append(heading,list); overview.append(block);
+        return block;
     }
     function refresh() {
         const value = read(); const runtime = value.runtime || {};
@@ -53,7 +55,15 @@ export function createDiagnostics({ container, read, globals = globalThis, i18n 
         for (const [name, phase] of [['核心预加载',value.preload?.core],['扩展预加载',value.preload?.extensions],['启动并发预取',startup]]) {
             if (phase) section(name,[['已请求',phase.requested ?? phase.started],['已完成',phase.completed],['失败',phase.failed],['进行中',phase.active]]);
         }
-        if (runtime.mvu) section('MVU 静态脚本预热', [['可用',runtime.mvu.available ? '是' : '否'],['已安排',runtime.mvu.scheduled],['已完成',runtime.mvu.completed],['失败',runtime.mvu.failed],['进行中',runtime.mvu.active],['已读取字节',runtime.mvu.bytes]]);
+        if (runtime.mvu) {
+            section('MVU 静态脚本预热', [['运行状态',()=>mvuStatus(runtime.mvu,t).label],['脚本中发现的地址',runtime.mvu.discovered],['已安排',runtime.mvu.scheduled],['已完成',runtime.mvu.completed],['失败',runtime.mvu.failed],['已跳过',runtime.mvu.skipped],['进行中',runtime.mvu.active],['已读取字节',runtime.mvu.bytes]]);
+            const note = document.createElement('p'); note.className = 'ts-note';
+            i18n.bindText(note, () => t('预热仅准备 HTTP 缓存；完成数和读取字节不代表节省的请求或流量。')); overview.append(note);
+            const labels = {queued:'已安排',active:'进行中',completed:'已完成',failed:'失败',skipped:'已跳过',cancelled:'已取消'};
+            const resources = section('MVU 资源明细', (runtime.mvu.resources || []).map(resource => [resource.url,()=>`${t(labels[resource.status] || resource.status)} · ${resource.bytes} B${resource.error ? ` · ${resource.error}` : ''}`]));
+            resources?.classList.add('ts-mvu-resources');
+            for (const term of resources?.querySelectorAll('dt') || []) term.dir = 'ltr';
+        }
         const phaseLabels = { preparing:'正在准备', interactive:'可交互', indexing:'正在建立索引', complete:'已完成', error:'失败' };
         const fields = { '角色索引':[['阶段','phase'],['已完成','complete']], '快速回复':[['集合','sets'],['已读取集合','loadedSets'],['正文大小（字节）','bodyBytes'],['固定集合','pinnedSets'],['待保存集合','dirtySets']], '私人正文缓存':[['本页持久缓存命中','persistentHits'],['下载正文','downloadedBodies'],['版本检查','versionChecks'],['失效记录','invalidations']] };
         for (const [name, snapshot] of Object.entries(snapshots)) {
@@ -66,5 +76,7 @@ export function createDiagnostics({ container, read, globals = globalThis, i18n 
         json.textContent = JSON.stringify({ ...value, snapshots, startup }, null, 2);
     }
     container.querySelector('.ts-diagnostic-refresh').addEventListener('click',refresh);
-    return { refresh };
+    const changed = () => { if (container.isConnected && !container.closest('[hidden]')) refresh(); };
+    globals.addEventListener?.('tavern-sprint:mvu-status', changed);
+    return { refresh, dispose() { globals.removeEventListener?.('tavern-sprint:mvu-status', changed); i18n.releaseTree(container); } };
 }

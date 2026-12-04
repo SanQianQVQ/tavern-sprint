@@ -593,13 +593,13 @@ test('cache inventory precedes one collapsed cache-feature disclosure',async t=>
     doc.querySelector('#ts-tab-cache').click();await flush();assert.ok(inventory.querySelector('.ts-cache-inventory-summary'));
 });
 
-test('late helper capability enables the saved MVU choice without resetting another unsaved choice', async t => {
+test('predictive MVU stays available without helper and preserves unrelated drafts', async t => {
     const env = await mount({providers:{mvuPreload:'tavern'},appReady:true});
     t.after(env.dispose);
     await env.listeners.get('settled')();
     const doc = env.w.document;
     const mvu = doc.querySelector('select[data-feature=mvuPreload]');
-    assert.equal(mvu.disabled, true);
+    assert.equal(mvu.disabled, false);
     const other = doc.querySelector('select[data-feature=readCoalescing]');
     other.value = 'native';
     env.w.TavernHelper = {getScriptTrees:()=>[]};
