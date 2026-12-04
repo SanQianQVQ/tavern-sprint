@@ -80,6 +80,15 @@ test('CSS preload downloads without applying the stylesheet',async()=>{
  const pending=early.preloadStyles(['/style.css','/not.js','https://other.test/style.css'],document);
  const link=document.querySelector('link');assert.equal(link.rel,'preload');assert.equal(link.as,'style');assert.equal(document.querySelector('link[rel=stylesheet]'),null);link.dispatchEvent(new Event('load'));assert.equal((await pending).requested,1);
 });
+test('the character resource cache independently connects the early worker', async () => {
+ const { document } = new JSDOM('', { url: 'https://st.test/' }).window, globals = {};
+ let installed = false;
+ const running = early.startPreloading(document, async () => Response.json({
+  core: [], providers: { characterResourceCache: 'tavern', extensionPreload: 'native' }, capabilities: {},
+ }), { globals, importModule: async () => ({ installAssetCache() { installed = true; return { prepare() {} }; } }) });
+ await running.preload;
+ assert.equal(installed, true);
+});
 test('Silence-only warmup waits for native core module loading when modulepreload is off',async()=>{
  const {document,Event}=new JSDOM('',{url:'http://localhost/'}).window;document.defaultView.DOMTokenList.prototype.supports=()=>true;
  let readyState='loading',prepared=false;Object.defineProperty(document,'readyState',{get:()=>readyState});

@@ -83,3 +83,18 @@ test('Silence cold-full-read marker requires its independent provider, not gener
  assert.equal((await service.plan(f.user,{silencePreload:'tavern'})).silencePreload,true);
  assert.equal((await service.plan(f.user,{})).silencePreload,false);
 });
+
+test('external-only cache settings do not enumerate local static assets', async t => {
+ const f = await fixture(t);
+ const service = assets.createStaticAssetService(f.root, { userExtensionsEnabled() { throw Error('local extensions must not be looked up'); } });
+ t.after(() => service.dispose());
+ const character = await service.plan(f.user, { characterResourceCache: 'tavern' });
+ assert.equal(character.enabled, true);
+ assert.equal(character.characterResources, true);
+ assert.equal(character.external, false);
+ assert.deepEqual(character.assets, []);
+ const external = await service.plan(f.user, { externalAssetCache: 'tavern' });
+ assert.equal(external.external, true);
+ assert.equal(external.characterResources, false);
+ assert.deepEqual(external.assets, []);
+});
