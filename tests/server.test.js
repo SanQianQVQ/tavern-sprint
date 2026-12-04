@@ -205,7 +205,8 @@ test('config and plan include the capabilities and version metadata needed by a 
     const f = await fixture(t); const service = await api.createService(f.root);
     const config = await service.getConfig(f.user);
     assert.equal(config.baseline,'1.19.1');
-    assert.equal(config.version,'0.1.0');
+    const metadata = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url), 'utf8'));
+    assert.equal(config.version,metadata.version);
     assert.equal(config.capabilities.corePreload.supported,true);
     const plan = await service.plan(f.user);
     assert.equal(plan.baseline,config.baseline);
