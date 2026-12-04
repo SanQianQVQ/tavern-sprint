@@ -331,7 +331,7 @@ test('native HTTP 200 disk failure cannot produce a success toast in either save
 
 test('grouped settings expose actual state and keep pending saved changes distinct', async t => {
     const env=await mount(); t.after(env.dispose);
-    assert.equal(env.w.document.querySelector('#ts-panel-performance').querySelectorAll('.ts-feature-group').length,4);
+    assert.equal(env.w.document.querySelector('#ts-panel-performance').querySelectorAll('.ts-feature-group').length,5);
     const select=env.w.document.querySelector('#ts-readCoalescing');
     assert.match(select.parentElement.textContent,/本页已启用/);
     select.value='native'; select.dispatchEvent(new env.w.Event('change',{bubbles:true}));
@@ -499,4 +499,17 @@ test('asynchronous worker failure disables only cache controls and retains unrel
     const select=w.document.querySelector('#ts-assetCache');select.value='tavern';w.document.querySelector('#ts-corePreload').value='native';
     w.__tavernSprintAssetCache.snapshot=()=>({supported:false,active:false,reason:'Other Service Worker'});w.dispatchEvent(new w.Event('tavern-sprint:asset-cache-status'));
     assert.equal(select.querySelector('option[value=tavern]').disabled,true);assert.equal(select.value,'native');assert.equal(w.document.querySelector('#ts-corePreload').value,'native');env.dispose();
+});
+
+test('startup experiments are grouped and remain off for existing users', async () => {
+    const env = await mount();
+    try {
+        const names = ['startupReadAhead', 'backgroundGalleryLazy', 'characterWorker', 'heavyTaskBudget', 'extensionInitTasks'];
+        for (const name of names) {
+            const select = env.w.document.querySelector(`select[data-feature="${name}"]`);
+            assert.ok(select, name);
+            assert.equal(select.value, 'native', name);
+            assert.equal(select.closest('details').querySelector('summary').textContent, '实验性功能（默认关闭）');
+        }
+    } finally { env.dispose(); }
 });

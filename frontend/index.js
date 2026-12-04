@@ -169,6 +169,7 @@ function ownersFor(name) {
     return Object.fromEntries(Object.entries(capabilities[name]?.providerAvailability || {}).map(([provider, state]) => [provider, state.available]));
 }
 const groups = [
+    ['实验性功能（默认关闭）', Object.keys(FEATURES).filter(name => FEATURES[name].experimental), false],
     ['内容按需读取', ['characterCatalog', 'presetLazy', 'quickReplyLazy', 'chatIndex', 'worldNames'], true],
     ['启动与请求', ['corePreload', 'extensionPreload', 'startupParallel', 'parallelBackgrounds', 'readCoalescing', 'saveQueue'], false],
     ['界面与内存', ['lazyAvatars', 'chatRendering', 'presetMemoryCleanup'], false],

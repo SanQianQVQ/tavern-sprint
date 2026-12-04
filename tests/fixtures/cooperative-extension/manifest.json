@@ -1,0 +1,9 @@
+{
+  "display_name": "TavernSprint cooperative initialization fixture",
+  "loading_order": 100,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "version": "1.0.0",
+  "author": "TavernSprint tests"
+}
