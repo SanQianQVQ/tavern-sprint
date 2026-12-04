@@ -813,3 +813,62 @@ test('identity invalidation drains both queued classes without downloading old-a
  assert.ok((await Promise.all(f.plan.assets.slice(0,4).map(read))).every(response=>response.status===200));
  assert.equal(f.calls.filter(call=>call.url?.includes('/static-assets/read')).length,8);
 });
+
+test('external provenance uses observed sources, survives restart, and never infers ownership from a cache tier', async () => {
+ const f=characterFixture(); await f.read();
+ let page=await manage(f.worker,'list',{categoryId:'external'});
+ assert.equal(page.items[0].sourceKind,'unknown');
+ const report=async(worker,sources)=>{let result;await worker.message({source:{id:'one'},data:{type:'tavern-sprint-assets-sources',entries:[{url:f.url,sources}]},ports:[{postMessage:value=>{result=value;}}]});return result;};
+ const alice={kind:'character',id:'alice.png',label:'Alice'};
+ assert.equal((await report(f.worker,[alice])).ok,true);
+ const restarted=createAssetWorker(f.options);
+ page=await manage(restarted,'list',{categoryId:'external',sourceKind:'character'});
+ assert.equal(page.total,1);assert.deepEqual(page.items[0].sources,[alice]);
+ await report(restarted,[{kind:'page',id:'page',label:''}]);
+ assert.equal((await manage(restarted,'list',{categoryId:'external',sourceKind:'character'})).total,0);
+ page=await manage(restarted,'list',{categoryId:'external',sourceKind:'shared'});
+ assert.equal(page.total,1);assert.equal(page.items[0].sources.length,2);
+ await manage(restarted,'refresh',{target:{level:'category',id:'external'}});
+ assert.equal((await manage(restarted,'list',{categoryId:'external'})).items[0].sourceKind,'shared');
+ await manage(restarted,'remove',{target:{level:'category',id:'external'}});
+ const cache=await f.caches.open('tavern-sprint-assets-v1-character');
+ assert.equal((await cache.keys()).some(key=>key.url.includes('/provenance?')),false);
+});
+test('source reports arriving before a body are attached only to admitted caches and cleared on identity change',async()=>{
+ const f=characterFixture();
+ const report=async()=>{let result;await f.worker.message({source:{id:'one'},data:{type:'tavern-sprint-assets-sources',entries:[{url:f.url,sources:[{kind:'character',id:'a.png',label:'A'}]}]},ports:[{postMessage:value=>{result=value;}}]});return result;};
+ await report();
+ const cache=await f.caches.open('tavern-sprint-assets-v1-character');assert.equal((await cache.keys()).some(key=>key.url.includes('/provenance?')),false);
+ await f.read();assert.equal((await manage(f.worker,'list',{categoryId:'external'})).items[0].sourceKind,'character');
+ await f.worker.invalidate({purge:true});f.plan.namespace='new-account';
+ await f.read({id:'new-client'});assert.equal((await manage(f.worker,'list',{categoryId:'external'},'new-client')).items[0].sourceKind,'unknown');
+});
+
+test('unattributable signed URL does not poison a batch of valid observed resources',async()=>{
+ const f=characterFixture();await f.read();let result;
+ await f.worker.message({source:{id:'one'},data:{type:'tavern-sprint-assets-sources',entries:[{url:f.url+'?token=secret',sources:[{kind:'page',id:'page',label:''}]},{url:f.url,sources:[{kind:'page',id:'page',label:''}]}]},ports:[{postMessage:value=>{result=value;}}]});
+ assert.equal(result.ok,true);assert.equal((await manage(f.worker,'list',{categoryId:'external'})).items[0].sourceKind,'page');
+});
+
+test('source filtering precedes pagination and rejects cursors from another source view',async()=>{
+ const f=characterFixture();
+ for(const name of ['a','b','c']){
+  const tasks=[],request=new Request(`https://cdn.test/${name}.js`);Object.defineProperty(request,'destination',{value:'script'});
+  await (await f.worker.handle({clientId:'one',request,waitUntil:job=>tasks.push(job)})).text();await Promise.all(tasks);
+ }
+ let reply;await f.worker.message({source:{id:'one'},data:{type:'tavern-sprint-assets-sources',entries:['a','b'].map(name=>({url:`https://cdn.test/${name}.js`,sources:[{kind:'character',id:'a.png',label:'A'}]}))},ports:[{postMessage:value=>{reply=value}}]});assert.equal(reply.ok,true);
+ const first=await manage(f.worker,'list',{categoryId:'external',sourceKind:'character',limit:1});
+ assert.equal(first.total,2);assert.equal(first.items.length,1);assert.ok(first.nextCursor);
+ const second=await manage(f.worker,'list',{categoryId:'external',sourceKind:'character',limit:1,cursor:first.nextCursor});assert.equal(second.total,2);assert.notEqual(second.items[0].id,first.items[0].id);
+ assert.match((await manage(f.worker,'list',{categoryId:'external',sourceKind:'unknown',cursor:first.nextCursor})).error,/inventory-changed/);
+ assert.equal((await manage(f.worker,'list',{categoryId:'external',sourceKind:'unknown'})).total,1);
+});
+
+test('provenance bodies are read only by management, never on a warm resource startup read',async()=>{
+ const f=characterFixture();await f.read();
+ await f.worker.message({source:{id:'one'},data:{type:'tavern-sprint-assets-sources',entries:[{url:f.url,sources:[{kind:'page',id:'page',label:''}]}]},ports:[{postMessage(){}}]});
+ const cache=await f.caches.open('tavern-sprint-assets-v1-character'),match=cache.match;let metadataReads=0;
+ cache.match=async key=>{if(String(key?.url||key).includes('/provenance?'))metadataReads++;return match(key)};
+ const restarted=createAssetWorker(f.options);await f.read({runtime:restarted});assert.equal(metadataReads,0);
+ assert.equal((await manage(restarted,'list',{categoryId:'external'})).items[0].sourceKind,'page');assert.equal(metadataReads,1);
+});
