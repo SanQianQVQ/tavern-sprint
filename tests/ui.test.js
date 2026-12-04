@@ -105,7 +105,7 @@ test('mutually incompatible lazy and BaiBaoKu settings choices cause no writes',
     env.dispose();
 });
 
-test('loading descriptions distinguish compatibility and on-demand modes without promising an unrendered progress indicator',async t=>{
+test('loading descriptions distinguish compatibility, on-demand and two-stage character startup',async t=>{
     const {w:window,dispose}=await mount({providers:{presetLazy:'tavern',quickReplyLazy:'tavern'}});
     t.after(dispose);
     const description=window.document.querySelector('#ts-settingsStreaming').parentElement.textContent;
@@ -113,7 +113,9 @@ test('loading descriptions distinguish compatibility and on-demand modes without
     assert.match(description,/按需模式/);
     const characters=window.document.querySelector('#ts-characterCatalog').parentElement.textContent;
     assert.match(characters,/首次.*全部卡片/);
-    assert.doesNotMatch(characters,/显示进度/);
+    assert.match(characters,/后台.*当前角色与群成员优先/);
+    assert.match(characters,/目录完整后自动初始化扩展/);
+    assert.match(characters,/依赖同步完整正文.*酒馆默认/);
 });
 
 function characterBridge(enabled = true) {

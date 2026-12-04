@@ -10,7 +10,7 @@ export const FEATURES = {
     presetLazy: { label: '预设正文按需加载', description: '启动只读取目录和当前命名预设；选择、生成及导出前补全正文。旧同步扩展未适配时请选择酒馆默认，保留完整集合。', server: true, providers: ['tavern', 'native'], default: 'native' },
     quickReplyLazy: { label: '快速回复正文按需加载', description: '按钮和自动执行条件使用目录；执行、编辑及跨集合引用时补全正文。旧同步扩展未适配时请选择酒馆默认。', server: true, providers: ['tavern', 'native'], default: 'native' },
     worldNames: { label: '世界书名称精简读取', description: '刷新名称列表时只列文件名，不再次读取全部设置、预设与快速回复。', server: true, providers: ['tavern', 'native'], default: 'native' },
-    characterCatalog: { label: '角色索引与按需读取（原生 shallow 契约）', description: 'TavernSprint 分页读取完整浅层摘要，完整角色按需读取。首次构建需要解析全部卡片；依赖同步完整角色的插件请选择酒馆默认。', server: true, providers: ['tavern', 'baibaoku', 'native'], default: 'native' },
+    characterCatalog: { label: '角色索引与按需读取（原生 shallow 契约）', description: '首次后台解析全部卡片并保存进度，当前角色与群成员优先；目录完整后自动初始化扩展。完整角色正文仍按需读取；依赖同步完整正文的插件请选择酒馆默认。', server: true, providers: ['tavern', 'baibaoku', 'native'], default: 'native' },
     chatIndex: { label: '聊天列表索引', description: '缓存聊天行位置，只读取首末行生成列表摘要；全文搜索保持原生扫描。', server: true, providers: ['tavern', 'native'], default: 'native' },
     settingsStreaming: { label: '设置与预设分项传输', description: '完整兼容模式逐项传输设置、预设和快速回复，仍保留完整正文；启用对应按需模式后改为读取目录和所需正文。', server: true, providers: ['tavern', 'baibaoku', 'native'], default: 'native' },
     characterStreaming: { label: '角色列表分帧读取', description: '逐张读取完整角色，保留原生字段与列表行为；首次安装需重启服务器。', server: true, providers: ['tavern', 'native'], default: 'native' },

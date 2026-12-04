@@ -200,3 +200,65 @@ test('character cache is required service storage and ignores legacy user-contro
  const invalid=makeCatalog(t,{cacheRoot:f.directories.chats,directories:f.directories,readCharacter:f.readCharacter,adapterRevision:'v1'});
  await assert.rejects(invalid.query(query),{code:'UNSAFE_ENTITY_CACHE_ROOT'});
 });
+
+test('background bootstrap publishes only real ready summaries, prioritizes queued cards, and preserves full-query readiness', async t => {
+    const f=await fixture(t);for(const id of ['a.png','b.png','z.png'])await f.write(id,id);
+    let release;const first=new Promise(resolve=>{release=resolve;});const order=[];
+    const catalog=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,adapterRevision:'v1',readCharacter:async(...args)=>{order.push(args[0]);if(order.length===1)await first;return f.readCharacter(...args);}});
+    const boot=await catalog.bootstrap({priorityIds:[],limit:12});
+    assert.equal(boot.complete,false);assert.deepEqual(boot.items,[]);assert.deepEqual(boot.inventory,['a.png','b.png','z.png']);
+    assert.equal((await catalog.query(query)).status,202);
+    await catalog.bootstrap({priorityIds:['z.png'],limit:12});release();await ready(catalog);
+    assert.deepEqual(order,['a.png','z.png','b.png']);
+    const complete=await catalog.bootstrap({priorityIds:['z.png'],limit:1});assert.equal(complete.complete,true);assert.equal(complete.items[0].id,'z.png');
+    assert.equal(complete.items[0].summary.shallow,true);assert.equal((await catalog.query(query)).body.total,3);
+});
+test('interrupted builds checkpoint completed summaries and resume without rereading them', async t => {
+    const f=await fixture(t);for(let i=0;i<20;i++)await f.write(`${String(i).padStart(2,'0')}.png`,'Card '+i);
+    let release,entered;const reached=new Promise(resolve=>{entered=resolve;}),blocked=new Promise(resolve=>{release=resolve;});
+    const catalog=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,adapterRevision:'v1',readCharacter:async(id,...args)=>{if(id==='17.png'){entered();await blocked;}return f.readCharacter(id,...args);}});
+    await catalog.query(query);await reached;
+    const checkpoint=JSON.parse(await fs.readFile(catalog.manifest,'utf8'));assert.ok(checkpoint.records.length>=16);assert.ok(checkpoint.records.length<20);
+    const closing=catalog.dispose();release();await closing;
+    const before=f.metrics().reads;
+    const resumed=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,adapterRevision:'v1',readCharacter:f.readCharacter});
+    await resumed.query(query);await ready(resumed);
+    assert.equal(f.metrics().reads-before,20-catalog.rows.size);assert.equal((await resumed.query(query)).body.total,20);
+});
+
+test('bootstrap shares the complete query byte budget without skipping deferred priority or page rows',async t=>{
+ const f=await fixture(t);for(const id of ['a.png','b.png','z.png'])await f.write(id,id,{data:{creator_notes:'x'.repeat(5*1024*1024)}});
+ const catalog=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,adapterRevision:'v1',readCharacter:f.readCharacter});
+ await catalog.query(query);await ready(catalog);
+ const first=await catalog.bootstrap({priorityIds:['z.png','b.png'],limit:12});
+ assert.deepEqual(first.items.map(item=>item.id),['z.png']);assert.equal(first.nextOffset,0);
+ const next=await catalog.bootstrap({priorityIds:['b.png'],offset:first.nextOffset,limit:12});
+ assert.deepEqual(next.items.map(item=>item.id),['b.png']);assert.equal(next.nextOffset,0);
+ const page=await catalog.bootstrap({offset:next.nextOffset,limit:12});
+ assert.deepEqual(page.items.map(item=>item.id),['a.png']);assert.equal(page.nextOffset,1);
+});
+
+test('disposing while the worker is cancelled checkpoints completed rows after the final batch boundary',async t=>{
+ const f=await fixture(t);await f.write('a.png','A');await f.write('b.png','B');
+ let entered,rejectRead;const started=new Promise(resolve=>{entered=resolve;});
+ const catalog=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,adapterRevision:'v1',readCharacter:async(id,...args)=>{if(id==='b.png'){entered();return new Promise((_,reject)=>{rejectRead=reject;});}return f.readCharacter(id,...args);}});
+ await catalog.query(query);await started;
+ const closing=catalog.dispose();rejectRead(Object.assign(new Error('Worker closed'),{code:'SUMMARY_WORKER_CLOSED'}));await closing;
+ const saved=JSON.parse(await fs.readFile(catalog.manifest,'utf8'));assert.deepEqual(saved.records.map(row=>row.id),['a.png']);
+ const resumed=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,adapterRevision:'v1',readCharacter:f.readCharacter});const before=f.metrics().reads;
+ await resumed.query(query);await ready(resumed);assert.equal(f.metrics().reads-before,1);
+});
+
+test('background delta omits unchanged inventory and final verification transfers only revision metadata',async t=>{
+ const f=await fixture(t);for(const id of ['a.png','b.png'])await f.write(id,id,{data:{creator_notes:'x'.repeat(1024*1024)}});
+ const catalog=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,adapterRevision:'v1',readCharacter:f.readCharacter});
+ await catalog.bootstrap();await ready(catalog);
+ const first=await catalog.bootstrap();assert.equal(first.items.length,2);
+ const stable=await catalog.bootstrap({offset:2,inventoryVersion:first.inventoryVersion});assert.equal(stable.inventory,undefined);assert.deepEqual(stable.items,[]);
+ const final=await catalog.bootstrap({offset:2,inventoryVersion:first.inventoryVersion,finalize:true});
+ assert.equal(final.inventory,undefined);assert.deepEqual(final.items,[]);assert.deepEqual(final.manifest.map(x=>x.id),['a.png','b.png']);assert.ok(JSON.stringify(final).length<2000);
+ await f.write('a.png','Changed');
+ const detecting=await catalog.bootstrap({offset:2,inventoryVersion:first.inventoryVersion,finalize:true});assert.equal(detecting.complete,false);assert.notEqual(detecting.inventoryVersion,first.inventoryVersion);
+ await ready(catalog);const changed=await catalog.bootstrap({offset:2,inventoryVersion:detecting.inventoryVersion,finalize:true});assert.notEqual(changed.manifest.find(x=>x.id==='a.png').revision,final.manifest.find(x=>x.id==='a.png').revision);
+ const missing=await catalog.bootstrap({priorityIds:['a.png'],offset:2,inventoryVersion:changed.inventoryVersion});assert.deepEqual(missing.items.map(x=>x.id),['a.png']);assert.equal(missing.items[0].summary.name,'Changed');
+});

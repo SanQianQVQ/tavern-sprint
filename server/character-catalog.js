@@ -22,10 +22,10 @@ export function normalizeCatalogQuery(input={}){
 }
 /** A per-user persisted catalogue. Heavy summary fields live in one file per card. */
 export class CharacterCatalog {
-    constructor({cacheRoot,directories,readCharacter,adapterRevision,watchDirectory=watch}){
+    constructor({cacheRoot,directories,readCharacter,readSummary,adapterRevision,watchDirectory=watch}){
         this.cacheRoot=requireTrustedCacheRoot(cacheRoot);
-        this.directories=directories;this.readCharacter=readCharacter;this.adapterRevision=adapterRevision;this.watchDirectory=watchDirectory;
-        this.rows=new Map();this.state='idle';this.generation=randomUUID();this.progress={done:0,total:0,failed:0};
+        this.directories=directories;this.readCharacter=readCharacter;this.readSummary=readSummary;this.pending=[];this.inventory=new Map();this.inventoryVersion=randomUUID();this.adapterRevision=adapterRevision;this.watchDirectory=watchDirectory;
+        this.rows=new Map();this.unsavedSummaries=0;this.state='idle';this.generation=randomUUID();this.progress={done:0,total:0,failed:0};
         this.loaded=false;this.persisted=false;this.job=null;this.refreshing=null;this.error=null;this.snapshots=new Map();this.changedFiles=new Set();this.dirtyAll=true;this.watcher=null;this.watchFailed=false;this.disposed=false;
     }
     async initialize(){
@@ -89,7 +89,16 @@ export class CharacterCatalog {
             this.watcher.on('close',()=>{if(!this.disposed){this.watchFailed=true;this.dirtyAll=true;}});
         }catch{this.watchFailed=true;this.dirtyAll=true;}
     }
-    async dispose(){if(this.disposed)return;this.disposed=true;this.watcher?.close();await this.job;}
+    async dispose(){
+        if(this.disposing)return this.disposing;
+        this.disposed=true;this.watcher?.close();
+        this.disposing=(async()=>{
+            await this.refreshing;
+            await this.job;
+            if(this.loaded && this.unsavedSummaries)await this.persist();
+        })();
+        return this.disposing;
+    }
     async fileStamp(id){
         const file=path.join(this.directories.characters,id);
         try{
@@ -107,7 +116,7 @@ export class CharacterCatalog {
         this.generation=randomUUID();
         await this.writeCache('manifest.json',JSON.stringify({version:SCHEMA,adapterRevision:this.adapterRevision,generation:this.generation,records:[...this.rows.values()]}));
         this.snapshots.clear();
-        this.persisted=true;
+        this.persisted=true;this.unsavedSummaries=0;
     }
     async refresh({retryFailed=false,full=true}={}){
         if(this.disposed)throw failure(503,'CATALOG_CLOSED');
@@ -128,7 +137,7 @@ export class CharacterCatalog {
         full=full || this.dirtyAll || this.watchFailed || directoryStamp!==this.directoryStamp;
         const pending=[...this.changedFiles];this.changedFiles.clear();this.dirtyAll=false;
         let ids;
-        if(full)ids=(await fs.readdir(this.directories.characters)).filter(validId);
+        if(full)ids=(await fs.readdir(this.directories.characters)).filter(validId).sort();
         else ids=pending;
         const inventory=new Map(),dirty=[];
         for(const id of ids){
@@ -137,6 +146,8 @@ export class CharacterCatalog {
             const row=this.rows.get(id);
             if(revision && (!row || row.revision!==revision))dirty.push({id,revision});
         }
+        if(ids.some(id=>this.inventory.get(id)!==inventory.get(id)) || (full && this.inventory.size!==inventory.size))this.inventoryVersion=randomUUID();
+        if(full)this.inventory=inventory;else for(const id of ids){if(inventory.has(id))this.inventory.set(id,inventory.get(id));else this.inventory.delete(id);}
         let changed=!this.persisted;
         const removed=full?[...this.rows.keys()].filter(id=>!inventory.has(id)):ids.filter(id=>!inventory.has(id)&&this.rows.has(id));
         for(const id of removed){await this.deleteCache(summaryName(id));this.rows.delete(id);changed=true;}
@@ -144,20 +155,22 @@ export class CharacterCatalog {
         const total=this.rows.size+dirty.length;
         this.directoryStamp=directoryStamp;this.updateProgress(total);this.error=null;
         if(dirty.length){
-            this.state='building';
-            this.job=this.build(dirty,total).catch(error=>{this.state='error';this.error=`INDEX_BUILD_FAILED (${error.code||error.name})`;}).finally(()=>{this.job=null;});
+            this.state='building';this.pending=dirty;
+            this.job=this.build(total).catch(error=>{this.state='error';this.error=`INDEX_BUILD_FAILED (${error.code||error.name})`;}).finally(()=>{this.job=null;});
         }else{
             if(changed)await this.persist();this.state='ready';
         }
     }
-    async build(dirty,total){
-        for(const {id,revision} of dirty){
-            if(this.disposed)return;
+    async build(total){
+        let sinceCheckpoint=0,lastCheckpoint=Date.now();
+        while(this.pending.length && !this.disposed){
+            const {id,revision,priority}=this.pending.shift();
             await this.validateCache();
-            let summary,error;
+            let summary,prepared,error;
             try{
-                summary=await this.readCharacter(id,this.directories,{shallow:true});
-                if(!summary || typeof summary!=='object' || !summary.name)throw failure(422,'INVALID_CHARACTER');
+                if(this.readSummary)prepared=await this.readSummary(id,this.directories,{priority});
+                else summary=await this.readCharacter(id,this.directories,{shallow:true});
+                if(!(prepared?.metadata?.name || summary?.name))throw failure(422,'INVALID_CHARACTER');
             }catch(cause){
                 if(!(cause instanceof SyntaxError) && cause.code!=='INVALID_CHARACTER')throw cause;
                 error=cause.code||'INVALID_CHARACTER_JSON';
@@ -165,15 +178,47 @@ export class CharacterCatalog {
             if(await this.fileStamp(id)!==revision){await yieldTurn();continue;}
             if(error)this.rows.set(id,{id,revision,status:'invalid',error});
             else{
-                const serialized=JSON.stringify(summary);
+                const serialized=prepared?.serialized ?? JSON.stringify(summary);
                 await this.writeCache(summaryName(id),serialized);
-                // Long creator notes/tags stay in the per-card sidecar, never in the manifest.
-                const row={id,revision,status:'ready',name:summary.name,fav:summary.fav,date_added:summary.date_added,create_date:summary.create_date,data_size:summary.data_size,summaryBytes:Buffer.byteLength(serialized)};
-                this.rows.set(id,row);
+                // JSON decoding, native projection and serialization can run in the
+                // bounded worker; the main thread retains only these small fields.
+                const metadata=prepared?.metadata ?? {name:summary.name,fav:summary.fav,date_added:summary.date_added,create_date:summary.create_date,data_size:summary.data_size};
+                this.rows.set(id,{id,revision,status:'ready',...metadata,summaryBytes:typeof serialized==='string'?Buffer.byteLength(serialized):serialized.byteLength});
             }
-            this.updateProgress(total);await yieldTurn();
+            this.unsavedSummaries++;this.updateProgress(total);sinceCheckpoint++;
+            if(sinceCheckpoint>=16 || Date.now()-lastCheckpoint>=1000){await this.persist();sinceCheckpoint=0;lastCheckpoint=Date.now();}
+            await yieldTurn();
         }
-        await this.persist();this.state='ready';
+        await this.persist();this.state=this.pending.length?'paused':'ready';
+    }
+    async bootstrap({priorityIds=[],limit=12,offset=0,inventoryVersion,finalize=false}={}){
+        if(!Array.isArray(priorityIds)||priorityIds.length>100||priorityIds.some(id=>!validId(id))||!Number.isInteger(limit)||limit<1||limit>100||!Number.isSafeInteger(offset)||offset<0||(inventoryVersion!==undefined&&typeof inventoryVersion!=='string')||typeof finalize!=='boolean')throw failure(400,'INVALID_BOOTSTRAP');
+        await this.refresh({retryFailed:true,full:finalize});
+        const priorities=new Set(priorityIds);
+        for(const item of this.pending)if(priorities.has(item.id))item.priority=true;
+        const rank=new Map(priorityIds.map((id,index)=>[id,index]));
+        this.pending.sort((a,b)=>Number(rank.has(b.id))-Number(rank.has(a.id)) || (rank.get(a.id)??0)-(rank.get(b.id)??0));
+        const ready=[...this.rows.values()].filter(row=>row.status==='ready');
+        const envelope=()=>({state:this.state,complete:this.state==='ready',generation:this.generation,progress:{...this.progress},inventoryVersion:this.inventoryVersion,...(inventoryVersion===this.inventoryVersion?{}:{inventory:[...this.inventory.keys()]}),readyCount:ready.length,error:this.error,errors:[...this.rows.values()].filter(row=>row.status==='invalid').map(({id,error})=>({id,code:error}))});
+        if(finalize)return {...envelope(),items:[],nextOffset:offset,...(this.state==='ready'?{manifest:ready.map(({id,revision})=>({id,revision}))}:{})};
+        const page=ready.slice(offset,offset+limit),selected=new Map();
+        for(const id of priorityIds){const row=this.rows.get(id);if(row?.status==='ready')selected.set(id,row);}
+        for(const row of page)selected.set(row.id,row);
+        const items=[],consumed=new Set();let bytes=0;
+        for(const row of selected.values()){
+            if(items.length && bytes+row.summaryBytes>PAGE_BYTES)break;
+            if(await this.fileStamp(row.id)!==row.revision){consumed.add(row.id);continue;}
+            let summary;
+            try{summary=JSON.parse(await this.readCache(summaryName(row.id)));if(typeof summary?.name!=='string'||summary.avatar!==row.id||summary.shallow!==true)throw new Error('invalid sidecar');}
+            catch(error){if(error.code==='UNSAFE_INDEX_DIRECTORY')throw error;this.rows.delete(row.id);this.changedFiles.add(row.id);consumed.add(row.id);continue;}
+            Object.assign(summary,await this.chatStats(row.id));
+            consumed.add(row.id);
+            if(await this.fileStamp(row.id)!==row.revision)continue;
+            items.push({id:row.id,revision:row.revision,summary});bytes+=row.summaryBytes;
+        }
+        let nextOffset=offset;
+        for(const row of page){if(!consumed.has(row.id))break;nextOffset++;}
+        return {...envelope(),items,nextOffset};
     }
     async status(){
         await this.refresh();

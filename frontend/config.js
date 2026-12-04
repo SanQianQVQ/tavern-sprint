@@ -39,7 +39,13 @@ export function featureStatus({ name, draft, saved, boot, capability = {}, runti
         if (cache?.active && cache[name === 'worldCache' ? 'worldEnabled' : 'presetEnabled']) return { state:'active', label:'本地正文缓存已启用' };
         return { state:'inactive', label:name === 'presetCache' ? '需同时启用预设正文按需加载' : '本页缓存尚未启用' };
     }
-    if (name === 'characterCatalog' && globals.__tavernSprintCharacterSearch?.snapshot?.().active) return { state: 'active', label: '角色目录已加载 · 正文按需读取' };
+    if (name === 'characterCatalog') {
+        const background = globals.__tavernSprintCharacterBackground?.snapshot?.();
+        if (background?.error) return { state:'unavailable', label:background.error };
+        if (background?.complete) return { state:'active', label:'角色目录已完整加载 · 正文按需读取' };
+        if (background) return { state:'pending', label:`后台索引 ${background.progress?.done ?? 0}/${background.progress?.total ?? '…'} · 完整目录依赖稍后启用` };
+        if (globals.__tavernSprintCharacterSearch?.snapshot?.().active) return { state: 'active', label: '角色目录已加载 · 正文按需读取' };
+    }
     if (name === 'presetLazy' && globals.__tavernSprintPresetCatalog?.assertActive) {
         try { globals.__tavernSprintPresetCatalog.assertActive(); return { state: 'active', label: '正文按需读取中' }; } catch { /* disposed runtime */ }
     }

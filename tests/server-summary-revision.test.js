@@ -22,3 +22,12 @@ test('summary revision tracks the mapping, not error handling, appended adapters
  assert.notEqual(api.summaryRevisionFromSources(source,'changed parser','helpers','dependencies'),base);
  assert.notEqual(api.summaryRevisionFromSources(source,'parser','changed helpers','dependencies'),base);
 });
+test('summary revision includes the world projection dependency and worker implementation',()=>{
+ const base=api.summaryRevisionFromSources(source,'parser','helpers','dependencies','world-reader','worker');
+ assert.notEqual(api.summaryRevisionFromSources(source,'parser','helpers','dependencies','changed world-reader','worker'),base);
+ assert.notEqual(api.summaryRevisionFromSources(source,'parser','helpers','dependencies','world-reader','changed worker'),base);
+});
+test('summary revision includes the bounded PNG reader used by the worker',()=>{
+ const base=api.summaryRevisionFromSources(source,'parser','helpers','dependencies','world-reader','worker','png-reader');
+ assert.notEqual(api.summaryRevisionFromSources(source,'parser','helpers','dependencies','world-reader','worker','changed png-reader'),base);
+});

@@ -34,6 +34,54 @@ test('observer counts completed reads and range bytes without recording names or
     } finally { await observer.close(); fs.rmSync(root, { recursive: true, force: true }); }
 });
 
+test('observer counts synchronous descriptor ranges without double-counting whole-file reads or retaining reused descriptors', async () => {
+    const root = fs.mkdtempSync(path.join(tmpdir(), 'sprint-fd-'));
+    fs.mkdirSync(path.join(root, 'data/default-user/characters'), { recursive: true });
+    const file = path.join(root, 'data/default-user/characters/private.png');
+    const outside = path.join(root, 'outside');
+    fs.writeFileSync(file, 'abcdefgh'); fs.writeFileSync(outside, 'outside');
+    const observer = await installObserver({ dataRoot: path.join(root, 'data') });
+    try {
+        const fd = fs.openSync(file, 'r'), buffer = Buffer.alloc(4);
+        try {
+            assert.equal(fs.readSync(fd, buffer, 0, 3, 1), 3);
+            assert.equal(fs.readSync(fd, buffer, { offset: 0, length: 4, position: 6 }), 2);
+            assert.equal(fs.readFileSync(fd, 'utf8'), 'abcdefgh');
+            assert.throws(() => fs.readSync(fd, buffer, 99, 1, 0));
+        } finally { fs.closeSync(fd); }
+        fs.readFileSync(file);
+        const reused = fs.openSync(outside, 'r');
+        try { fs.readSync(reused, buffer, 0, 4, 0); } finally { fs.closeSync(reused); }
+        assert.deepEqual(observer.snapshot().reads.character, { operations: 4, uniqueFiles: 1, returnedBytes: 21, failedOperations: 1 });
+        assert.equal(observer.snapshot().pendingReads, 0);
+        assert.ok(!JSON.stringify(observer.snapshot()).includes('private.png'));
+    } finally { await observer.close(); fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('descriptor identities follow callback, promise and stream close/reopen cycles', async () => {
+    const root = fs.mkdtempSync(path.join(tmpdir(), 'sprint-fd-lifecycle-'));
+    fs.mkdirSync(path.join(root, 'data/default-user/characters'), { recursive: true });
+    const file = path.join(root, 'data/default-user/characters/private.png'), outside = path.join(root, 'outside');
+    fs.writeFileSync(file, 'abcdefgh'); fs.writeFileSync(outside, 'outside');
+    const observer = await installObserver({ dataRoot: path.join(root, 'data') });
+    try {
+        const first = fs.openSync(file, 'r');
+        await promisify(fs.close)(first);
+        const callbackFd = await promisify(fs.open)(outside, 'r');
+        try { fs.readSync(callbackFd, Buffer.alloc(4), 0, 4, 0); } finally { fs.closeSync(callbackFd); }
+        assert.equal(observer.snapshot().reads.character, undefined, 'An outside fd must not inherit the closed character identity');
+        const handle = await fs.promises.open(file, 'r');
+        assert.equal(fs.readSync(handle.fd, Buffer.alloc(4), 0, 4, 0), 4);
+        await handle.close();
+        const streamFd = fs.openSync(file, 'r');
+        await new Promise((resolve, reject) => fs.createReadStream(null, { fd: streamFd, autoClose: true }).on('error', reject).on('close', resolve).resume());
+        const outsideHandle = await fs.promises.open(outside, 'r');
+        try { fs.readSync(outsideHandle.fd, Buffer.alloc(4), 0, 4, 0); } finally { await outsideHandle.close(); }
+        assert.deepEqual(observer.snapshot().reads.character, { operations: 2, uniqueFiles: 1, returnedBytes: 12, failedOperations: 0 });
+        assert.equal(observer.snapshot().pendingReads, 0);
+    } finally { await observer.close(); fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 test('private socket acknowledges phase resets and exposes sampled memory', async () => {
     const root = fs.mkdtempSync(path.join(tmpdir(), 'sprint-socket-'));
     const socketPath = path.join(root, 'metrics.sock');
