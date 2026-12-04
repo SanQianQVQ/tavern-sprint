@@ -614,7 +614,7 @@ test('predictive MVU stays available without helper and preserves unrelated draf
 test('experiments are grouped and remain off for existing users', async () => {
     const env = await mount();
     try {
-        const names = ['markdownSpanScan', 'chatDepth', 'startupReadAhead', 'backgroundGalleryLazy', 'characterWorker', 'heavyTaskBudget', 'extensionInitTasks', 'characterResourceCache'];
+        const names = ['helperEvents', 'chatRenderBatch', 'markdownSpanScan', 'chatDepth', 'startupReadAhead', 'backgroundGalleryLazy', 'characterWorker', 'heavyTaskBudget', 'extensionInitTasks', 'characterResourceCache'];
         for (const name of names) {
             const select = env.w.document.querySelector(`select[data-feature="${name}"]`);
             assert.ok(select, name);

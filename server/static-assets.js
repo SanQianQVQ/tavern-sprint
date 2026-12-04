@@ -57,8 +57,8 @@ async function resolve(root,user,url,userExtensionsEnabled) {
     return safeFile(path.join(root,'public'),url.slice(1));
 }
 
-/** Metadata-only discovery; original URLs and module identities remain unchanged. */
-export function createStaticAssetService(root,{userExtensionsEnabled=()=>false}={}) {
+/** Discover source metadata, using effective bytes for the narrowly adapted helper entry. */
+export function createStaticAssetService(root,{userExtensionsEnabled=()=>false,helperResources}={}) {
     const compressed=new Map(),inflight=new Map(),identities=new Map();let compressedBytes=0,closed=false,activeReads=0;
     async function identity(user) {
         const key=await fs.realpath(user.directories.root);
@@ -82,7 +82,8 @@ export function createStaticAssetService(root,{userExtensionsEnabled=()=>false}=
                 if(!type||!allowed(decodeURIComponent(url),providers)||entries.has(url))continue;
                 const file=await safeFile(directory,child.name);if(!file)continue;
                 const stat=await fs.stat(file,{bigint:true});if(stat.size>BigInt(ASSET_LIMITS.maxFileBytes))continue;
-                entries.set(url,{url,revision:revision(stat),bytes:Number(stat.size),kind:type[0]});
+                const effective=await helperResources?.metadata(file,stat);
+                entries.set(url,{url,revision:effective?.revision||revision(stat),bytes:effective?.bytes??Number(stat.size),kind:type[0]});
             }
         }
         const localAssets=providers.assetCache==='tavern'||providers.silencePreload==='tavern'||providers.littleWhiteBoxPreload==='tavern';
@@ -106,16 +107,21 @@ export function createStaticAssetService(root,{userExtensionsEnabled=()=>false}=
         const handle=await fs.open(file,'r');let body,stat;
         try {
             stat=await handle.stat({bigint:true});
-            if(revision(stat)!==input.revision)throw error('Static resource changed; refresh the page',409);
+            const effective=await helperResources?.read(file,{stat});
+            if((effective?.revision||revision(stat))!==input.revision)throw error('Static resource changed; refresh the page',409);
             if(stat.size>BigInt(ASSET_LIMITS.maxFileBytes))throw error('Resource exceeds local cache item limit',413);
             const [kind,type]=TYPES[path.extname(url).toLowerCase()];
             if(kind==='media' && compressionMode!=='off' && acceptsGzip(acceptEncoding)) {
                 const cached=compressed.get(`${input.namespace}\0${url}\0${input.revision}\0${gzipLevel}`);
                 if(cached)return {body:cached,type,encoding:'gzip',revision:input.revision};
             }
-            body=Buffer.alloc(Number(stat.size));let offset=0;
-            while(offset<body.length){const read=await handle.read(body,offset,body.length-offset,offset);if(!read.bytesRead)break;offset+=read.bytesRead;}
-            if(offset!==body.length||revision(await handle.stat({bigint:true}))!==input.revision)throw error('Static resource changed during reading',409);
+            if(effective?.body)body=effective.body;
+            else {
+                body=Buffer.alloc(Number(stat.size));let offset=0;
+                while(offset<body.length){const read=await handle.read(body,offset,body.length-offset,offset);if(!read.bytesRead)break;offset+=read.bytesRead;}
+                if(offset!==body.length)throw error('Static resource changed during reading',409);
+            }
+            if(revision(await handle.stat({bigint:true}))!==revision(stat))throw error('Static resource changed during reading',409);
         }finally{await handle.close();}
         const [kind,type]=TYPES[path.extname(url).toLowerCase()];
         if(kind==='media' && compressionMode!=='off' && body.length>=1024 && acceptsGzip(acceptEncoding)) {

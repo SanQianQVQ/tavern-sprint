@@ -144,6 +144,11 @@ export function installRuntime({ providers = {}, capabilities = {}, metrics = {}
     const originalFetch = globals.fetch;
     const configurationLifetime = new AbortController();
     const clearEntityReaders = event => {
+        if (!event?.persisted) {
+            globals.__tavernSprintChatRenderBatch = false;
+            globals.__tavernSprintChatRenderScheduler?.dispose();
+            globals.__tavernSprintChatRenderStatus?.dispose();
+        }
         mvu?.dispose();
         globals[Symbol.for('tavern-sprint.startup-templates')]?.dispose();
         globals[Symbol.for('tavern-sprint.startup-read-ahead')]?.dispose();

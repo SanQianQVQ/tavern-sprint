@@ -637,5 +637,16 @@
   "不透明响应无法核验状态或远端登录变化，缓存优先可能复用旧版或失效内容；异常时请立即失效并改用网络优先。": "Las respuestas opacas ocultan el estado y los cambios de sesión remota. Dar prioridad a la caché puede reutilizar contenido antiguo o no válido. Si hay problemas, invalídalo y usa la red primero.",
   "{0} 检测到可读资源变化，正在更新缓存。": "Se detectaron cambios en el contenido legible de {0}; actualizando la caché.",
   "{0} 已重新获取不透明资源，正在替换缓存；内容变化无法确认。": "Recursos opacos obtenidos de nuevo para {0}; sustituyendo la caché. No se pueden confirmar cambios de contenido.",
-  "{0} 外部缓存更新未完成，请稍后重试。": "La actualización de la caché externa de {0} no se completó. Inténtalo de nuevo más tarde."
+  "{0} 外部缓存更新未完成，请稍后重试。": "La actualización de la caché externa de {0} no se completó. Inténtalo de nuevo más tarde.",
+  "聊天历史分批加载": "Carga del historial por lotes",
+  "分批准备聊天历史，加载期间仍可切换聊天、打开设置和输入草稿；消息就绪前暂停发送、编辑、删除和切换回复。加载中同步修改聊天的扩展需改用原生模式或适配。保存并刷新后生效。": "Prepara el historial por lotes y permite cambiar de chat, abrir ajustes o escribir un borrador durante la carga. El envío, la edición, la eliminación y el cambio de respuesta esperan a que los mensajes estén listos. Las extensiones que modifican el chat de forma síncrona durante la carga necesitan adaptación o el modo nativo. Guarda y recarga para aplicar.",
+  "正在加载聊天历史…": "Cargando el historial…",
+  "已准备 {0}/{1} 条消息": "{0}/{1} mensajes listos",
+  "消息就绪后即可执行此操作": "Esta acción estará disponible cuando los mensajes estén listos",
+  "酒馆助手事件回收": "Limpieza de eventos de TavernHelper",
+  "按前端实例管理事件监听，修复停止监听、一次性事件与旧实例清理，减少残留引用。仅适配已识别的助手构建；保存并刷新后生效。": "Gestiona los escuchadores por instancia de frontend y corrige su detención, los eventos de una sola ejecución y la limpieza de instancias antiguas para reducir referencias retenidas. Solo admite compilaciones reconocidas de TavernHelper. Guarda y recarga para aplicar.",
+  "事件注册次数": "Registros de escuchadores",
+  "事件解除次数": "Eliminaciones de escuchadores",
+  "当前监听数": "Escuchadores activos",
+  "本页聊天分批模块未能载入，使用酒馆原生加载；刷新后重试": "No se pudo cargar el módulo de historial por lotes. Se usa la carga nativa; recarga para reintentar."
 }

@@ -1,3 +1,6 @@
+import { installChatRenderPatch, removeChatRenderPatch, chatRenderPatchStatus, normalizeChatRenderPatch, CHAT_RENDER_PATCH_FILES } from './chat-render-patch.js';
+import { createHelperResourceService } from './helper-resource.js';
+import { installHelperResourcePatch, helperResourcePatchStatus, HELPER_RESOURCE_PATCH_FILES } from './helper-resource-patch.js';
 import { installMarkdownSpanPatch, markdownSpanPatchStatus, MARKDOWN_SPAN_PATCH_FILES } from './markdown-span-patch.js';
 import { installChatDepthPatch, chatDepthPatchStatus, CHAT_DEPTH_PATCH_FILES } from './chat-depth-patch.js';
 import { installActiveApiStatusPatch, activeApiStatusPatchStatus, ACTIVE_API_STATUS_PATCH_FILES } from './active-api-status-patch.js';
@@ -47,11 +50,11 @@ export { installPatch, removePatch };
 export const info = {id:'tavern-sprint', name:'TavernSprint', description:'酒馆性能优化'};
 let activeService;
 let activeUpdates;
-const PLUGIN_VERSION = '0.1.13';
+const PLUGIN_VERSION = '0.1.14';
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const assetNames = ['frontend/i18n.js', ...['en','zh-CN','zh-TW','hi','es','ar','fr','bn','pt','id','ur','ru'].map(locale => `frontend/locales/${locale}.json`), 'frontend/cache-panel.js','frontend/cdn-panel.js','frontend/diagnostics.js','frontend/cache-manager.js','frontend/cache-policy.js','frontend/mvu-preload.js','shared/cdn.js','frontend/cache-capabilities.js','frontend/asset-cache.js','frontend/resource-provenance.js','frontend/private-data.js','frontend/private-store.js','frontend/early.js','frontend/startup-parallel.js','frontend/runtime.js','frontend/transport.js','frontend/config.js','frontend/startup.js','frontend/character-catalog.js','frontend/character-background.js','frontend/character-search.js','frontend/entity-catalog.js','frontend/preset-catalog.js','frontend/quick-reply-catalog.js','frontend/baibai-sortable-cleanup.js','shared/features.js'];
 function badRequest(message) { return Object.assign(new Error(message), {status:400}); }
-assetNames.push('frontend/mvu-observation.js', 'frontend/active-api-status.js', 'frontend/startup-read-ahead.js', 'frontend/background-gallery.js', 'frontend/extension-init-tasks.js');
+assetNames.push('frontend/chat-render-scheduler.js', 'frontend/chat-render-status.js', 'frontend/mvu-observation.js', 'frontend/active-api-status.js', 'frontend/startup-read-ahead.js', 'frontend/background-gallery.js', 'frontend/extension-init-tasks.js');
 function validateConfig(input) {
     if (!input || typeof input !== 'object' || Array.isArray(input) || !input.providers || typeof input.providers !== 'object' || Array.isArray(input.providers)) throw badRequest('providers must be an object');
     const result = defaultProviders();
@@ -90,22 +93,26 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
             cacheIssues[name] = {supported:false, reason:`服务索引缓存不可用 (${error.code || error.name})；修复数据目录权限后重启酒馆`};
         }
     }));
+    if ((await chatRenderPatchStatus(root)).supported) await removeChatRenderPatch(root);
     await installCompressionPatch(root);
     const compression = await createCompressionService(root,{dataRoot});
     await installCdnPatch(root);
     const cdn = await createCdnService(root,{dataRoot});
+    await installHelperResourcePatch(root);
     const staticRouting = await staticAssetCapability(root);
     let extensionsGuard;
     if (staticRouting.supported) {
         try { ({ extensionsEnabledFeatureGuard:extensionsGuard } = await import(pathToFileURL(path.join(root,'src/endpoints/extensions.js')).href)); }
         catch { /* This cache cannot read user-local extension files without their native guard. */ }
     }
-    const staticAssets = createStaticAssetService(root,{userExtensionsEnabled:() => {
+    const userExtensionsEnabled = () => {
         if (typeof extensionsGuard !== 'function') return false;
         let enabled = false;
         extensionsGuard({}, { sendStatus() {} }, error => { if (!error) enabled = true; });
         return enabled;
-    }});
+    };
+    const helperResources = await createHelperResourceService(root, { userExtensionsEnabled });
+    const staticAssets = createStaticAssetService(root, { userExtensionsEnabled, helperResources });
     await installPrivateDataPatch(root);
     const privateAdapter = await loadPrivateDataAdapter(root);
     const installed = await installPatch(root);
@@ -132,6 +139,7 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
     await installActiveApiStatusPatch(root);
     await installChatDepthPatch(root);
     await installMarkdownSpanPatch(root);
+    await installChatRenderPatch(root);
     let summaryWorker, summaryWorkerRevision, summaryWorkerReason = backgroundInstalled.reason;
     if (backgroundInstalled.supported) {
         try {
@@ -189,7 +197,10 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
         const characterSource = await fs.readFile(path.join(root,'src/endpoints/characters.js'),'utf8').catch(error=>{if(error.code==='ENOENT')return '';throw error;});
         const freshInstalled = characterSource.includes(CHARACTER_FRESH_EXPORT);
         const catalogRestart = catalogConsumer.supported && freshInstalled && !freshReader && !startupAdapters.charactersError;
-        const catalogCore = await fs.readFile(path.join(root,'public/script.js'),'utf8');
+        const catalogSource = await fs.readFile(path.join(root,'public/script.js'),'utf8');
+        let catalogCore;
+        try { catalogCore = normalizeChatRenderPatch(catalogSource, 'public/script.js'); }
+        catch { catalogCore = ''; } // A modified optional adapter cannot validate the single-card contract.
         const singleCard = ['export async function getOneCharacter(avatarUrl)', "fetch('/api/characters/get'", 'characters[indexOf] = getData;', 'export async function unshallowCharacter(characterId)', 'if (!character.shallow)', 'await getOneCharacter(avatar)'].every(anchor=>catalogCore.includes(anchor));
         const behavior=await characterBehaviorPatchStatus(root);
         searchAdapter=await loadCharacterSearchAdapter(root,{readCharacter:startupAdapters.charactersModule?.tavernSprintProcessCharacter,coordinator:searchCoordinator});
@@ -231,6 +242,8 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
             startupParallel:await startupParallelPatchStatus(root),
             startupReadAhead:await startupReadAheadPatchStatus(root),
             backgroundGalleryLazy:await backgroundGalleryPatchStatus(root),
+            helperEvents:core ? await helperResourcePatchStatus(root) : {supported:false, reason:'早期入口尚未安装'},
+            chatRenderBatch:core ? await chatRenderPatchStatus(root) : {supported:false, reason:'早期入口尚未安装'},
             markdownSpanScan:core ? await markdownSpanPatchStatus(root) : {supported:false, reason:'早期入口尚未安装'},
             chatDepth:core ? await chatDepthPatchStatus(root) : {supported:false, reason:'早期入口尚未安装'},
             activeApiStatus:core ? await activeApiStatusPatchStatus(root) : {supported:false, reason:'早期入口尚未安装'},
@@ -260,7 +273,7 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
         'node_modules/fuse.js/package.json','src/character-card-parser.js','src/util.js','src/endpoints/worldinfo.js',
         'node_modules/lodash/package.json','node_modules/png-chunks-extract/package.json','node_modules/png-chunk-text/package.json',
         ...CHARACTER_BACKGROUND_FILES, ...PRESET_CATALOG_PATCH_FILES, ...QUICK_REPLY_PATCH_FILES, ...MACRO_TEXT_PATCH_FILES, ...STARTUP_PARALLEL_PATCH_FILES,
-        ...STARTUP_READ_AHEAD_PATCH_FILES, ...BACKGROUND_GALLERY_PATCH_FILES, ...ACTIVE_API_STATUS_PATCH_FILES, ...CHAT_DEPTH_PATCH_FILES, ...MARKDOWN_SPAN_PATCH_FILES,
+        ...STARTUP_READ_AHEAD_PATCH_FILES, ...BACKGROUND_GALLERY_PATCH_FILES, ...ACTIVE_API_STATUS_PATCH_FILES, ...CHAT_DEPTH_PATCH_FILES, ...MARKDOWN_SPAN_PATCH_FILES, ...CHAT_RENDER_PATCH_FILES, ...HELPER_RESOURCE_PATCH_FILES,
         ...CHARACTER_WORKER_FILES,
     ].map(file=>path.join(root,file)).concat(entityProjection.files,staticRouting.files,['character-summary-worker-thread.js','character-png-reader.js'].map(file=>path.join(packageRoot,'server',file))),evaluateStatus);
     capabilityCache.files = [...new Set(capabilityCache.files)];
@@ -277,6 +290,7 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
         const providers = validateConfig(input || previous);
         const current = await status();
         const {capabilities} = current;
+        if (capabilities.helperEvents.supported) capabilities.helperEvents = await helperResources.status(user);
         const reasons = {};
         for (const [key, capability] of Object.entries(capabilities)) {
             if (!capability.supported && providers[key] === 'tavern') { providers[key] = 'native'; reasons[key] = capability.reason; }
@@ -320,6 +334,7 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
         characterReads.dispose();
         const heavyCleanup = heavyTasks.dispose();
         staticAssets.dispose();
+        helperResources.dispose();
         await privateData.dispose();
         await compression.dispose();
         await cdn.dispose();
@@ -338,7 +353,7 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
         if(disposed || !searchAdapter.supported) return Promise.reject(unavailable());
         return searchAdapter.search(catalog,input,options);
     };
-    return {status, getConfig, saveConfig, plan, analysis, compression, cdn, staticAssets, privateData, quickReplies:readQuickReplies, startupAdapters, catalog, chatRegistry, pngRegistry,
+    return {status, getConfig, saveConfig, plan, analysis, compression, cdn, staticAssets, helperResources, privateData, quickReplies:readQuickReplies, startupAdapters, catalog, chatRegistry, pngRegistry,
         characterReads, heavyTasks,
         entityCatalog:(user,collection)=>entityRegistry.forUser(user,collection), dispose, search};
 }

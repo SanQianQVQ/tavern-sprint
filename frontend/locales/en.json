@@ -637,5 +637,16 @@
   "不透明响应无法核验状态或远端登录变化，缓存优先可能复用旧版或失效内容；异常时请立即失效并改用网络优先。": "Opaque responses hide status and remote login changes. Cache-first may reuse outdated or invalid content. If problems occur, invalidate it and switch to network-first.",
   "{0} 检测到可读资源变化，正在更新缓存。": "Readable content changed for {0}; updating the cache.",
   "{0} 已重新获取不透明资源，正在替换缓存；内容变化无法确认。": "Opaque resources reacquired for {0}; replacing the cache. Content changes cannot be confirmed.",
-  "{0} 外部缓存更新未完成，请稍后重试。": "External cache update for {0} did not complete. Try again later."
+  "{0} 外部缓存更新未完成，请稍后重试。": "External cache update for {0} did not complete. Try again later.",
+  "聊天历史分批加载": "Batched chat history loading",
+  "分批准备聊天历史，加载期间仍可切换聊天、打开设置和输入草稿；消息就绪前暂停发送、编辑、删除和切换回复。加载中同步修改聊天的扩展需改用原生模式或适配。保存并刷新后生效。": "Prepare chat history in batches while you switch chats, open settings or draft a message. Sending, editing, deleting and switching replies wait until messages are ready. Extensions that synchronously modify chats during loading need adaptation or native mode. Save and refresh to apply.",
+  "正在加载聊天历史…": "Loading chat history…",
+  "已准备 {0}/{1} 条消息": "{0}/{1} messages ready",
+  "消息就绪后即可执行此操作": "This action is available when messages are ready",
+  "酒馆助手事件回收": "TavernHelper event cleanup",
+  "按前端实例管理事件监听，修复停止监听、一次性事件与旧实例清理，减少残留引用。仅适配已识别的助手构建；保存并刷新后生效。": "Manage listeners per frontend instance, fixing stopped listeners, one-time events and old-instance cleanup to reduce retained references. Supports recognized TavernHelper builds only. Save and refresh to apply.",
+  "事件注册次数": "Listener registrations",
+  "事件解除次数": "Listener removals",
+  "当前监听数": "Active listeners",
+  "本页聊天分批模块未能载入，使用酒馆原生加载；刷新后重试": "The chat batching module could not load on this page. Native loading is active; refresh to retry."
 }

@@ -637,5 +637,16 @@
   "不透明响应无法核验状态或远端登录变化，缓存优先可能复用旧版或失效内容；异常时请立即失效并改用网络优先。": "Respons opaque menyembunyikan status dan perubahan login situs asal. Cache lebih dahulu dapat memakai konten lama atau tidak valid. Jika bermasalah, batalkan cache dan pilih jaringan dahulu.",
   "{0} 检测到可读资源变化，正在更新缓存。": "Perubahan konten terbaca terdeteksi pada {0}; memperbarui cache.",
   "{0} 已重新获取不透明资源，正在替换缓存；内容变化无法确认。": "Sumber daya opaque {0} diambil ulang; mengganti cache. Perubahan konten tidak dapat dikonfirmasi.",
-  "{0} 外部缓存更新未完成，请稍后重试。": "Pembaruan cache eksternal {0} belum selesai. Coba lagi nanti."
+  "{0} 外部缓存更新未完成，请稍后重试。": "Pembaruan cache eksternal {0} belum selesai. Coba lagi nanti.",
+  "聊天历史分批加载": "Muat riwayat percakapan bertahap",
+  "分批准备聊天历史，加载期间仍可切换聊天、打开设置和输入草稿；消息就绪前暂停发送、编辑、删除和切换回复。加载中同步修改聊天的扩展需改用原生模式或适配。保存并刷新后生效。": "Siapkan riwayat secara bertahap sambil tetap dapat berpindah percakapan, membuka pengaturan, atau menulis draf. Pengiriman, pengeditan, penghapusan, dan pergantian balasan menunggu pesan siap. Ekstensi yang mengubah percakapan secara sinkron saat pemuatan memerlukan penyesuaian atau mode bawaan. Simpan dan muat ulang untuk menerapkan.",
+  "正在加载聊天历史…": "Memuat riwayat percakapan…",
+  "已准备 {0}/{1} 条消息": "{0}/{1} pesan siap",
+  "消息就绪后即可执行此操作": "Tindakan ini tersedia setelah pesan siap",
+  "酒馆助手事件回收": "Pembersihan event TavernHelper",
+  "按前端实例管理事件监听，修复停止监听、一次性事件与旧实例清理，减少残留引用。仅适配已识别的助手构建；保存并刷新后生效。": "Kelola listener per instans frontend, perbaiki penghentian listener, event sekali jalan, dan pembersihan instans lama untuk mengurangi referensi yang tertahan. Hanya mendukung build TavernHelper yang dikenali. Simpan dan muat ulang untuk menerapkan.",
+  "事件注册次数": "Pendaftaran listener",
+  "事件解除次数": "Penghapusan listener",
+  "当前监听数": "Listener aktif",
+  "本页聊天分批模块未能载入，使用酒馆原生加载；刷新后重试": "Modul pemuatan bertahap tidak dapat dimuat. Pemuatan bawaan digunakan; muat ulang untuk mencoba lagi."
 }
