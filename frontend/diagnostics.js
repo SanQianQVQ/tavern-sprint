@@ -1,32 +1,29 @@
 import { getI18n } from './i18n.js';
+import { createSectionNavigation } from './workbench.js';
 import { mvuStatus } from './config.js';
 
 /** Read existing counters only; opening diagnostics must not start a disabled feature. */
 export function createDiagnostics({ container, read, globals = globalThis, i18n = getI18n(globals) }) {
     const document = container.ownerDocument;
     const t = i18n.t;
-    container.innerHTML = `<div class="ts-diagnostic-tabs" role="tablist" aria-label="运行详情视图"><button type="button" class="menu_button" role="tab" id="ts-diagnostic-overview-tab" aria-controls="ts-diagnostic-overview" aria-selected="true" data-diagnostic-view="overview">概览</button><button type="button" class="menu_button" role="tab" id="ts-diagnostic-json-tab" aria-controls="ts-diagnostic-json" aria-selected="false" tabindex="-1" data-diagnostic-view="json">原始 JSON</button><button type="button" class="menu_button ts-diagnostic-refresh">刷新详情</button></div><div id="ts-diagnostic-overview" class="ts-diagnostic-overview" role="tabpanel" aria-labelledby="ts-diagnostic-overview-tab"></div><pre id="ts-diagnostic-json" class="ts-diagnostic-json ts-metrics" role="tabpanel" aria-labelledby="ts-diagnostic-json-tab" hidden></pre>`;
+    container.innerHTML = `<div class="ts-diagnostic-actions"><button type="button" class="menu_button ts-diagnostic-refresh">刷新详情</button></div><div class="ts-diagnostic-overview"></div><div class="ts-diagnostic-features" hidden></div><pre class="ts-diagnostic-json ts-metrics" hidden></pre>`;
     i18n.translateTree(container);
     const overview = container.querySelector('.ts-diagnostic-overview');
+    const features = container.querySelector('.ts-diagnostic-features');
     const json = container.querySelector('.ts-diagnostic-json');
-    const tabs = [...container.querySelectorAll('[data-diagnostic-view]')];
-    function select(tab) {
-        for (const item of tabs) { item.setAttribute('aria-selected', String(item === tab)); item.tabIndex = item === tab ? 0 : -1; }
-        overview.hidden = tab.dataset.diagnosticView !== 'overview';
-        json.hidden = !overview.hidden;
-    }
-    for (const tab of tabs) {
-        tab.addEventListener('click', () => select(tab));
-        tab.addEventListener('keydown', event => {
-            if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
-            event.preventDefault(); const target = tabs[event.key === 'Home' ? 0 : event.key === 'End' ? 1 : 1 - tabs.indexOf(tab)]; select(target); target.focus();
-        });
-    }
-    function section(title, rows) {
+    const navigation = createSectionNavigation({container,i18n,panes:[
+        {id:'ts-diagnostic-overview',label:'概览',element:overview},
+        {id:'ts-diagnostic-features',label:'功能接管',element:features},
+        {id:'ts-diagnostic-json',label:'原始 JSON',element:json},
+    ]});
+    navigation.buttons.forEach((button,index)=>{button.dataset.diagnosticView=['overview','features','json'][index];});
+    function section(title, rows, target=overview) {
         rows = rows.filter(([, value]) => value !== undefined);
         if (!rows.length) return;
         const block = document.createElement('section'); block.className = 'ts-diagnostic-section';
-        const heading = document.createElement('h4'); i18n.bindText(heading, () => t(title));
+        if (title) {
+            const heading = document.createElement('h4'); i18n.bindText(heading, () => t(title)); block.append(heading);
+        }
         const list = document.createElement('dl');
         for (const [label, value, state] of rows) {
             if (value === undefined) continue;
@@ -35,7 +32,7 @@ export function createDiagnostics({ container, read, globals = globalThis, i18n 
             if (state) detail.dataset.tone = state;
             list.append(term, detail);
         }
-        block.append(heading,list); overview.append(block);
+        block.append(list); target.append(block);
         return block;
     }
     function refresh() {
@@ -48,8 +45,10 @@ export function createDiagnostics({ container, read, globals = globalThis, i18n 
         const startup = globals.__tavernSprintStartupParallel;
         i18n.releaseTree(overview);
         overview.replaceChildren();
+        i18n.releaseTree(features);
+        features.replaceChildren();
         section('当前页面', [['运行状态',runtime.active ? '运行中' : '已关闭',runtime.active ? 'running' : 'off'],['设置保存队列',runtime.pendingSaves],['读取请求进行中',runtime.inflightReads],['可复用预读取',runtime.prefetchedReads],['账号切换',runtime.identityChanging ? '处理中' : '无',runtime.identityChanging ? 'processing' : 'off']]);
-        section('功能接管', (value.features || []).map(item => [item.label,item.renderStatus || item.status.label,item.tone]));
+        section(null, (value.features || []).map(item => [item.label,item.renderStatus || item.status.label,item.tone]),features);
         const metrics = runtime.metrics || {};
         section('本页累计计数', [['合并读取',metrics.readsCoalesced],['设置保存入队（非成功数）',metrics.savesQueued],['复用后台读取',metrics.backgroundReadsReused],['已设置懒加载提示的头像模板',metrics.avatarTemplates],['已回收预设排序实例',metrics.baibaiSortablesDestroyed]]);
         for (const [name, phase] of [['核心预加载',value.preload?.core],['扩展预加载',value.preload?.extensions],['启动并发预取',startup]]) {
@@ -93,5 +92,5 @@ export function createDiagnostics({ container, read, globals = globalThis, i18n 
     container.querySelector('.ts-diagnostic-refresh').addEventListener('click',refresh);
     const changed = () => { if (container.isConnected && !container.closest('[hidden]')) refresh(); };
     globals.addEventListener?.('tavern-sprint:mvu-status', changed);
-    return { refresh, dispose() { globals.removeEventListener?.('tavern-sprint:mvu-status', changed); i18n.releaseTree(container); } };
+    return { refresh, dispose() { globals.removeEventListener?.('tavern-sprint:mvu-status', changed); navigation.dispose(); i18n.releaseTree(container); } };
 }
