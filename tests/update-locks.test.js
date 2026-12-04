@@ -196,7 +196,10 @@ for (const file of ['runtime.json', 'apply.json']) test(`legacy ${file} needs ex
 test('direct CLI can replace its own plugin tree using the external native-lock bundle', async t => {
     const f = await fixture(t);
     const put = async (root, file, text) => { const target=path.join(root,file); await fs.mkdir(path.dirname(target),{recursive:true}); await fs.writeFile(target,text); };
-    const git = async (cwd, args) => (await exec('git', args, {cwd})).stdout.trim();
+    // Match the updater's Git environment, including Windows system-level
+    // autocrlf settings, so the fixture does not become dirty at handoff.
+    const gitEnv = {...process.env, GIT_CONFIG_NOSYSTEM:'1'};
+    const git = async (cwd, args) => (await exec('git', args, {cwd,env:gitEnv})).stdout.trim();
     await put(f.pluginRoot, 'package.json', '{"name":"tavern-sprint","version":"1.0.0","type":"module"}');
     await put(f.pluginRoot, 'server/update-files.json', '["public/test.js"]');
     await put(f.pluginRoot, 'tools/apply-update.js', await fs.readFile(cli));
@@ -211,7 +214,7 @@ test('direct CLI can replace its own plugin tree using the external native-lock 
     const origin = 'https://github.com/SanQianQVQ/tavern-sprint.git';
     await git(f.pluginRoot, ['remote','add','origin',origin]);
     const stage = path.join(f.directory, 'stage-direct-cli');
-    await exec('git', ['clone',f.pluginRoot,stage]);
+    await exec('git', ['clone',f.pluginRoot,stage], {env:gitEnv});
     await git(stage, ['remote','set-url','origin',origin]);
     await git(stage, ['config','user.email','test@example.invalid']);
     await git(stage, ['config','user.name','Lock test']);
@@ -219,6 +222,7 @@ test('direct CLI can replace its own plugin tree using the external native-lock 
     await git(stage, ['add','.']); await git(stage, ['commit','-qm','new']);
     const commit = await git(stage, ['rev-parse','HEAD']);
     await put(f.directory, 'pending.json', JSON.stringify({version:1,pluginPath:'plugins/tavern-sprint',stage:path.basename(stage),previousCommit,commit}));
+    for (const repository of [f.pluginRoot, stage]) assert.equal(await git(repository, ['status','--porcelain']), '');
     const result = await exec(process.execPath, [path.join(f.pluginRoot,'tools/apply-update.js'),f.root]);
     assert.match(result.stdout, /更新已应用/, result.stderr);
     assert.equal(await fs.readFile(path.join(f.root,'public/test.js'),'utf8'), 'new');
