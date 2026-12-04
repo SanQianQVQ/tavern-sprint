@@ -1,6 +1,7 @@
+import { ASSET_CACHE_FEATURES } from '../shared/features.js';
+
 const WORKER = '/api/plugins/tavern-sprint/asset-worker.js';
-const KEYS = ['assetCache','silencePreload','littleWhiteBoxPreload','externalAssetCache'];
-export const assetCacheRequested = providers => KEYS.some(name=>providers?.[name]==='tavern');
+export const assetCacheRequested = providers => ASSET_CACHE_FEATURES.some(name=>providers?.[name]==='tavern');
 
 /** The browser keeps its native module URLs, order, and HTTP authentication. */
 export function installAssetCache({globals=globalThis,document=globals.document,signal,connectOnly=false}={}) {

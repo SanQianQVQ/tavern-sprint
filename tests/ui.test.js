@@ -44,7 +44,7 @@ async function mount({ language = 'zh-CN', preference, compression, providers = 
     w.__registry={findExtension:()=>null,getExtensionManifest:()=>null,extensionTypes:{'third-party/tavern-sprint':'local'}};
     let source=await fs.readFile(new URL('../frontend/index.js',import.meta.url),'utf8');
     source=source.replace(/^import .+;\n/gm,'').replace("await import('/scripts/extensions.js')",'globalThis.__registry').replace("await import('/script.js')", 'globalThis.__native').replaceAll('import.meta.url', '"http://localhost/scripts/extensions/third-party/tavern-sprint/frontend/index.js"');
-    await w.eval(`(async()=>{const {getI18n,LANGUAGES,createCachePanel,createCdnPanel,createCacheManager,createDiagnostics,statusTone,cacheCapability,createConnectionMonitor,FEATURES,defaultProviders,normalizeProviders,providerOptions,featureStatus,extensionUpdateTarget,createUpdateClient,waitForUpdateReadiness,detectCapabilities,installRuntime,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,settingsOwnershipTarget}=globalThis.__testDeps;\n${source}\nawait languageInitialization;\n})()`);
+    await w.eval(`(async()=>{const {getI18n,LANGUAGES,createCachePanel,createCdnPanel,createCacheManager,createDiagnostics,statusTone,cacheCapability,createConnectionMonitor,ASSET_CACHE_FEATURES,FEATURES,defaultProviders,normalizeProviders,providerOptions,featureStatus,extensionUpdateTarget,createUpdateClient,waitForUpdateReadiness,detectCapabilities,installRuntime,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,settingsOwnershipTarget}=globalThis.__testDeps;\n${source}\nawait languageInitialization;\n})()`);
     return {w,calls,listeners,context,toasts,localization,runIdle:()=>idle.shift()?.(),dispose:()=>dom.window.close()};
 }
 const flush = () => new Promise(resolve=>setImmediate(resolve));
@@ -496,7 +496,7 @@ test('first compression installation explains required server restart',async()=>
     env.w.document.querySelector('.ts-save').click();await flush();assert.equal(env.toasts.at(-1).type,'success');assert.doesNotMatch(env.toasts.at(-1).message,/无需重启/);env.dispose();
 });
 test('browser without storage cannot enable cache optimizations',async()=>{
-    const env=await mount();for(const name of ['worldCache','presetCache','assetCache','silencePreload'])assert.equal(env.w.document.querySelector(`#ts-${name} option[value=tavern]`).disabled,true);env.dispose();
+    const env=await mount();for(const name of ['worldCache','presetCache','assetCache','silencePreload','characterResourceCache'])assert.equal(env.w.document.querySelector(`#ts-${name} option[value=tavern]`).disabled,true);env.dispose();
 });
 
 test('asynchronous worker failure disables only cache controls and retains unrelated drafts',async()=>{
@@ -610,10 +610,10 @@ test('late helper capability enables the saved MVU choice without resetting anot
     assert.equal(other.value, 'native');
 });
 
-test('startup experiments are grouped and remain off for existing users', async () => {
+test('experiments are grouped and remain off for existing users', async () => {
     const env = await mount();
     try {
-        const names = ['startupReadAhead', 'backgroundGalleryLazy', 'characterWorker', 'heavyTaskBudget', 'extensionInitTasks'];
+        const names = ['startupReadAhead', 'backgroundGalleryLazy', 'characterWorker', 'heavyTaskBudget', 'extensionInitTasks', 'characterResourceCache'];
         for (const name of names) {
             const select = env.w.document.querySelector(`select[data-feature="${name}"]`);
             assert.ok(select, name);

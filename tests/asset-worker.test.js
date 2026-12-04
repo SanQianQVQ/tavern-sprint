@@ -67,7 +67,7 @@ function externalFixture(headers,{storageFailure=false}={}){
  if(storageFailure)caches.open=async name=>{if(name.endsWith('user-a'))throw Error('disk failure');return originalOpen(name);};
  const worker=createAssetWorker({origin:'https://st.test',cacheStorage:caches,now:()=>time,clients:{async get(){return {url:'https://st.test/'};}},fetchImpl:async(input)=>{
   const url=typeof input==='string'?input:input.url;if(url.includes('/static-assets/plan'))return Response.json({version:1,namespace:'user-a',enabled:true,external:true,assets:[]});
-  downloads++;return new Response('data',{headers:{'content-length':'4',...headers}});
+  downloads++;return corsResponse(url,'data',{'content-length':'4',...headers});
  }});
  return {downloads:()=>downloads,advance:ms=>time+=ms,async read(){const tasks=[];const response=await worker.handle({clientId:'one',request:new Request('https://cdn.test/style.css',{headers:{accept:'text/css'}}),waitUntil:task=>tasks.push(task)});const text=await response.text();await Promise.all(tasks);return text;}};
 }
@@ -82,6 +82,267 @@ test('external cache honors public, Vary, no-cache and Age freshness',async()=>{
   {'cache-control':'public, max-age=3600, immutable','age':'3600'},
  ]){const f=externalFixture(headers);await f.read();await f.read();assert.equal(f.downloads(),2);}
  const f=externalFixture({'cache-control':'public, max-age=10, immutable','age':'9','vary':'Accept-Encoding'});await f.read();await f.read();assert.equal(f.downloads(),1);f.advance(1001);await f.read();assert.equal(f.downloads(),2);
+});
+// Node has no browser CORS filtering or CacheStorage. Supply the filtered
+// network Response metadata which the CacheStorage harness must round-trip.
+function corsResponse(url, body, headers = {}) {
+ function withMetadata(value) {
+  const clone = value.clone.bind(value);
+  Object.defineProperties(value, { url: { value: url }, type: { value: 'cors' } });
+  value.clone = () => withMetadata(clone());
+  return value;
+ }
+ return withMetadata(new Response(body, { headers: { 'access-control-expose-headers': '*', ...headers } }));
+}
+function characterFixture({ headers = {}, body = 'entry', path = '/card/entry', extension = {}, client, time = 100000 } = {}) {
+ const caches = storage(), plan = { version: 1, namespace: 'character', enabled: true, characterResources: true, external: false, assets: [], ...extension };
+ const url = 'https://cdn.test' + path;
+ let downloads = 0, networkHeaders = { 'cache-control': 'public, max-age=60', 'content-type': 'text/javascript', ...headers }, text = body;
+ const options = { origin: 'https://st.test', cacheStorage: caches, now: () => time,
+  clients: { async get() { return { url: 'https://st.test/', type: 'window', postMessage() {}, ...client }; } },
+  fetchImpl: async input => {
+   if (String(input.url ?? input).includes('/static-assets/plan')) return Response.json(plan);
+   downloads++;
+   return corsResponse(input.url, text, networkHeaders);
+  },
+ };
+ const worker = createAssetWorker(options);
+ async function read({ runtime = worker, id = 'one', destination = 'script', requestOptions = {} } = {}) {
+  const request = new Request(url, requestOptions), tasks = [];
+  Object.defineProperty(request, 'destination', { value: destination });
+  const response = await runtime.handle({ clientId: id, request, waitUntil: task => tasks.push(task) });
+  const result = { text: await response.text(), url: response.url, type: response.type, contentType: response.headers.get('content-type') };
+  await Promise.all(tasks);
+  return result;
+ }
+ return { url, caches, plan, worker, options, read, downloads: () => downloads, advance: ms => { time += ms; },
+  update: (next, head = {}) => { text = next; networkHeaders = { ...networkHeaders, ...head }; } };
+}
+test('character resource cache preserves the original response on warm reads and after worker restart', async () => {
+ const f = characterFixture({ client: { url: 'about:srcdoc', type: 'window' } });
+ const expected = { text: 'entry', url: f.url, type: 'cors', contentType: 'text/javascript' };
+ assert.deepEqual(await f.read(), expected);
+ const restarted = createAssetWorker(f.options);
+ assert.deepEqual(await f.read({ runtime: restarted }), expected);
+ assert.equal(f.downloads(), 1);
+ assert.equal((await manage(restarted, 'list', { categoryId: 'external' })).bytes, 5);
+});
+test('character resources do not broaden the original immutable-only setting or remain active after reload when disabled', async () => {
+ const f = characterFixture({ path: '/card/entry.js', extension: { external: true } });
+ await f.read();
+ f.plan.characterResources = false;
+ await f.read({ id: 'after-reload' });
+ await f.read({ id: 'after-reload' });
+ assert.equal(f.downloads(), 3);
+ f.update('immutable', { 'cache-control': 'public, max-age=60, immutable' });
+ await f.read({ id: 'after-reload' });
+ assert.equal((await f.read({ id: 'after-reload' })).text, 'immutable');
+ assert.equal(f.downloads(), 4);
+});
+test('character external cache does not serve a script variant to incompatible requests', async () => {
+ const f = characterFixture();
+ await f.read();
+ for (const options of [
+  { destination: '' }, { destination: 'image' },
+  { requestOptions: { credentials: 'omit' } }, { requestOptions: { credentials: 'include' } },
+  { requestOptions: { cache: 'no-store' } },
+  { requestOptions: { headers: { Authorization: 'Bearer sample' } } },
+  { requestOptions: { headers: { Range: 'bytes=0-1' } } },
+  { requestOptions: { headers: { 'If-None-Match': '"sample"' } } },
+ ]) await f.read(options);
+ assert.equal(f.downloads(), 9);
+ await f.read();
+ assert.equal(f.downloads(), 9);
+ const listing = await manage(f.worker, 'list', { categoryId: 'external' });
+ assert.equal(listing.items[0].revisionCount, 2);
+});
+test('character external cache preserves independent request variants through manual refresh and removal', async () => {
+ const f = characterFixture({ path: '/card/index.html', headers: { 'content-type': 'text/html' } });
+ for (const credentials of ['omit', 'same-origin']) await f.read({ destination: '', requestOptions: { credentials } });
+ f.update('new page');
+ const target = { level: 'category', id: 'external' };
+ const refresh = await manage(f.worker, 'refresh', { target });
+ assert.equal(refresh.ok, true, refresh.error);
+ assert.deepEqual(refresh.failures, []);
+ assert.equal(refresh.updatedEntries, 1);
+ assert.equal(refresh.requiresReload, true);
+ assert.equal((await f.read({ destination: '', requestOptions: { credentials: 'omit' } })).text, 'new page');
+ assert.equal((await f.read({ destination: '' })).text, 'new page');
+ assert.equal(f.downloads(), 4);
+ assert.equal((await manage(f.worker, 'remove', { target })).removedEntries, 2);
+});
+test('refreshing an immutable copy after choosing character caching replaces the previously served copy', async () => {
+ const f = characterFixture({ path: '/card/entry.js', extension: { characterResources: false, external: true },
+  headers: { 'cache-control': 'public, max-age=60, immutable' } });
+ await f.read();
+ f.plan.characterResources = true;
+ f.plan.external = false;
+ assert.equal((await f.read({ id: 'after-reload' })).text, 'entry');
+ assert.equal(f.downloads(), 1);
+ f.update('new script', { 'cache-control': 'public, max-age=60' });
+ const refresh = await manage(f.worker, 'refresh', { target: { level: 'category', id: 'external' } }, 'after-reload');
+ assert.equal(refresh.updatedEntries, 1);
+ assert.equal((await f.read({ id: 'after-reload' })).text, 'new script');
+});
+test('character external cache requires visible freshness and safe variants, not merely a readable response', async () => {
+ for (const headers of [
+  { 'access-control-expose-headers': 'X-Other' },
+  { 'access-control-expose-headers': '', vary: 'Accept-Encoding' },
+  { vary: 'Accept-Language' },
+  { 'cache-control': 'public, max-age=60, private' },
+  { 'cache-control': 'public, max-age=60, no-store' },
+  { 'cache-control': 'public, max-age=60, no-cache' },
+  { 'cache-control': 'public, max-age=0' },
+  { 'cache-control': 'public, max-age=60, max-age=30' },
+  { age: '60' }, { date: new Date(40000).toUTCString() },
+  { 'content-type': 'application/json' },
+ ]) {
+  const f = characterFixture({ headers });
+  await f.read();
+  await f.read();
+  assert.equal(f.downloads(), 2, JSON.stringify(headers));
+ }
+ const fresh = characterFixture({ headers: { age: '58', date: new Date(41000).toUTCString() } });
+ await fresh.read();
+ fresh.advance(999);
+ await fresh.read();
+ assert.equal(fresh.downloads(), 1);
+ fresh.advance(1);
+ await fresh.read();
+ assert.equal(fresh.downloads(), 2);
+});
+test('character external cache accepts inherited about:blank windows but not arbitrary opaque clients', async () => {
+ for (const [client, expectedDownloads] of [
+  [{ url: 'about:blank', type: 'window' }, 1],
+  [{ url: 'about:srcdoc', type: 'worker' }, 2],
+  [{ url: 'data:text/html,frame', type: 'window' }, 2],
+  [{ url: 'https://foreign.test/frame', type: 'window' }, 2],
+ ]) {
+  const f = characterFixture({ client });
+  await f.read();
+  await f.read();
+  assert.equal(f.downloads(), expectedDownloads, client.url);
+ }
+});
+test('reload and no-cache invalidate an old external variant without admitting late downloads', async () => {
+ for (const revalidation of [{ cache: 'reload' }, { cache: 'no-cache' }, { headers: { 'cache-control': 'max-age=0' } }]) {
+  const f = characterFixture(), originalFetch = f.options.fetchImpl;
+  let pending, captureOld = false;
+  const started = new Promise(resolve => { pending = resolve; });
+  let finish;
+  const wait = new Promise(resolve => { finish = resolve; });
+  f.options.fetchImpl = async request => {
+   if (captureOld && request.url === f.url && request.cache === 'default' && !request.headers.has('cache-control')) {
+    pending();
+    await wait;
+    return corsResponse(f.url, 'old in-flight', { 'cache-control': 'public, max-age=60', 'content-type': 'text/javascript' });
+   }
+   return originalFetch(request);
+  };
+  const worker = createAssetWorker(f.options);
+  await f.read({ runtime: worker });
+  f.update('new source');
+  assert.equal((await f.read({ runtime: worker, requestOptions: { cache: 'no-store' } })).text, 'new source');
+  assert.equal((await f.read({ runtime: worker })).text, 'entry', 'no-store is only a bypass');
+  f.advance(60000);
+  captureOld = true;
+  const inFlight = f.read({ runtime: worker });
+  await started;
+  assert.equal((await f.read({ runtime: worker, requestOptions: revalidation })).text, 'new source');
+  captureOld = false;
+  finish();
+  await inFlight;
+  const listing = await manage(worker, 'list', { categoryId: 'external' });
+  assert.equal(listing.total, 0, 'revalidation drops its stale copy and fences in-flight writes');
+  assert.equal((await f.read({ runtime: worker })).text, 'new source');
+ }
+});
+test('revalidating a different URL or credential variant does not cancel a pending manual refresh', async () => {
+ const f = characterFixture(), originalFetch = f.options.fetchImpl;
+ let start, finish;
+ const started = new Promise(resolve => { start = resolve; });
+ const paused = new Promise(resolve => { finish = resolve; });
+ f.options.fetchImpl = async request => {
+  if (request.url === f.url && request.cache === 'no-store') { start(); await paused; }
+  return originalFetch(request);
+ };
+ const worker = createAssetWorker(f.options);
+ await f.read({ runtime: worker });
+ f.update('new script');
+ const refreshing = manage(worker, 'refresh', { target: { level: 'category', id: 'external' } });
+ await started;
+ try {
+  await f.read({ runtime: worker, requestOptions: { cache: 'reload', credentials: 'omit' } });
+  const request = new Request(f.url + '/another', { cache: 'reload' });
+  Object.defineProperty(request, 'destination', { value: 'script' });
+  assert.equal(await (await worker.handle({ clientId: 'one', request })).text(), 'new script');
+ } finally { finish(); }
+ const updated = await refreshing;
+ assert.deepEqual(updated.failures, []);
+ assert.equal(updated.updatedEntries, 1);
+ assert.equal((await f.read({ runtime: worker })).text, 'new script');
+});
+test('the worker keeps at most 64 live bindings across concurrent inherited frame requests', async () => {
+ const f = characterFixture(), originalFetch = f.options.fetchImpl;
+ let plans = 0;
+ f.options.fetchImpl = input => {
+  if (String(input.url ?? input).includes('/static-assets/plan')) plans++;
+  return originalFetch(input);
+ };
+ const closed = new Set();
+ f.options.clients = { async get(id) { return closed.has(id) ? null : { url: 'about:srcdoc', type: 'window' }; } };
+ const worker = createAssetWorker(f.options);
+ const results = await Promise.all(Array.from({ length: 70 }, (_, id) => f.read({ runtime: worker, id: `frame-${id}` })));
+ assert.ok(results.every(result => result.text === 'entry'));
+ const bindings = await f.caches.open('tavern-sprint-assets-v1-clients');
+ const before = await bindings.keys();
+ assert.equal(before.length, 64);
+ const full = plans;
+ for (let index = 0; index < 10; index++) await f.read({ runtime: worker, id: 'new-frame' });
+ assert.equal(plans, full, 'known-full preflight skips manifest generation');
+ closed.add(new URL(before[0].url).pathname.split('/').at(-1));
+ await f.read({ runtime: worker, id: 'new-frame' });
+ const after = await bindings.keys();
+ assert.equal(after.length, 64);
+ assert.ok(after.some(request => request.url.endsWith('/new-frame')));
+});
+test('slow external cache writes leave foreground downloads unblocked and limit background clones', async () => {
+ const f = characterFixture(), cache = await f.caches.open('tavern-sprint-assets-v1-character'), originalPut = cache.put;
+ let release;
+ const paused = new Promise(resolve => { release = resolve; });
+ cache.put = async (key, response) => {
+  if (String(key).includes('/body?')) await paused;
+  return originalPut(key, response);
+ };
+ const tasks = [];
+ const read = async n => {
+  const request = new Request(f.url + '/' + n);
+  Object.defineProperty(request, 'destination', { value: 'script' });
+  return (await f.worker.handle({ clientId: 'one', request, waitUntil: job => tasks.push(job) })).text();
+ };
+ assert.deepEqual(await Promise.all(Array.from({ length: 8 }, (_, n) => read(n))), Array(8).fill('entry'));
+ release();
+ await Promise.all(tasks);
+ const before = await manage(f.worker, 'list', { categoryId: 'external' });
+ assert.equal(before.total, 4);
+ await read(8);
+ await Promise.all(tasks);
+ assert.equal((await manage(f.worker, 'list', { categoryId: 'external' })).total, 5);
+});
+test('legacy synthetic external entries are purged without clearing local revisions', async () => {
+ const f = characterFixture({ path: '/card/entry.js', extension: { external: true } });
+ const cache = await f.caches.open('tavern-sprint-assets-v1-character');
+ const address = 'https://st.test/__tavern_sprint_assets__/';
+ const old = address + 'body?source=' + encodeURIComponent(f.url) + '&revision=external&bytes=3';
+ const local = address + 'body?source=%2Fscripts%2Flocal.js&revision=v1&bytes=4';
+ await cache.put(old, new Response('old', { headers: { 'x-tavern-sprint-expires': '200000' } }));
+ await cache.put(old.replace('/body?', '/time?') + '&storedAt=100000', new Response(null));
+ await cache.put(local, new Response('code'));
+ assert.equal((await f.read()).url, f.url);
+ assert.equal((await manage(f.worker, 'list', { categoryId: 'external' })).bytes, 5);
+ assert.equal(await cache.match(old), undefined);
+ assert.equal(await cache.match(old.replace('/body?', '/time?') + '&storedAt=100000'), undefined);
+ assert.equal(await (await cache.match(local)).text(), 'code');
 });
 test('more than four simultaneous pinned resources queue instead of failing startup or mixing versions',async()=>{
  let active=0,peak=0;const releases=[];const f=fixture({fetchAsset:()=>new Promise(resolve=>{active++;peak=Math.max(peak,active);releases.push(()=>{active--;resolve(new Response('0123456789'));});})});
@@ -251,7 +512,7 @@ test('external manual refresh stores only revalidated public immutable bytes and
  const plan = { version: 1, namespace: 'user', enabled: true, external: true, assets: [] };
  const worker = createAssetWorker({ origin: 'https://st.test', cacheStorage: caches, clients: { async get() { return { url: 'https://st.test/', postMessage() {} }; } }, fetchImpl: async input => {
   const url = typeof input === 'string' ? input : input.url;
-  return url.includes('/static-assets/plan') ? Response.json(plan) : new Response(text, { headers: { 'cache-control': control, 'content-length': String(text.length) } });
+  return url.includes('/static-assets/plan') ? Response.json(plan) : corsResponse(url, text, { 'cache-control': control, 'content-length': String(text.length) });
  } });
  const tasks = []; await worker.handle({ clientId: 'one', request: new Request('https://cdn.test/font.woff2'), waitUntil: task => tasks.push(task) }); await Promise.all(tasks);
  text = 'updated'; const good = await manage(worker, 'refresh', { target: { level: 'category', id: 'external' } });
@@ -328,7 +589,7 @@ test('late immutable external downloads never recreate an account partition afte
  } });
  const tasks = [], pending = worker.handle({ clientId: 'one', request: new Request('https://cdn.test/public.js'), waitUntil: task => tasks.push(task) }); await started;
  const cleaning = []; await worker.handle({ clientId: 'one', request: new Request('https://st.test/api/users/logout', { method: 'POST' }), waitUntil: task => cleaning.push(task) }); await Promise.all(cleaning);
- release(new Response('public', { headers: { 'cache-control': 'public, immutable, max-age=3600', 'content-length': '6' } })); await pending; await Promise.all(tasks);
+ release(corsResponse('https://cdn.test/public.js', 'public', { 'cache-control': 'public, immutable, max-age=3600', 'content-length': '6' })); await pending; await Promise.all(tasks);
  assert.ok(!(await caches.keys()).includes('tavern-sprint-assets-v1-alice'));
 });
 
@@ -349,7 +610,7 @@ test('budget pressure releases dead-page pins without scanning clients on normal
 test('external management refresh fails confirmation across logout without re-admitting old bytes', async () => {
  const caches = storage(); let refreshing = false, release, entered;
  const started = new Promise(resolve => { entered = resolve; }), paused = new Promise(resolve => { release = resolve; });
- const response = () => new Response('public', { headers: { 'cache-control': 'public, immutable, max-age=3600', 'content-length': '6' } });
+ const response = () => corsResponse('https://cdn.test/public.js', 'public', { 'cache-control': 'public, immutable, max-age=3600', 'content-length': '6' });
  const worker = createAssetWorker({ origin: 'https://st.test', cacheStorage: caches, clients: { async get() { return { url: 'https://st.test/' }; } }, fetchImpl: async input => {
   const url = String(input?.url || input); if (url.includes('/plan')) return Response.json({ version: 1, namespace: 'alice', enabled: true, external: true, assets: [] });
   if (url.includes('/logout')) return new Response('logout');
@@ -395,7 +656,7 @@ test('external cache read failure is a failed management refresh but preserves n
  const caches = storage(); let downloads = 0;
  const worker = createAssetWorker({ origin: 'https://st.test', cacheStorage: caches, clients: { async get() { return { url: 'https://st.test/' }; } }, fetchImpl: async input => {
   if (String(input?.url || input).includes('/plan')) return Response.json({ version: 1, namespace: 'alice', enabled: true, external: true, assets: [] });
-  downloads++; return new Response('data', { headers: { 'cache-control': 'public,max-age=3600,immutable', 'content-length': '4' } });
+  downloads++; return corsResponse(input.url, 'data', { 'cache-control': 'public,max-age=3600,immutable', 'content-length': '4' });
  } });
  const tasks = [], read = () => worker.handle({ clientId: 'one', request: new Request('https://cdn.test/file.woff2'), waitUntil: job => tasks.push(job) });
  await read(); await Promise.all(tasks);
