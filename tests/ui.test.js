@@ -644,3 +644,16 @@ test('late helper help remains localized and updates without resetting unrelated
     assert.equal(help.textContent,env.localization.t(features.FEATURES.mvuPreload.description));
     assert.doesNotMatch(help.textContent,/[\u3400-\u9fff]/);assert.equal(other.value,'native');
 });
+
+test('active API status uses localized label and description in all languages without resetting its draft',async t=>{
+    const env=await mount({language:'en'});t.after(env.dispose);
+    const doc=env.w.document,select=doc.querySelector('#ts-activeApiStatus');
+    assert.equal(select.value,'native');select.value='tavern';select.dispatchEvent(new env.w.Event('change',{bubbles:true}));
+    for(const code of Object.keys(LANGUAGES)) {
+        await env.localization.setLanguage(code);
+        const dictionary=JSON.parse(await fs.readFile(new URL(`../frontend/locales/${code}.json`,import.meta.url),'utf8'));
+        assert.equal(doc.querySelector('label[for="ts-activeApiStatus"]').textContent,dictionary[features.FEATURES.activeApiStatus.label],code);
+        assert.equal(doc.querySelector('#ts-help-activeApiStatus').textContent,dictionary[features.FEATURES.activeApiStatus.description],code);
+        assert.equal(doc.querySelector('#ts-activeApiStatus'),select);assert.equal(select.value,'tavern');
+    }
+});
