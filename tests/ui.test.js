@@ -14,7 +14,7 @@ import { cacheCapability } from '../frontend/cache-capabilities.js';
 import { createConnectionMonitor } from '../frontend/connection.js';
 import { applyStartupOwnership, reconcileCharacterOwnership, reconcileSettingsOwnership, settingsOwnershipTarget } from '../frontend/startup.js';
 
-async function mount({ language = 'zh-CN', preference, compression, providers = {}, bridge, early = true, fastConfigResponse, requestResponse, nativeSave, nativeAvailable = true, legacyNative = false, appReady = false } = {}) {
+async function mount({ frontendVersion = null, serverVersion, language = 'zh-CN', preference, compression, providers = {}, bridge, early = true, fastConfigResponse, requestResponse, nativeSave, nativeAvailable = true, legacyNative = false, appReady = false } = {}) {
     const dom = new JSDOM('<head></head><body><div id="extensions_settings2"></div><div id="chat"></div><div id="character_template"><img></div><div id="user_avatar_template"><img></div><div id="inline_avatar_template"><img></div></body>', {url:'http://localhost/',runScripts:'outside-only'});
     if (bridge && typeof bridge.settingsAccelerationEnabled === 'boolean' && !bridge.setSettingsAccelerationEnabled) bridge.setSettingsAccelerationEnabled = function (enabled) { this.settingsAccelerationEnabled = enabled; if (!enabled) this.lazyThemeLoadingEnabled = false; };
     dom.window.localStorage.setItem('language', language);
@@ -24,7 +24,7 @@ async function mount({ language = 'zh-CN', preference, compression, providers = 
     if (appReady) { w.requestIdleCallback = callback => { idle.push(callback); return idle.length; }; w.cancelIdleCallback = () => {}; }
     Object.assign(w,{Request,Response,Headers,structuredClone,CSS:{supports:()=>true},__baibaokuEarlyBridge:bridge});
     Object.defineProperty(w.HTMLImageElement.prototype,'loading',{configurable:true,value:'eager'});
-    const payload = {compression,providers:{...features.defaultProviders(),...providers},baseline:'1.19.1',capabilities:Object.fromEntries(Object.entries(features.FEATURES).filter(([,v])=>v.server).map(([k])=>[k,{supported:true,reason:''}]))};
+    const payload = {version:serverVersion,compression,providers:{...features.defaultProviders(),...providers},baseline:'1.19.1',capabilities:Object.fromEntries(Object.entries(features.FEATURES).filter(([,v])=>v.server).map(([k])=>[k,{supported:true,reason:''}]))};
     w.fetch=async (url, options) => { if (url instanceof Request) { options = { method: url.method, headers: Object.fromEntries(url.headers), body: await url.clone().text(), signal: url.signal }; url = new URL(url.url).pathname; } calls.push({url,options}); if (requestResponse) { const result = requestResponse(url, options); if (result) return result; } if (url.endsWith('/updates/status')) return Response.json({policy:{checkEnabled:true,autoUpdate:false},isAdmin:true,server:{currentVersion:'0.1.1'},capabilities:{canCheck:true,canStage:true}}); if (url.endsWith('/updates/policy')) return Response.json({policy:JSON.parse(options.body),isAdmin:true,server:{currentVersion:'0.1.1'},capabilities:{canCheck:true,canStage:true}}); return url.includes('fast-config') && fastConfigResponse ? fastConfigResponse() : Response.json(url.includes('fast-config') ? {ok:true,data:JSON.parse(options.body)} : url.endsWith('/config') && options?.method === 'POST' ? {...payload,providers:JSON.parse(options.body).providers} : url === '/api/settings/save' ? {result:'ok'} : payload); };
     if(early) w.__tavernSprintPlan=Promise.resolve(payload);
     const context={extensionSettings:{},eventTypes:{EXTENSION_SETTINGS_LOADED:'settled',...(appReady?{APP_READY:'ready'}:{})},eventSource:{once:(name,callback)=>listeners.set(name,callback)},getRequestHeaders:()=>({'Content-Type':'application/json','X-CSRF-Token':'test'}),saveSettingsDebounced:()=>{}};
@@ -41,7 +41,7 @@ async function mount({ language = 'zh-CN', preference, compression, providers = 
     } } : {};
     if (legacyNative) { w.__native.saveSettings = () => w.__nativeSave(); w.__nativeSave = w.__native.tavernSprintSaveSettingsConfirmed.bind(null, new AbortController().signal); delete w.__native.tavernSprintSaveSettingsConfirmed; }
     w.__testDeps={getI18n:()=>localization,LANGUAGES,createCachePanel,createCdnPanel,createCacheManager:()=>({summary:async()=>({categories:[],entries:0,bytes:0}),dispose(){}}),createDiagnostics: options => createDiagnostics({...options,globals:w}),cacheCapability:(name,capability)=>cacheCapability(name,capability,w),createConnectionMonitor,...features,...config,...runtime,...updates,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,settingsOwnershipTarget,installRuntime: options => runtime.installRuntime({...options,globals:w,document:w.document})};
-    w.__registry={findExtension:()=>null,getExtensionManifest:()=>null,extensionTypes:{'third-party/tavern-sprint':'local'}};
+    w.__registry={findExtension:()=>null,getExtensionManifest:()=>frontendVersion ? {version:frontendVersion} : null,extensionTypes:{'third-party/tavern-sprint':'local'}};
     let source=await fs.readFile(new URL('../frontend/index.js',import.meta.url),'utf8');
     source=source.replace(/^import .+;\n/gm,'').replace("await import('/scripts/extensions.js')",'globalThis.__registry').replace("await import('/script.js')", 'globalThis.__native').replaceAll('import.meta.url', '"http://localhost/scripts/extensions/third-party/tavern-sprint/frontend/index.js"');
     await w.eval(`(async()=>{const {getI18n,LANGUAGES,createCachePanel,createCdnPanel,createCacheManager,createDiagnostics,statusTone,cacheCapability,createConnectionMonitor,ASSET_CACHE_FEATURES,FEATURES,defaultProviders,normalizeProviders,providerOptions,featureStatus,extensionUpdateTarget,createUpdateClient,waitForUpdateReadiness,detectCapabilities,installRuntime,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,settingsOwnershipTarget}=globalThis.__testDeps;\n${source}\nawait languageInitialization;\n})()`);
@@ -455,7 +455,7 @@ test('a missing Git error discovered during manual checking refreshes availabili
 test('section navigation preserves unsaved provider choices and supports keyboard focus', async t => {
     const env = await mount(); t.after(env.dispose);
     const tabs = [...env.w.document.querySelectorAll('.ts-tabs [role="tab"]')];
-    assert.equal(tabs.length, 4);
+    assert.equal(tabs.length, 5);
     const select = env.w.document.querySelector('#ts-readCoalescing'); select.value = 'native';
     tabs[1].click();
     assert.equal(env.w.document.querySelector('#ts-panel-cache').hidden, false);
@@ -656,4 +656,55 @@ test('active API status uses localized label and description in all languages wi
         assert.equal(doc.querySelector('#ts-help-activeApiStatus').textContent,dictionary[features.FEATURES.activeApiStatus.description],code);
         assert.equal(doc.querySelector('#ts-activeApiStatus'),select);assert.equal(select.value,'tavern');
     }
+});
+
+
+test('About shows real versions, attribution and official links without starting updates', async t => {
+    const env = await mount({frontendVersion:'0.1.8-test',serverVersion:'0.1.7-test'}); t.after(env.dispose);
+    const doc=env.w.document, about=doc.querySelector('#ts-panel-about');
+    assert.ok(about); doc.querySelector('#ts-tab-about').click();
+    assert.equal(about.hidden,false);
+    assert.equal(doc.querySelector('.ts-actions').hidden,true);
+    assert.equal(doc.querySelector('.ts-feedback').hidden,true);
+    assert.equal(about.querySelector('.ts-about-author').textContent,'Sanqian');
+    assert.equal(about.querySelector('.ts-about-frontend-version').textContent,'0.1.8-test');
+    assert.equal(about.querySelector('.ts-about-server-version').textContent,'0.1.7-test');
+    assert.equal(about.querySelector('.ts-about-repository').href,'https://github.com/SanQianQVQ/tavern-sprint');
+    assert.equal(about.querySelector('.ts-about-license').textContent,'AGPL-3.0-only');
+    assert.match(about.querySelector('.ts-about-license').href,/\/blob\/main\/LICENSE$/);
+    assert.match(about.querySelector('.ts-about-notice').href,/\/blob\/main\/NOTICE$/);
+    for(const link of about.querySelectorAll('a')) { assert.equal(link.target,'_blank'); assert.match(link.rel,/noopener/); }
+    assert.match(about.textContent,/免费获取/); assert.match(about.textContent,/冒充/);
+    assert.doesNotMatch(about.textContent,/禁止商用/);
+    assert.equal(env.calls.length,0);
+    about.querySelector('.ts-about-updates').click(); await flush();
+    assert.equal(doc.querySelector('#ts-tab-maintenance').getAttribute('aria-selected'),'true');
+    assert.equal(doc.querySelector('.ts-updates').open,true);
+    assert.equal(doc.activeElement,doc.querySelector('.ts-updates summary'));
+    assert.equal(doc.querySelector('.ts-actions').hidden,false);
+    assert.equal(env.calls.some(call=>call.options?.method==='POST'),false);
+});
+
+test('About follows connection state and preserves drafts in every language', async t => {
+    const env=await mount({requestResponse:url=>url.endsWith('/health')?Response.json({id:'tavern-sprint',version:'0.1.9',ready:true}):undefined}); t.after(env.dispose);
+    const doc=env.w.document,about=doc.querySelector('#ts-panel-about'),draft=doc.querySelector('#ts-readCoalescing');
+    draft.value='native';doc.querySelector('#ts-tab-about').click();
+    assert.equal(about.querySelector('.ts-about-frontend-version').textContent,'未知');
+    doc.querySelector('.ts-refresh-status').click();await flush();
+    assert.equal(about.querySelector('.ts-about-server-version').textContent,'0.1.9');
+    for(const code of Object.keys(LANGUAGES)) {
+        await env.localization.setLanguage(code);
+        assert.equal(doc.querySelector('#ts-tab-about').textContent.trim(),env.localization.t('关于'));
+        assert.equal(draft.value,'native');assert.equal(about.hidden,false);
+        assert.equal(about.querySelector('.ts-about-author').textContent,'Sanqian');
+        if(!code.startsWith('zh'))assert.doesNotMatch(about.textContent,/[\u3400-\u9fff]/u,code);
+    }
+});
+
+test('About clears the server version after a failed connection check', async t => {
+    const env = await mount({serverVersion:'0.1.8',requestResponse:url=>url.endsWith('/health')?new Response('',{status:404}):undefined}); t.after(env.dispose);
+    const doc=env.w.document;
+    assert.equal(doc.querySelector('.ts-about-server-version').textContent,'0.1.8');
+    doc.querySelector('.ts-refresh-status').click(); await flush();
+    assert.equal(doc.querySelector('.ts-about-server-version').textContent,'未连接');
 });

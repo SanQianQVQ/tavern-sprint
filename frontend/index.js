@@ -64,6 +64,7 @@ panel.innerHTML = `<div class="inline-drawer"><div class="inline-drawer-toggle i
       <button type="button" id="ts-tab-cache" role="tab" aria-selected="false" aria-controls="ts-panel-cache" tabindex="-1"><i class="fa-solid fa-hard-drive" aria-hidden="true"></i> 缓存管理</button>
       <button type="button" id="ts-tab-maintenance" role="tab" aria-selected="false" aria-controls="ts-panel-maintenance" tabindex="-1"><i class="fa-solid fa-wrench" aria-hidden="true"></i> 维护</button>
       <button type="button" id="ts-tab-runtime" role="tab" aria-selected="false" aria-controls="ts-panel-runtime" tabindex="-1"><i class="fa-solid fa-chart-simple" aria-hidden="true"></i> 运行详情</button>
+      <button type="button" id="ts-tab-about" role="tab" aria-selected="false" aria-controls="ts-panel-about" tabindex="-1"><i class="fa-solid fa-circle-info" aria-hidden="true"></i> 关于</button>
     </div>
     <section id="ts-panel-performance" role="tabpanel" aria-labelledby="ts-tab-performance"><div class="ts-features"></div><details class="ts-compression"><summary>传输压缩</summary>
       <p class="ts-compression-status ts-note" role="status"></p>
@@ -80,6 +81,27 @@ panel.innerHTML = `<div class="inline-drawer"><div class="inline-drawer-toggle i
       <div class="ts-update-actions"><button type="button" class="menu_button ts-check-update">检查更新</button><button type="button" class="menu_button ts-install-update">更新前端</button><button type="button" class="menu_button ts-stage-update">准备服务端更新</button></div>
     </details></section>
     <section id="ts-panel-runtime" role="tabpanel" aria-labelledby="ts-tab-runtime" hidden></section>
+    <section id="ts-panel-about" role="tabpanel" aria-labelledby="ts-tab-about" hidden>
+      <h3 class="ts-about-title"><bdi>TavernSprint</bdi></h3>
+      <dl class="ts-about-meta">
+        <dt>作者</dt><dd><bdi class="ts-about-author">Sanqian</bdi></dd>
+        <dt>前端版本</dt><dd><bdi class="ts-about-frontend-version"></bdi></dd>
+        <dt>服务端版本</dt><dd><bdi class="ts-about-server-version"></bdi></dd>
+        <dt>官方仓库</dt><dd><a class="ts-about-repository" dir="ltr" href="https://github.com/SanQianQVQ/tavern-sprint" target="_blank" rel="noopener noreferrer">github.com/SanQianQVQ/tavern-sprint</a></dd>
+        <dt>开源协议</dt><dd><a class="ts-about-license" dir="ltr" href="https://github.com/SanQianQVQ/tavern-sprint/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">AGPL-3.0-only</a> · <a class="ts-about-notice" href="https://github.com/SanQianQVQ/tavern-sprint/blob/main/NOTICE" target="_blank" rel="noopener noreferrer">第三方声明</a></dd>
+      </dl>
+      <button type="button" class="menu_button ts-about-updates">打开更新管理</button>
+      <h4>免费开源与官方来源</h4>
+      <p>本项目免费开源，可从官方 GitHub 仓库免费获取。请警惕冒充作者或官方的收费分发与服务；第三方收费不代表作者授权、合作或背书。使用、修改和再分发的权利以 AGPL-3.0-only 为准。</p>
+      <h4>免责说明</h4>
+      <p>本软件按“现状”提供，不提供任何担保；责任限制以许可证及适用法律为准。</p>
+      <h4>风险提示</h4>
+      <ul class="ts-about-risks">
+        <li>更新或启用实验性功能前，请备份角色卡、聊天记录和设置。</li>
+        <li>缓存、源码适配及第三方扩展可能发生兼容问题；遇到异常请关闭相关功能，必要时恢复备份。</li>
+        <li>外部图片、脚本和内置前端可能连接第三方服务；仅使用可信来源，并留意隐私与费用。</li>
+      </ul>
+    </section>
     <div class="ts-actions"><button type="button" class="menu_button ts-save">保存设置</button><button type="button" class="menu_button ts-diagnostics">运行详情</button></div>
     <p class="ts-feedback" role="status" aria-live="polite">保存成功后刷新，应用新的优化方式。</p>
 </div></div>`;
@@ -88,6 +110,7 @@ function showConnection(value) {
     const labels = { online: '服务端在线', checking: '正在检测', missing: '服务端需安装或升级', auth: '需要登录', offline: '连接中断', unknown: '尚未检测' };
     const chip = panel.querySelector('.ts-status'); chip.dataset.state = value.state; chip.dataset.tone = statusTone(value.state); i18n.bindText(chip, () => t(labels[value.state]));
     i18n.bindText(panel.querySelector('.ts-server-version'), () => value.version ? `v${value.version}` : '');
+    i18n.bindText(panel.querySelector('.ts-about-server-version'), () => value.version || t(value.state === 'online' ? '未知' : '未连接'));
     const help = panel.querySelector('.ts-connection-help'); i18n.bindText(help, () => t(value.message) || ''); help.hidden = !value.message;
     panel.querySelector('.ts-refresh-status').disabled = value.state === 'checking';
 }
@@ -100,6 +123,8 @@ function selectTab(selected) {
         const active = tab === selected; tab.setAttribute('aria-selected', String(active)); tab.tabIndex = active ? 0 : -1;
         panel.querySelector(`#${tab.getAttribute('aria-controls')}`).hidden = !active;
     }
+    panel.querySelector('.ts-actions').hidden = selected.id === 'ts-tab-about';
+    panel.querySelector('.ts-feedback').hidden = selected.id === 'ts-tab-about';
     if (selected.id === 'ts-tab-runtime') diagnostics.refresh();
     if (selected.id === 'ts-tab-cache') {
         if (!cachePanel) { cacheManager = createCacheManager({ i18n, globals:globalThis, getHeaders:()=>context.getRequestHeaders() }); cachePanel = createCachePanel({i18n,container:panel.querySelector('.ts-cache-inventory'),manager:cacheManager,toastr:globalThis.toastr,signal:managementLifetime.signal}); }
@@ -117,6 +142,11 @@ for (const tab of tabs) {
         event.preventDefault(); selectTab(tabs[next]); tabs[next].focus();
     });
 }
+
+panel.querySelector('.ts-about-updates').addEventListener('click', () => {
+    selectTab(panel.querySelector('#ts-tab-maintenance'));
+    panel.querySelector('.ts-updates summary').focus();
+});
 
 let compressionState = server?.compression;
 let compressionDirty = false;
@@ -353,6 +383,7 @@ panel.querySelector('.ts-diagnostics').addEventListener('click', () => { updateS
 
 const updateTarget = extensionUpdateTarget(import.meta.url, registry);
 const frontendVersion = updateTarget ? registry.getExtensionManifest?.(`third-party/${updateTarget.extensionName}`)?.version : null;
+i18n.bindText(panel.querySelector('.ts-about-frontend-version'), () => frontendVersion || t('未知'));
 i18n.bindText(panel.querySelector('.ts-version'), () => t`前端 ${frontendVersion || t('未知')} / 服务器 ${server?.version || t('未连接')}`);
 let savedUpdatePolicy = { checkEnabled: true, autoUpdate: false, ...context.extensionSettings[key]?.updates };
 if (!savedUpdatePolicy.checkEnabled) savedUpdatePolicy.autoUpdate = false;
