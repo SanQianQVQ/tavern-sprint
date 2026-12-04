@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "es-module-lexer": "^1.7.0",
-    "fs-native-extensions": "1.6.0"
+    "fs-ext-extra-prebuilt": "2.2.17"
   },
   "devDependencies": {
     "chevrotain": "11.2.0",

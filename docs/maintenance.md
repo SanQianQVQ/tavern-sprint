@@ -20,7 +20,7 @@
 
 首次从 PID 锁版本升级时，先停止所有共享该目录的酒馆实例，按下方手动更新流程安装依赖并重新运行 `prepare-startup`。只更新插件文件不会替换宿主目录中的旧启动器。旧版仅含 `{pid}` 的记录不能可靠区分本机进程和其他容器中的进程，升级时会保留它并提示一次性迁移。确认所有旧实例已停止后，备份移走 `.tavern-sprint-updates/runtime.json` 和 `apply.json` 中仍存在的旧格式记录即可。新格式不再依赖 PID 清锁。
 
-Linux 使用系统 `flock` 命令（Debian 的 util-linux、Alpine 的 BusyBox 均提供），通过继承的文件描述符将锁保留在酒馆进程中，兼容 glibc 和 musl。其他平台使用 `fs-native-extensions` 的 Node-API 预编译模块，随 `npm ci --omit=dev` 安装；不需要执行 npm 安装脚本。准备工具将其运行依赖复制到 `.tavern-sprint-updates/lock-deps-*`，旧更新器和恢复快照仍可引用各自的依赖，不受插件目录替换影响。不要在酒馆运行、更新或恢复期间删除该目录或 `process.lock`；锁文件必须保留同一 inode。准备工具会先检查当前运行环境的锁能力。Linux 缺少 `flock` 时请安装 util-linux；部署文件系统需要支持原生文件锁，不支持时会报错，不退回 PID 猜测或超时抢锁。
+Linux 使用系统 `flock` 命令（Debian 的 util-linux、Alpine 的 BusyBox 均提供），通过继承的文件描述符将锁保留在酒馆进程中，兼容 glibc 和 musl。其他平台使用 `fs-ext-extra-prebuilt` 的预编译模块（Node.js 20–26），随 `npm ci --omit=dev` 安装；不需要执行 npm 安装脚本。准备工具将其运行依赖复制到 `.tavern-sprint-updates/lock-deps-*`，旧更新器和恢复快照仍可引用各自的依赖，不受插件目录替换影响。不要在酒馆运行、更新或恢复期间删除该目录或 `process.lock`；锁文件必须保留同一 inode。准备工具会先检查当前运行环境的锁能力。Linux 缺少 `flock` 时请安装 util-linux；部署文件系统需要支持原生文件锁，不支持时会报错，不退回 PID 猜测或超时抢锁。
 
 ### 手动更新与卸载
 

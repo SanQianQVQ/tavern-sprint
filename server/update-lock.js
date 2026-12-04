@@ -7,7 +7,13 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 
 function tryKernelLock(fd) {
-    if (process.platform !== 'linux') return require('fs-native-extensions').tryLock(fd);
+    if (process.platform !== 'linux') {
+        try { require('fs-ext-extra-prebuilt').flockSync(fd, 'exnb'); return true; }
+        catch (error) {
+            if (error.code === 'EAGAIN' || error.code === 'EWOULDBLOCK') return false;
+            throw error;
+        }
+    }
     // flock locks the inherited open file description, not the helper PID.
     // Our descriptor keeps ownership after the short-lived helper exits.
     const result = spawnSync('flock', ['-n', '3'], {stdio:['ignore', 'ignore', 'pipe', fd], encoding:'utf8'});
