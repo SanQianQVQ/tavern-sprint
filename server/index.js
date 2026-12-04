@@ -14,7 +14,7 @@ import { settingsSavePatchStatus } from './settings-save-patch.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { FEATURES, defaultProviders } from '../shared/features.js';
+import { ASSET_CACHE_FEATURES, FEATURES, defaultProviders } from '../shared/features.js';
 import { PATCH, installPatch, installQuickReplyPatch, removePatch, atomicWrite } from './patch.js';
 import { QR_PATCHED, quickReplyAdapter, readQuickReplies } from './quick-replies.js';
 import { installStartupPatches, loadStartupAdapters, startupCapabilities, settingsStartupCapability, QR_STREAM_PATCHED, CHARACTER_FRESH_EXPORT } from './startup-patch.js';
@@ -232,7 +232,7 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
             heavyTaskBudget:{supported:true, reason:''},
             extensionInitTasks:{supported:core, reason:core ? '' : '早期入口尚未安装'},
             worldCache, presetCache:presetCapability,
-            ...Object.fromEntries(['assetCache','silencePreload','littleWhiteBoxPreload','externalAssetCache'].map(name=>[name,{supported:core && staticMapping.supported,reason:!core?'早期入口尚未安装':staticMapping.reason}])),
+            ...Object.fromEntries(ASSET_CACHE_FEATURES.map(name=>[name,{supported:core && staticMapping.supported,reason:!core?'早期入口尚未安装':staticMapping.reason}])),
             presetLazy:presetCapability,
             quickReplyLazy:{supported:qrCapability.supported, reason:qrCapability.reason, requiresRestart:Boolean(qrCapability.requiresRestart)},
             characterCatalog:cacheIssues.characters || {supported:catalogSupported,requiresRestart:catalogRestart || Boolean(searchAdapter.requiresRestart) || Boolean(pngCapability.requiresRestart) || workerChanged,

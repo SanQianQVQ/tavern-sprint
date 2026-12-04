@@ -7,6 +7,7 @@ export const FEATURES = {
     silencePreload: { label: 'Silence 音频加速', description: '提前准备 Silence 的静音音频，使用压缩传输和本地缓存，保留播放及 Range 请求行为。', server: true, providers: ['tavern', 'native'], default: 'native' },
     littleWhiteBoxPreload: { label: '小白X 资源预加载', description: '利用小白X构建清单提前准备所需资源，不提前执行扩展代码。', server: true, providers: ['tavern', 'native'], default: 'native' },
     externalAssetCache: { label: '外部静态资源缓存', description: '缓存允许跨域读取且声明 public、immutable 的版本化静态资源；其他外链保留浏览器原生验证。', server: true, providers: ['tavern', 'native'], default: 'native' },
+    characterResourceCache: { label: '角色卡外部资源缓存', description: '复用受酒馆控制的页面已加载且允许跨域读取的公开图片、脚本、样式、字体和 HTML；仅在源站有效期内复用。', server: true, experimental: true, providers: ['tavern', 'native'], default: 'native' },
     presetMemoryCleanup: { label: '预设列表资源回收', description: '清理柏宝箱切换预设后遗留的拖拽列表引用，不影响当前列表与正在进行的拖拽。', server: false, providers: ['tavern', 'native'], default: 'tavern' },
     startupParallel: { label: '启动模板并发预取', description: '并发下载启动所需模板，仍按酒馆原有顺序渲染和初始化；不改变扩展执行顺序。', server: true, providers: ['tavern', 'native'], default: 'tavern' },
     presetLazy: { label: '预设正文按需加载', description: '启动只读取目录和当前命名预设；选择、生成及导出前补全正文。旧同步扩展未适配时请选择酒馆默认，保留完整集合。', server: true, providers: ['tavern', 'native'], default: 'native' },
@@ -30,6 +31,7 @@ export const FEATURES = {
     heavyTaskBudget: { label: '重任务并发预算', description: '角色、预设和世界书的重读取共享并发预算，优先处理前台请求；可能延长后台索引完成时间。', server: true, experimental: true, providers: ['tavern', 'native'], default: 'native' },
     extensionInitTasks: { label: '扩展注册任务调度', description: '对开发者主动注册的面板和历史消息任务按需执行、分帧处理；未接入的扩展保持原初始化方式。', server: true, experimental: true, providers: ['tavern', 'native'], default: 'native' },
 };
+export const ASSET_CACHE_FEATURES = ['assetCache', 'silencePreload', 'littleWhiteBoxPreload', 'externalAssetCache', 'characterResourceCache'];
 export function defaultProviders() {
     return Object.fromEntries(Object.entries(FEATURES).map(([key, feature]) => [key, feature.default]));
 }
