@@ -1,5 +1,5 @@
 import { sourceText } from './i18n.js';
-import { FEATURES, defaultProviders } from '../shared/features.js';
+import { ASSET_CACHE_FEATURES, FEATURES, defaultProviders } from '../shared/features.js';
 export const PROVIDER_LABELS = { tavern: 'TavernSprint', native: '酒馆默认（不接管）', baibaoku: '柏宝库', baibaixiang: '柏宝箱' };
 export function normalizeProviders(input, capabilities) {
     const result = defaultProviders();
@@ -29,7 +29,7 @@ export function featureStatus({ name, draft, saved, boot, capability = {}, runti
     if (capability.supported === false) return { state: 'unavailable', label: t('当前不可用') };
     if (!FEATURES[name].server) return runtime.active && runtime.providers?.[name] === 'tavern'
         ? { state: 'active', label: t('本页已启用') } : { state: 'inactive', label: t('本页未启用') };
-    if (['assetCache', 'silencePreload', 'littleWhiteBoxPreload', 'externalAssetCache'].includes(name)) {
+    if (ASSET_CACHE_FEATURES.includes(name)) {
         const cache = globals.__tavernSprintAssetCache?.snapshot?.();
         if (cache?.supported === false) return { state:'unavailable', label:t(cache.reason) || t('本页资源缓存不可用') };
         return cache?.active ? { state:cache.pendingReload ? 'reload' : 'active', label:cache.pendingReload ? t('缓存已更新 · 待刷新') : t('本页资源缓存已启用') } : { state:'pending', label:t('等待资源缓存连接') };

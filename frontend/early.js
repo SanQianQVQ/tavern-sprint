@@ -1,3 +1,4 @@
+import { ASSET_CACHE_FEATURES } from '../shared/features.js';
 import { installExtensionInitApi } from './extension-init-tasks.js';
 import { cacheCapability } from './cache-capabilities.js';
 // Preload only: extension execution and activation order remain owned by ST.
@@ -47,7 +48,7 @@ export function startPreloading(document, fetchImpl = globalThis.fetch, { global
         return response.json();
     }
     const rawPlan = readPlan('core').then(current => {
-        for (const name of ['worldCache','presetCache','assetCache','silencePreload','littleWhiteBoxPreload','externalAssetCache']) {
+        for (const name of ['worldCache','presetCache',...ASSET_CACHE_FEATURES]) {
             const capability = cacheCapability(name,current.capabilities?.[name],globals);
             if (capability) current.capabilities[name] = capability;
             if (capability?.supported === false) current.providers[name] = 'native';
@@ -77,7 +78,7 @@ export function startPreloading(document, fetchImpl = globalThis.fetch, { global
         return current;
     });
     const assetRuntime = rawPlan.then(async current => {
-        if (!['assetCache','silencePreload','littleWhiteBoxPreload','externalAssetCache'].some(name => current.providers[name] === 'tavern')) return null;
+        if (!ASSET_CACHE_FEATURES.some(name => current.providers[name] === 'tavern')) return null;
         const { installAssetCache } = await importModule('./asset-cache.js');
         return installAssetCache({ globals, document });
     });

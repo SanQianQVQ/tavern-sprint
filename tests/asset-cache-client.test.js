@@ -11,7 +11,7 @@ function fixture({foreign=false}={}) {
 }
 test('independent flags request resource caching',()=>{
  assert.equal(assetCacheRequested({assetCache:'native'}),false);
- for(const name of ['assetCache','silencePreload','littleWhiteBoxPreload','externalAssetCache'])assert.equal(assetCacheRequested({[name]:'tavern'}),true);
+ for(const name of ['assetCache','silencePreload','littleWhiteBoxPreload','externalAssetCache','characterResourceCache'])assert.equal(assetCacheRequested({[name]:'tavern'}),true);
 });
 test('existing foreign service worker is never overwritten',async()=>{
  const f=fixture({foreign:true}),runtime=installAssetCache({globals:f.globals});assert.equal(await runtime.ready,false);assert.equal(f.registered(),0);assert.match(runtime.snapshot().reason,/已有其他/);runtime.dispose();
