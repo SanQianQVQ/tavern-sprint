@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import path from 'node:path';
 import { installCompressionPatch } from '../server/compression-patch.js';
+import { installCdnPatch } from '../server/cdn-patch.js';
 import { installPrivateDataPatch } from '../server/private-data-patch.js';
 import { installStartupParallelPatch } from '../server/startup-parallel-patch.js';
 import { installUpdatePatches } from '../server/update-patch.js';
@@ -21,6 +22,7 @@ if(!root) {
 } else {
     const outcomes=await installStartupPatches(path.resolve(root));
     outcomes.compression=await installCompressionPatch(path.resolve(root));
+    outcomes.cdn=await installCdnPatch(path.resolve(root));
     outcomes.privateData=await installPrivateDataPatch(path.resolve(root));
     outcomes.macroText=await installMacroTextPatch(path.resolve(root));
     outcomes.characterCatalog=await installCharacterCatalogPatch(path.resolve(root));

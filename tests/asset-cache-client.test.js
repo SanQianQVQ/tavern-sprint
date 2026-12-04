@@ -4,7 +4,7 @@ import {MessageChannel} from 'node:worker_threads';
 import {installAssetCache,assetCacheRequested} from '../frontend/asset-cache.js';
 function fixture({foreign=false}={}) {
  const calls=[],listeners=new Map();let registered=0;
- const worker={scriptURL:foreign?'https://st.test/foreign.js':'https://st.test/api/plugins/tavern-sprint/asset-worker.js',postMessage(message,ports){calls.push(message);ports?.[0].postMessage({ok:true,enabled:true,hits:2,misses:1,bytes:10});}};
+ const worker={scriptURL:foreign?'https://st.test/foreign.js':'https://st.test/api/plugins/tavern-sprint/asset-worker.js',postMessage(message,ports){calls.push(message);ports?.[0].postMessage({ok:true,managementVersion:1,enabled:true,hits:2,misses:1,bytes:10});}};
  const service={controller:worker,async getRegistrations(){return []},async register(){registered++;return {active:worker}},addEventListener(type,handler){listeners.set(type,handler)},removeEventListener(type){listeners.delete(type)}};
  const globals={location:{href:'https://st.test/'},isSecureContext:true,navigator:{serviceWorker:service},caches:{},MessageChannel,CustomEvent:class{},dispatchEvent(){},addEventListener(){},removeEventListener(){},setTimeout,clearTimeout};
  return {globals,calls,listeners,registered:()=>registered};
@@ -44,4 +44,13 @@ test('registration uses classic scripts while retaining an existing own controll
 test('registration authorization failures give a concise actionable message',async()=>{
  const f=fixture();f.globals.navigator.serviceWorker.register=async()=>{throw Error('Failed to register a ServiceWorker: A bad HTTP response code (401) was received when fetching the script.');};
  const runtime=installAssetCache({globals:f.globals});try{assert.equal(await runtime.ready,false);assert.match(runtime.snapshot().reason,/登录验证/);assert.match(runtime.snapshot().reason,/刷新/);assert.doesNotMatch(runtime.snapshot().reason,/Failed to register/);}finally{runtime.dispose();}
+});
+
+test('later media updates cannot dismiss an earlier pending script reload',async()=>{
+ const f=fixture(),runtime=installAssetCache({globals:f.globals});try{
+  await runtime.ready;
+  f.listeners.get('message')({data:{type:'tavern-sprint-assets-updated',changes:[{url:'/scripts/a.js',requiresReload:true,prepared:true}]}});
+  f.listeners.get('message')({data:{type:'tavern-sprint-assets-updated',changes:[{url:'/scripts/audio.mp3',requiresReload:false,prepared:true}]}});
+  assert.equal(runtime.snapshot().pendingReload,true);
+ }finally{runtime.dispose();}
 });

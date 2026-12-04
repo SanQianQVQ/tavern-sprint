@@ -112,8 +112,8 @@ test('clearing downloaded bodies preserves the running page revision after a cod
  let changed=false;const f=fixture({fetchAsset:()=>changed?new Response('changed',{status:409}):new Response('0123456789')});f.plan.assets[0].kind='script';await f.request();
  changed=true;f.plan.assets[0].revision='v2';let result;
  await f.worker.message({source:{id:'one'},ports:[{postMessage:value=>result=value}],data:{type:'tavern-sprint-assets-clear'}});assert.equal(result.ok,true);
- assert.ok((await f.caches.keys()).some(name=>name.endsWith('clients')));assert.ok(!(await f.caches.keys()).some(name=>name.endsWith('user-a')));
- assert.equal((await f.request()).status,409);
+ assert.ok((await f.caches.keys()).some(name=>name.endsWith('clients')));assert.equal(result.deferredBytes,10);
+ assert.equal(await (await f.request()).text(),'0123456789');
  assert.equal(new URL(f.calls.filter(call=>call.url?.includes('/static-assets/read')).at(-1).url).searchParams.get('revision'),'v1');
  assert.equal(f.calls.filter(call=>call.url==='https://st.test/scripts/extensions/demo/audio.m4a').length,0);
 });
@@ -173,4 +173,284 @@ test('explicit Silence specialization preserves decoded full-body compression an
   const response=await worker.handle({clientId:'cold',request:new Request('https://st.test'+url,{headers:{range}})});assert.equal(response.status,206);assert.equal(await response.text(),expected);assert.equal(response.headers.get('content-encoding'),null);
  }
  assert.equal(reads,1);assert.equal(native,0);
+});
+
+const manage = async (worker, action, extra = {}, id = 'one') => {
+ let result; await worker.message({ source: { id }, ports: [{ postMessage: value => { result = value; } }], data: { type: 'tavern-sprint-assets-manage', action, ...extra } }); return result;
+};
+test('management removal fences in-flight downloads and reports actual retained metadata after restart', async () => {
+ let release; const f = fixture({ fetchAsset: () => new Promise(resolve => { release = resolve; }) });
+ const pending = f.request(); while (!release) await new Promise(resolve => setImmediate(resolve));
+ const result = await manage(f.worker, 'remove', { target: { level: 'category', id: 'static' } });
+ assert.equal(result.ok, true); assert.equal(result.removedBytes, 0);
+ release(new Response('0123456789')); assert.equal(await (await pending).text(), '0123456789');
+ const listing = await manage(f.worker, 'list', { categoryId: 'static' }); assert.equal(listing.total, 0);
+ const next = f.request(); await new Promise(resolve => setImmediate(resolve)); release(new Response('0123456789')); await next; // New requests may cache again after a one-time removal.
+ const restarted = createAssetWorker({ origin: 'https://st.test', cacheStorage: f.caches, fetchImpl: async () => Response.json(f.plan), clients: { async get() { return { url: 'https://st.test/' }; } } });
+ const summary = await manage(restarted, 'summary'); assert.equal(summary.bytes, 10); assert.equal(summary.entries, 1);
+});
+test('management policies persist, inherit fields, and clearing affects only the authenticated namespace', async () => {
+ const f = fixture(); await f.request();
+ const other = await f.caches.open('tavern-sprint-assets-v1-other-user'); await other.put('https://st.test/untouched', new Response('other'));
+ const update = await manage(f.worker, 'setPolicy', { target: { level: 'category', id: 'static' }, patch: { ttlMs: 60000, cdnProvider: 'custom', customLabel: 'my edge' } });
+ assert.equal(update.ok, true);
+ const items = await manage(f.worker, 'list', { categoryId: 'static' });
+ assert.equal(items.items[0].effectivePolicy.ttlMs, 60000); assert.equal(items.items[0].effectivePolicy.source.ttlMs, 'category');
+ assert.equal(items.items[0].effectivePolicy.customLabel, 'my edge');
+ const remove = await manage(f.worker, 'remove', { target: { level: 'default' } }); assert.equal(remove.removedBytes, 10);
+ assert.equal(await (await other.match('https://st.test/untouched')).text(), 'other');
+});
+
+test('manual refresh preserves old bytes on failure and atomically replaces non-code revisions on success', async () => {
+ let value = '0123456789', status = 200; const f = fixture({ fetchAsset: () => new Response(value, { status }) });
+ await f.request(); f.plan.assets[0].revision = 'v2'; status = 500;
+ const failed = await manage(f.worker, 'refresh', { target: { level: 'category', id: 'static' } });
+ assert.equal(failed.updatedEntries, 0); assert.equal(failed.failures.length, 1); assert.equal(await (await f.request()).text(), '0123456789');
+ status = 200; value = 'abcdefghij';
+ const refreshed = await manage(f.worker, 'refresh', { target: { level: 'category', id: 'static' } });
+ assert.equal(refreshed.updatedEntries, 1); assert.equal(refreshed.failures.length, 0); assert.equal(await (await f.request()).text(), 'abcdefghij');
+ const listing = await manage(f.worker, 'list', { categoryId: 'static' }); assert.equal(listing.bytes, 10); assert.equal(listing.items[0].revisionCount, 1);
+});
+
+test('a pinned script remains available after delete, and deferred bytes are reclaimed when its page leaves', async () => {
+ const f = fixture(); f.plan.assets[0].kind = 'script'; await f.request();
+ const removed = await manage(f.worker, 'remove', { target: { level: 'default' } }); assert.equal(removed.removedBytes, 0); assert.equal(removed.deferredBytes, 10);
+ assert.equal(await (await f.request()).text(), '0123456789');
+ f.plan.assets[0].revision = 'v2';
+ await f.worker.message({ source: { id: 'one' }, data: { type: 'tavern-sprint-assets-dispose' } });
+ const listing = await manage(f.worker, 'list', { categoryId: 'static' }); assert.equal(listing.bytes, 0);
+});
+
+test('network-only code policy waits for navigation rather than replacing a running module', async () => {
+ const f = fixture(); f.plan.assets[0].kind = 'script'; await f.request();
+ const changed = await manage(f.worker, 'setPolicy', { target: { level: 'category', id: 'static' }, patch: { behavior: 'network-only' } });
+ assert.equal(changed.requiresReload, true); assert.equal(await (await f.request()).text(), '0123456789');
+ const fresh = await f.worker.handle({ clientId: 'new', request: new Request('https://st.test/scripts/extensions/demo/audio.m4a') });
+ assert.equal(await fresh.text(), 'native');
+});
+
+test('logout after a worker restart purges the requesting persisted account binding but keeps another account and policy', async () => {
+ const f = fixture(); await f.request();
+ await manage(f.worker, 'setPolicy', { target: { level: 'category', id: 'static' }, patch: { ttlMs: 60000 } });
+ const other = await f.caches.open('tavern-sprint-assets-v1-other-user'); await other.put('https://st.test/other', new Response('other'));
+ const restarted = createAssetWorker({ origin: 'https://st.test', cacheStorage: f.caches, fetchImpl: async input => String(typeof input === 'string' ? input : input.url).includes('/static-assets/plan') ? Response.json(f.plan) : new Response('logout'), clients: { async get() { return { url: 'https://st.test/' }; } } });
+ const tasks = []; await restarted.handle({ clientId: 'one', request: new Request('https://st.test/api/users/logout', { method: 'POST' }), waitUntil: job => tasks.push(job) }); await Promise.all(tasks);
+ assert.ok(!(await f.caches.keys()).includes('tavern-sprint-assets-v1-user-a')); assert.equal(await (await other.match('https://st.test/other')).text(), 'other');
+ const after = await manage(restarted, 'summary'); assert.equal(after.categories.find(item => item.id === 'static').effectivePolicy.ttlMs, 60000);
+});
+
+test('legacy unpinned resources without timestamps revalidate on first use instead of remaining fresh forever', async () => {
+ const f = fixture(); const cache = await f.caches.open('tavern-sprint-assets-v1-user-a');
+ await cache.put('https://st.test/__tavern_sprint_assets__/body?source=%2Fscripts%2Fextensions%2Fdemo%2Faudio.m4a&revision=v1&bytes=10', new Response('oldoldold!'));
+ assert.equal(await (await f.request()).text(), '0123456789');
+ assert.equal(f.calls.filter(call => call.url?.includes('/static-assets/read')).length, 1);
+});
+
+test('external manual refresh stores only revalidated public immutable bytes and retains old bytes on unsafe replies', async () => {
+ const caches = storage(); let text = 'first', control = 'public, max-age=3600, immutable';
+ const plan = { version: 1, namespace: 'user', enabled: true, external: true, assets: [] };
+ const worker = createAssetWorker({ origin: 'https://st.test', cacheStorage: caches, clients: { async get() { return { url: 'https://st.test/', postMessage() {} }; } }, fetchImpl: async input => {
+  const url = typeof input === 'string' ? input : input.url;
+  return url.includes('/static-assets/plan') ? Response.json(plan) : new Response(text, { headers: { 'cache-control': control, 'content-length': String(text.length) } });
+ } });
+ const tasks = []; await worker.handle({ clientId: 'one', request: new Request('https://cdn.test/font.woff2'), waitUntil: task => tasks.push(task) }); await Promise.all(tasks);
+ text = 'updated'; const good = await manage(worker, 'refresh', { target: { level: 'category', id: 'external' } });
+ assert.equal(good.updatedEntries, 1); assert.equal(good.failures.length, 0);
+ assert.equal((await manage(worker, 'list', { categoryId: 'external' })).bytes, 7);
+ control = 'private, no-store'; text = 'sensitive'; const failed = await manage(worker, 'refresh', { target: { level: 'category', id: 'external' } });
+ assert.equal(failed.updatedEntries, 0); assert.equal(failed.failures.length, 1);
+ const remaining = await manage(worker, 'list', { categoryId: 'external' }); assert.equal(remaining.bytes, 7); assert.equal(remaining.items[0].revisionCount, 1);
+});
+
+test('admitting many resources writes bounded metadata and indexes pins once per page binding', async () => {
+ const caches = storage(), open = caches.open, wrapped = new WeakSet(); let controlBytes = 0, clientChecks = 0;
+ caches.open = async name => { const cache = await open(name); if (!wrapped.has(cache)) { wrapped.add(cache); const put = cache.put; cache.put = async (key, response) => { if (String(key).endsWith('/control')) controlBytes += (await response.clone().text()).length; return put(key, response); }; } return cache; };
+ const assets = Array.from({ length: 256 }, (_, i) => ({ url: `/scripts/module-${i}.js`, revision: 'v1', kind: 'script', bytes: 1 }));
+ const plan = { version: 1, namespace: 'one', enabled: true, assets };
+ const worker = createAssetWorker({ origin: 'https://st.test', cacheStorage: caches, clients: { async get() { clientChecks++; return { url: 'https://st.test/' }; } }, fetchImpl: async url => url.includes('/plan') ? Response.json(plan) : new Response('x') });
+ for (let i = 0; i < assets.length; i += 4) await Promise.all(assets.slice(i, i + 4).map(item => worker.handle({ clientId: 'one', request: new Request('https://st.test' + item.url) })));
+ assert.ok(controlBytes < 65536, `control metadata grew to ${controlBytes} bytes`);
+ assert.ok(clientChecks < 280, `pins rescanned clients ${clientChecks} times`);
+ assert.equal((await manage(worker, 'summary')).bytes, 256);
+});
+
+test('per-item timestamps survive worker restart without changing encoded resource identity', async () => {
+ const caches = storage(), url = '/scripts/extensions/demo/a~!().png'; let time = 0, reads = 0;
+ const plan = { version: 1, namespace: 'user', enabled: true, assets: [{ url, revision: 'v1', kind: 'image', bytes: 1 }] };
+ const options = { origin: 'https://st.test', cacheStorage: caches, now: () => time, clients: { async get() { return { url: 'https://st.test/' }; } }, fetchImpl: async value => { if (value.includes('/plan')) return Response.json(plan); reads++; return new Response('x'); } };
+ let worker = createAssetWorker(options);
+ await worker.handle({ clientId: 'one', request: new Request('https://st.test' + url) });
+ worker = createAssetWorker(options); time = 1000;
+ await worker.handle({ clientId: 'one', request: new Request('https://st.test' + url) });
+ assert.equal(reads, 1);
+ const listing = await manage(worker, 'list', { categoryId: 'static' }); assert.equal(listing.items[0].storedAt, 0);
+});
+
+test('incremental pin counts retain a deferred revision until every bound page leaves', async () => {
+ const f = fixture(); f.plan.assets[0].kind = 'script'; await f.request();
+ await f.worker.handle({ clientId: 'two', request: new Request('https://st.test/scripts/extensions/demo/audio.m4a') });
+ await manage(f.worker, 'remove', { target: { level: 'default' } });
+ f.plan.assets[0].revision = 'v2';
+ await f.worker.message({ source: { id: 'one' }, data: { type: 'tavern-sprint-assets-dispose' } });
+ assert.equal((await manage(f.worker, 'summary', {}, 'two')).bytes, 10);
+ assert.equal(await (await f.worker.handle({ clientId: 'two', request: new Request('https://st.test/scripts/extensions/demo/audio.m4a') })).text(), '0123456789');
+ await f.worker.message({ source: { id: 'two' }, data: { type: 'tavern-sprint-assets-dispose' } });
+ assert.equal((await manage(f.worker, 'summary', {}, 'three')).bytes, 0);
+});
+
+test('logout during persisted binding write cannot restore the previous account in memory', async () => {
+ const caches = storage(); let account = 'alice';
+ const plan = () => ({ version: 1, namespace: account, enabled: true, assets: [{ url: '/scripts/private.js', revision: 'r1', kind: 'script', bytes: 7 }] });
+ const worker = createAssetWorker({ origin: 'https://st.test', cacheStorage: caches, clients: { async get() { return { url: 'https://st.test/', postMessage() {} }; } }, fetchImpl: async input => {
+  const url = String(input?.url || input); if (url.includes('/plan')) return Response.json(plan());
+  if (url.includes('/api/users/logout')) { account = 'bob'; return new Response('logout'); }
+  if (url.includes('/static-assets/read')) return account === 'alice' ? new Response('private') : new Response('denied', { status: 403 });
+  return new Response('native');
+ } });
+ const read = id => worker.handle({ clientId: id, request: new Request('https://st.test/scripts/private.js') }); await read('first');
+ const bindings = await caches.open('tavern-sprint-assets-v1-clients'), put = bindings.put;
+ let release, entered; const started = new Promise(resolve => { entered = resolve; }), pause = new Promise(resolve => { release = resolve; });
+ bindings.put = async (key, response) => { if (String(key).endsWith('/second')) { entered(); await pause; } return put(key, response); };
+ const pending = read('second'); await started;
+ const summary = manage(worker, 'summary', {}, 'first'); await new Promise(resolve => setImmediate(resolve));
+ const tasks = []; await worker.handle({ clientId: 'first', request: new Request('https://st.test/api/users/logout', { method: 'POST' }), waitUntil: task => tasks.push(task) });
+ release(); await pending; await Promise.all(tasks);
+ assert.equal((await summary).ok, false);
+ assert.notEqual(await (await read('second')).text(), 'private');
+ assert.ok(!(await caches.keys()).includes('tavern-sprint-assets-v1-alice'));
+});
+
+test('late immutable external downloads never recreate an account partition after logout', async () => {
+ const caches = storage(); let release, entered; const started = new Promise(resolve => { entered = resolve; }), pause = new Promise(resolve => { release = resolve; });
+ const worker = createAssetWorker({ origin: 'https://st.test', cacheStorage: caches, clients: { async get() { return { url: 'https://st.test/' }; } }, fetchImpl: async input => {
+  const url = String(input?.url || input); if (url.includes('/plan')) return Response.json({ version: 1, namespace: 'alice', enabled: true, external: true, assets: [] });
+  if (url.includes('/logout')) return new Response('logout'); entered(); return pause;
+ } });
+ const tasks = [], pending = worker.handle({ clientId: 'one', request: new Request('https://cdn.test/public.js'), waitUntil: task => tasks.push(task) }); await started;
+ const cleaning = []; await worker.handle({ clientId: 'one', request: new Request('https://st.test/api/users/logout', { method: 'POST' }), waitUntil: task => cleaning.push(task) }); await Promise.all(cleaning);
+ release(new Response('public', { headers: { 'cache-control': 'public, immutable, max-age=3600', 'content-length': '6' } })); await pending; await Promise.all(tasks);
+ assert.ok(!(await caches.keys()).includes('tavern-sprint-assets-v1-alice'));
+});
+
+test('budget pressure releases dead-page pins without scanning clients on normal admissions', async () => {
+ const caches = storage(), alive = new Set(['a', 'b']); let downloads = 0;
+ const assets = Array.from({ length: 2048 }, (_, i) => ({ url: `/scripts/a${i}.js`, kind: 'script', revision: '1', bytes: 1 }));
+ let plan = { version: 1, namespace: 'one', enabled: true, assets };
+ const worker = createAssetWorker({ origin: 'https://st.test', cacheStorage: caches, clients: { async get(id) { return alive.has(id) ? { url: 'https://st.test/' } : undefined; } }, fetchImpl: async input => String(input?.url || input).includes('/plan') ? Response.json(plan) : (downloads++, new Response('x')) });
+ const read = (id, url) => worker.handle({ clientId: id, request: new Request('https://st.test' + url) });
+ for (let i = 0; i < assets.length; i += 4) await Promise.all(assets.slice(i, i + 4).map(item => read('a', item.url)));
+ plan = { ...plan, assets: [{ url: '/scripts/media.png', kind: 'image', revision: '1', bytes: 1 }] };
+ await read('b', '/scripts/unplanned.js'); alive.delete('a');
+ await read('b', '/scripts/media.png'); const before = downloads; await read('b', '/scripts/media.png');
+ assert.equal(downloads, before);
+});
+
+
+test('external management refresh fails confirmation across logout without re-admitting old bytes', async () => {
+ const caches = storage(); let refreshing = false, release, entered;
+ const started = new Promise(resolve => { entered = resolve; }), paused = new Promise(resolve => { release = resolve; });
+ const response = () => new Response('public', { headers: { 'cache-control': 'public, immutable, max-age=3600', 'content-length': '6' } });
+ const worker = createAssetWorker({ origin: 'https://st.test', cacheStorage: caches, clients: { async get() { return { url: 'https://st.test/' }; } }, fetchImpl: async input => {
+  const url = String(input?.url || input); if (url.includes('/plan')) return Response.json({ version: 1, namespace: 'alice', enabled: true, external: true, assets: [] });
+  if (url.includes('/logout')) return new Response('logout');
+  if (refreshing) { entered(); return paused; } return response();
+ } });
+ const initial = []; await worker.handle({ clientId: 'one', request: new Request('https://cdn.test/public.js'), waitUntil: job => initial.push(job) }); await Promise.all(initial);
+ refreshing = true; const pending = manage(worker, 'refresh', { target: { level: 'category', id: 'external' } }); await started;
+ const cleanup = []; await worker.handle({ clientId: 'one', request: new Request('https://st.test/api/users/logout', { method: 'POST' }), waitUntil: job => cleanup.push(job) }); await Promise.all(cleanup);
+ release(response()); const result = await pending;
+ assert.equal(result.ok, false); assert.match(result.error, /身份/); assert.equal('failures' in result, false);
+ assert.ok(!(await caches.keys()).includes('tavern-sprint-assets-v1-alice'));
+});
+
+test('identity gate covers slow network and slow cleanup independently, including a failed logout', async () => {
+ for (const order of ['cleanup-first', 'network-first', 'network-fails']) {
+  const caches = storage(); let account = 'alice', releaseNetwork, releaseCleanup, cleanupStarted;
+  const pausedNetwork = new Promise(resolve => { releaseNetwork = resolve; });
+  const pausedCleanup = new Promise(resolve => { releaseCleanup = resolve; });
+  const startedCleanup = new Promise(resolve => { cleanupStarted = resolve; });
+  const worker = createAssetWorker({ origin: 'https://st.test', cacheStorage: caches, clients: { async get() { return { url: 'https://st.test/', postMessage() {} }; } }, fetchImpl: async input => {
+   const url = String(input?.url || input);
+   if (url.includes('/plan')) return Response.json({ version: 1, namespace: account, enabled: true, assets: [{ url: '/scripts/private.js', revision: 'r1', bytes: 5, kind: 'script' }] });
+   if (url.includes('/logout')) { await pausedNetwork; if (order === 'network-fails') throw new Error('offline'); account = 'bob'; return new Response('logout'); }
+   if (url.includes('/static-assets/read')) return new Response(account === 'alice' ? 'alice' : 'bob!!');
+   return new Response('native');
+  } });
+  const read = () => worker.handle({ clientId: 'one', request: new Request('https://st.test/scripts/private.js') });
+  assert.equal(await (await read()).text(), 'alice');
+  const remove = caches.delete;
+  caches.delete = async name => { if (name === 'tavern-sprint-assets-v1-clients') { cleanupStarted(); await pausedCleanup; } return remove(name); };
+  const tasks = [], logout = worker.handle({ clientId: 'one', request: new Request('https://st.test/api/users/logout', { method: 'POST' }), waitUntil: job => tasks.push(job) });
+  const failure = order === 'network-fails' ? assert.rejects(logout, /offline/) : null;
+  await startedCleanup;
+  if (order === 'network-first') { releaseNetwork(); await logout; }
+  else { releaseCleanup(); await new Promise(resolve => setImmediate(resolve)); }
+  assert.equal(await (await read()).text(), 'native');
+  releaseNetwork(); releaseCleanup(); await (failure || logout); await Promise.all(tasks);
+  assert.equal(await (await read()).text(), order === 'network-fails' ? 'alice' : 'bob!!');
+ }
+});
+
+test('external cache read failure is a failed management refresh but preserves native read fallback', async () => {
+ const caches = storage(); let downloads = 0;
+ const worker = createAssetWorker({ origin: 'https://st.test', cacheStorage: caches, clients: { async get() { return { url: 'https://st.test/' }; } }, fetchImpl: async input => {
+  if (String(input?.url || input).includes('/plan')) return Response.json({ version: 1, namespace: 'alice', enabled: true, external: true, assets: [] });
+  downloads++; return new Response('data', { headers: { 'cache-control': 'public,max-age=3600,immutable', 'content-length': '4' } });
+ } });
+ const tasks = [], read = () => worker.handle({ clientId: 'one', request: new Request('https://cdn.test/file.woff2'), waitUntil: job => tasks.push(job) });
+ await read(); await Promise.all(tasks);
+ const cache = await caches.open('tavern-sprint-assets-v1-alice'), match = cache.match;
+ cache.match = async key => { if (String(key?.url || key).includes('/body?')) throw new Error('CacheStorage read failure'); return match(key); };
+ const result = await manage(worker, 'refresh', { target: { level: 'category', id: 'external' } });
+ assert.equal(result.updatedEntries, 0); assert.equal(result.failures.length, 1); assert.match(result.failures[0].message, /read failure/);
+ const before = downloads; assert.equal(await (await read()).text(), 'data'); assert.equal(downloads, before + 1);
+});
+
+test('a new navigation reclaims prepared but unbound revisions after a later source revision appears', async () => {
+ const f = fixture(); f.plan.assets[0].kind = 'script'; await f.request();
+ await f.worker.handle({ clientId: 'two', request: new Request('https://st.test/scripts/extensions/demo/audio.m4a') });
+ await manage(f.worker, 'remove', { target: { level: 'default' } });
+ f.plan.assets[0].revision = 'prepared-v2'; await manage(f.worker, 'refresh', { target: { level: 'default' } });
+ assert.equal((await manage(f.worker, 'list', { categoryId: 'static' })).items[0].revisionCount, 2);
+ f.plan.assets[0].revision = 'navigation-v3';
+ await f.worker.handle({ clientId: 'new', request: new Request('https://st.test/scripts/extensions/demo/audio.m4a') });
+ for (const id of ['one', 'two']) await f.worker.message({ source: { id }, data: { type: 'tavern-sprint-assets-dispose' } });
+ const listing = await manage(f.worker, 'list', { categoryId: 'static' }, 'new');
+ assert.equal(listing.items[0].revisionCount, 1); assert.equal(listing.items[0].bytes, 10); assert.equal(listing.items[0].pinnedBytes, 10);
+});
+
+test('new revisions do not rescan unchanged deferred pins on every admission', async () => {
+ const caches = storage(), assets = Array.from({ length: 64 }, (_, i) => ({ url: `/scripts/revision${i}.js`, kind: 'script', revision: 'v1', bytes: 1 }));
+ let plan = { version: 1, namespace: 'one', enabled: true, assets }, visits = 0;
+ const worker = createAssetWorker({ origin: 'https://st.test', cacheStorage: caches, clients: { async get() { return { url: 'https://st.test/' }; } }, fetchImpl: async input => String(input?.url || input).includes('/plan') ? Response.json(plan) : new Response('x') });
+ const load = async id => { for (let offset = 0; offset < assets.length; offset += 4) await Promise.all(assets.slice(offset, offset + 4).map(item => worker.handle({ clientId: id, request: new Request('https://st.test' + item.url) }))); };
+ await load('old'); plan = { ...plan, assets: assets.map(item => ({ ...item, revision: 'v2' })) };
+ const keys = Object.keys;
+ Object.keys = value => { const result = keys(value); if (result[0]?.includes('/__tavern_sprint_assets__/body?') && value[result[0]] === true) visits += result.length; return result; };
+ try { await load('new'); } finally { Object.keys = keys; }
+ assert.ok(visits <= assets.length, `ordinary admissions rescanned ${visits} deferred entries`);
+ assert.equal((await manage(worker, 'summary', {}, 'new')).bytes, 128);
+ await worker.message({ source: { id: 'old' }, data: { type: 'tavern-sprint-assets-dispose' } });
+ assert.equal((await manage(worker, 'summary', {}, 'new')).bytes, 64);
+});
+
+test('final MessageChannel confirmation cannot reveal the old account paths while identity notifications are delayed', async t => {
+ const { MessageChannel } = await import('node:worker_threads');
+ const caches = storage(), source = '/scripts/extensions/third-party/alice-private-config/settings.js';
+ let account = 'alice', refreshing = false, holdNotices = false, releaseRead, entered, releaseNotice;
+ const started = new Promise(resolve => { entered = resolve; }), readWait = new Promise(resolve => { releaseRead = resolve; }), noticeWait = new Promise(resolve => { releaseNotice = resolve; });
+ const worker = createAssetWorker({ origin: 'https://st.test', cacheStorage: caches, clients: { async get() { if (holdNotices) await noticeWait; return { url: 'https://st.test/', postMessage() {} }; } }, fetchImpl: async input => {
+  const url = String(input?.url || input);
+  if (url.includes('/plan')) return Response.json({ version: 1, namespace: account, enabled: true, assets: [{ url: source, revision: 'r1', kind: 'script', bytes: 7 }] });
+  if (url.includes('/logout')) { account = 'bob'; return new Response('logout'); }
+  if (refreshing) { entered(); return readWait; } return new Response('private');
+ } });
+ await worker.handle({ clientId: 'one', request: new Request('https://st.test' + source) }); refreshing = true;
+ const channel = new MessageChannel(); t.after(() => { releaseNotice(); channel.port1.close(); channel.port2.close(); });
+ const reply = new Promise(resolve => channel.port1.once('message', resolve));
+ const task = worker.message({ source: { id: 'one' }, ports: [channel.port2], data: { type: 'tavern-sprint-assets-manage', action: 'refresh', target: { level: 'default' } } }); await started;
+ holdNotices = true; const cleanup = [];
+ await worker.handle({ clientId: 'one', request: new Request('https://st.test/api/users/logout', { method: 'POST' }), waitUntil: job => cleanup.push(job) }); await Promise.all(cleanup);
+ releaseRead(new Response('private')); await task; const result = await reply;
+ assert.equal(result.ok, false); assert.match(result.error, /身份/); assert.equal('failures' in result, false); assert.doesNotMatch(JSON.stringify(result), /alice-private-config/);
 });

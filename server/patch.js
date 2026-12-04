@@ -1,4 +1,5 @@
 import { removeCompressionPatch } from './compression-patch.js';
+import { removeCdnPatch } from './cdn-patch.js';
 import { removeCharacterBackgroundPatch } from './character-background-patch.js';
 import { removeCharacterPngPatch } from './character-png-patch.js';
 import { removePrivateDataPatch } from './private-data-patch.js';
@@ -77,6 +78,7 @@ export async function removePatch(root, {preserveUpdater = false} = {}) {
     await removeCharacterBackgroundPatch(root);
     await removeCharacterPngPatch(root);
     await removeCompressionPatch(root);
+    await removeCdnPatch(root);
     await removePrivateDataPatch(root);
     await removeStartupParallelPatch(root);
     await removeMacroTextPatch(root);

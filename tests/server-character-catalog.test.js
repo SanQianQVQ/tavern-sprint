@@ -262,3 +262,62 @@ test('background delta omits unchanged inventory and final verification transfer
  await ready(catalog);const changed=await catalog.bootstrap({offset:2,inventoryVersion:detecting.inventoryVersion,finalize:true});assert.notEqual(changed.manifest.find(x=>x.id==='a.png').revision,final.manifest.find(x=>x.id==='a.png').revision);
  const missing=await catalog.bootstrap({priorityIds:['a.png'],offset:2,inventoryVersion:changed.inventoryVersion});assert.deepEqual(missing.items.map(x=>x.id),['a.png']);assert.equal(missing.items[0].summary.name,'Changed');
 });
+
+test('bootstrap repairs an observed file-identity change without watcher hints or a full query',async t=>{
+ const f=await fixture(t);await f.write('a.png','Before');
+ const catalog=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,adapterRevision:'v1',readCharacter:f.readCharacter});
+ await catalog.bootstrap();await catalog.job;assert.equal((await catalog.bootstrap()).items[0].summary.name,'Before');
+ await f.write('a.png','After'); // Existing-file edit leaves the directory stamp unchanged; watcher is deliberately silent.
+ const stale=await catalog.bootstrap({priorityIds:['a.png']});
+ assert.equal(stale.complete,false);assert.equal(stale.state,'building');assert.deepEqual(stale.items,[]);assert.equal(stale.progress.total,1);assert.equal(stale.progress.done,0);
+ await catalog.bootstrap({priorityIds:['a.png']});await catalog.job;
+ const repaired=await catalog.bootstrap({priorityIds:['a.png']});assert.equal(repaired.complete,true);assert.equal(repaired.items[0].summary.name,'After');assert.equal(f.metrics().reads,2);
+});
+
+test('bootstrap retries cards changed during building and keeps inventory-sized progress until recovered',async t=>{
+ const f=await fixture(t);await f.write('a.png','Before');await f.write('b.png','Stable');let changed=false;
+ const catalog=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,adapterRevision:'v1',readCharacter:async(id,...args)=>{const value=await f.readCharacter(id,...args);if(id==='a.png'&&!changed){changed=true;await f.write(id,'After');}return value;}});
+ await catalog.bootstrap();await catalog.job;
+ assert.notEqual(catalog.state,'ready');assert.equal(catalog.progress.total,2);assert.equal(catalog.progress.done,1);
+ await catalog.bootstrap({priorityIds:['a.png']});await catalog.job;
+ const repaired=await catalog.bootstrap({priorityIds:['a.png']});assert.equal(repaired.complete,true);assert.equal(repaired.progress.total,2);assert.equal(repaired.progress.done,2);assert.equal(repaired.items.find(x=>x.id==='a.png').summary.name,'After');
+});
+
+test('bootstrap notices changes after summary reading and schedules a fresh body instead of publishing ready',async t=>{
+ const f=await fixture(t);await f.write('a.png','Before');
+ const catalog=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,adapterRevision:'v1',readCharacter:f.readCharacter});await catalog.bootstrap();await catalog.job;
+ const stats=catalog.chatStats.bind(catalog);let changed=false;catalog.chatStats=async id=>{if(!changed){changed=true;await f.write(id,'After');}return stats(id);};
+ const stale=await catalog.bootstrap();assert.equal(stale.complete,false);assert.deepEqual(stale.items,[]);
+ await catalog.bootstrap();await catalog.job;const repaired=await catalog.bootstrap();assert.equal(repaired.complete,true);assert.equal(repaired.items[0].summary.name,'After');
+});
+
+test('initial current-character startup resumes from stale ready rows using bootstrap alone',async t=>{
+ const {JSDOM}=await import('jsdom'),client=await import('../frontend/character-background.js');
+ const f=await fixture(t);await f.write('current.png','Before');await f.write('other.png','Other');
+ const catalog=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,adapterRevision:'v1',readCharacter:f.readCharacter});await catalog.bootstrap();await catalog.job;
+ await f.write('current.png','After');
+ const dom=new JSDOM('',{url:'http://localhost/'});t.after(()=>dom.window.close());const globals=dom.window;
+ globals.__tavernSprintPlan=Promise.resolve({providers:{characterCatalog:'tavern'},capabilities:{characterCatalog:{supported:true,background:true}}});
+ const gate=await client.prepareCharacterBackground({globals});let calls=0,extensions=0;client.deferCharacterExtensions(()=>extensions++,{globals});
+ const fetchImpl=async(_url,init)=>{if(++calls>15)throw new Error('Bootstrap failed to make progress');return Response.json(await catalog.bootstrap(JSON.parse(init.body)));};
+ const result=await client.readBackgroundCharacterCatalog({headers:{}},{globals,fetchImpl,currentAvatar:'current.png'});
+ assert.equal(result.data.find(card=>card.avatar==='current.png').name,'After');
+ await gate.attach({characters:result.data,normalize:x=>x,render:async()=>{},commitComplete:async ids=>assert.deepEqual(new Set(ids),new Set(['current.png','other.png']))});
+ await gate.ready;await gate.finishStartup({hide:async()=>{}});assert.equal(gate.complete,true);assert.equal(extensions,1);assert.ok(calls<15);
+});
+
+test('an inode-only remount observation invalidates ready rows without shrinking the known inventory',async t=>{
+ const f=await fixture(t);for(const id of ['a.png','b.png','c.png'])await f.write(id,id);
+ const catalog=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,adapterRevision:'v1',readCharacter:f.readCharacter});await catalog.bootstrap();await catalog.job;
+ const original=catalog.fileStamp.bind(catalog);catalog.fileStamp=async id=>{const revision=await original(id);if(!revision)return revision;const parts=revision.split(':');parts[0]=String(BigInt(parts[0])+5000n);return parts.join(':');};
+ const stale=await catalog.bootstrap();assert.equal(stale.complete,false);assert.equal(stale.progress.total,3);assert.equal(stale.progress.done,0);assert.deepEqual(stale.items,[]);
+ await catalog.bootstrap();await catalog.job;const resumed=await catalog.bootstrap();assert.equal(resumed.complete,true);assert.equal(resumed.items.length,3);assert.equal(resumed.inventory.length,3);assert.equal(f.metrics().reads,6);
+});
+
+test('a priority card changed during its read is retried before the remaining background queue',async t=>{
+ const f=await fixture(t);for(const id of ['a.png','z-current.png','zz-rest.png'])await f.write(id,id);
+ let changed=false,entered,release;const reached=new Promise(resolve=>{entered=resolve;}),held=new Promise(resolve=>{release=resolve;});
+ const catalog=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,adapterRevision:'v1',readCharacter:async(id,...args)=>{if(id==='zz-rest.png'){entered();await held;}const value=await f.readCharacter(id,...args);if(id==='z-current.png'&&!changed){changed=true;await f.write(id,'Current restored');}return value;}});
+ await catalog.bootstrap({priorityIds:['z-current.png']});await reached;
+ try {assert.equal(catalog.rows.get('z-current.png')?.name,'Current restored');}finally{release();await catalog.job;}
+});

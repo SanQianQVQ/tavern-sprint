@@ -1,0 +1,64 @@
+/** Read existing counters only; opening diagnostics must not start a disabled feature. */
+export function createDiagnostics({ container, read, globals = globalThis }) {
+    const document = container.ownerDocument;
+    container.innerHTML = `<div class="ts-diagnostic-tabs" role="tablist" aria-label="运行详情视图"><button type="button" class="menu_button" role="tab" id="ts-diagnostic-overview-tab" aria-controls="ts-diagnostic-overview" aria-selected="true" data-diagnostic-view="overview">概览</button><button type="button" class="menu_button" role="tab" id="ts-diagnostic-json-tab" aria-controls="ts-diagnostic-json" aria-selected="false" tabindex="-1" data-diagnostic-view="json">原始 JSON</button><button type="button" class="menu_button ts-diagnostic-refresh">刷新详情</button></div><div id="ts-diagnostic-overview" class="ts-diagnostic-overview" role="tabpanel" aria-labelledby="ts-diagnostic-overview-tab"></div><pre id="ts-diagnostic-json" class="ts-diagnostic-json ts-metrics" role="tabpanel" aria-labelledby="ts-diagnostic-json-tab" hidden></pre>`;
+    const overview = container.querySelector('.ts-diagnostic-overview');
+    const json = container.querySelector('.ts-diagnostic-json');
+    const tabs = [...container.querySelectorAll('[data-diagnostic-view]')];
+    function select(tab) {
+        for (const item of tabs) { item.setAttribute('aria-selected', String(item === tab)); item.tabIndex = item === tab ? 0 : -1; }
+        overview.hidden = tab.dataset.diagnosticView !== 'overview';
+        json.hidden = !overview.hidden;
+    }
+    for (const tab of tabs) {
+        tab.addEventListener('click', () => select(tab));
+        tab.addEventListener('keydown', event => {
+            if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+            event.preventDefault(); const target = tabs[event.key === 'Home' ? 0 : event.key === 'End' ? 1 : 1 - tabs.indexOf(tab)]; select(target); target.focus();
+        });
+    }
+    function section(title, rows) {
+        rows = rows.filter(([, value]) => value !== undefined);
+        if (!rows.length) return;
+        const block = document.createElement('section'); block.className = 'ts-diagnostic-section';
+        const heading = document.createElement('h4'); heading.textContent = title;
+        const list = document.createElement('dl');
+        for (const [label, value, state] of rows) {
+            if (value === undefined) continue;
+            const term = document.createElement('dt'); term.textContent = label;
+            const detail = document.createElement('dd'); detail.textContent = String(value);
+            if (state) detail.dataset.tone = state;
+            list.append(term, detail);
+        }
+        block.append(heading,list); overview.append(block);
+    }
+    function refresh() {
+        const value = read(); const runtime = value.runtime || {};
+        const snapshots = {};
+        for (const [name, key] of [['角色索引','__tavernSprintCharacterBackground'],['快速回复','__tavernSprintQuickReplies'],['私人正文缓存','__tavernSprintPrivateData']]) {
+            try { snapshots[name] = globals[key]?.snapshot?.(); }
+            catch (error) { snapshots[name] = { error: error.message }; }
+        }
+        const startup = globals.__tavernSprintStartupParallel;
+        overview.replaceChildren();
+        section('当前页面', [['运行状态',runtime.active ? '运行中' : '已关闭',runtime.active ? 'running' : 'off'],['设置保存队列',runtime.pendingSaves],['读取请求进行中',runtime.inflightReads],['可复用预读取',runtime.prefetchedReads],['账号切换',runtime.identityChanging ? '处理中' : '无',runtime.identityChanging ? 'processing' : 'off']]);
+        section('功能接管', (value.features || []).map(item => [item.label,item.status.label,item.tone]));
+        const metrics = runtime.metrics || {};
+        section('本页累计计数', [['合并读取',metrics.readsCoalesced],['设置保存入队（非成功数）',metrics.savesQueued],['复用后台读取',metrics.backgroundReadsReused],['已设置懒加载提示的头像模板',metrics.avatarTemplates],['已回收预设排序实例',metrics.baibaiSortablesDestroyed]]);
+        for (const [name, phase] of [['核心预加载',value.preload?.core],['扩展预加载',value.preload?.extensions],['启动并发预取',startup]]) {
+            if (phase) section(name,[['已请求',phase.requested ?? phase.started],['已完成',phase.completed],['失败',phase.failed],['进行中',phase.active]]);
+        }
+        if (runtime.mvu) section('MVU 静态脚本预热', [['可用',runtime.mvu.available ? '是' : '否'],['已安排',runtime.mvu.scheduled],['已完成',runtime.mvu.completed],['失败',runtime.mvu.failed],['进行中',runtime.mvu.active],['已读取字节',runtime.mvu.bytes]]);
+        const fields = { '角色索引':[['阶段','phase'],['已完成','complete']], '快速回复':[['集合','sets'],['已读取集合','loadedSets'],['正文大小（字节）','bodyBytes'],['固定集合','pinnedSets'],['待保存集合','dirtySets']], '私人正文缓存':[['本页持久缓存命中','persistentHits'],['下载正文','downloadedBodies'],['版本检查','versionChecks'],['失效记录','invalidations']] };
+        for (const [name, snapshot] of Object.entries(snapshots)) {
+            if (!snapshot) continue;
+            const rows = snapshot.error ? [['读取失败',snapshot.error,'error']] : fields[name].map(([label,key])=>[label,snapshot[key]]);
+            if (snapshot.progress) rows.push(['索引进度',`${snapshot.progress.done ?? 0} / ${snapshot.progress.total ?? '未知'}`]);
+            if (snapshot.storageError) rows.push(['存储错误',snapshot.storageError,'error']);
+            section(name,rows);
+        }
+        json.textContent = JSON.stringify({ ...value, snapshots, startup }, null, 2);
+    }
+    container.querySelector('.ts-diagnostic-refresh').addEventListener('click',refresh);
+    return { refresh };
+}
