@@ -23,6 +23,11 @@ export const FEATURES = {
     lazyAvatars: { label: '列表头像按需加载', description: '屏外头像延后下载，保留完整角色和 Persona 列表。', server: false, providers: ['tavern', 'baibaixiang', 'native'], default: 'tavern' },
     chatRendering: { label: '屏外消息绘制优化', description: '保留完整 DOM，仅减少屏外布局和绘制。', server: false, providers: ['tavern', 'baibaixiang', 'native'], default: 'tavern' },
     parallelBackgrounds: { label: '背景资料并发读取', description: '并行读取背景与文件夹，元数据等待背景索引生成后读取。', server: false, providers: ['tavern', 'native'], default: 'tavern' },
+    startupReadAhead: { label: '启动读取预取', description: '提前读取独立启动资料，仍按酒馆原有顺序应用状态和事件。实验性功能；更改读取时机，遇到扩展兼容问题请关闭。', server: true, experimental: true, providers: ['tavern', 'native'], default: 'native' },
+    backgroundGalleryLazy: { label: '背景图库按需构建', description: '延后构建未打开的背景图库，首次打开或命令使用时构建；背景设置保持生效。依赖启动时图库 DOM 的扩展可能不兼容。', server: true, experimental: true, providers: ['tavern', 'native'], default: 'native' },
+    characterWorker: { label: '完整角色工作线程读取', description: '在共享工作线程解析完整角色，减少大卡片阻塞服务器主线程。实验性功能，不保证单次读取更快。', server: true, experimental: true, providers: ['tavern', 'native'], default: 'native' },
+    heavyTaskBudget: { label: '重任务并发预算', description: '角色、预设和世界书的重读取共享并发预算，优先处理前台请求；可能延长后台索引完成时间。', server: true, experimental: true, providers: ['tavern', 'native'], default: 'native' },
+    extensionInitTasks: { label: '扩展注册任务调度', description: '对开发者主动注册的面板和历史消息任务按需执行、分帧处理；未接入的扩展保持原初始化方式。', server: true, experimental: true, providers: ['tavern', 'native'], default: 'native' },
 };
 export function defaultProviders() {
     return Object.fromEntries(Object.entries(FEATURES).map(([key, feature]) => [key, feature.default]));

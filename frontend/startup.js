@@ -155,7 +155,31 @@ export async function parseFrames(response,kind) {
     } catch(error) { await reader.cancel(error).catch(()=>{});throw error; }
     finally {reader.releaseLock();}
 }
-export async function readStartup(kind,init,{fetchImpl,planPromise=globalThis.__tavernSprintPlan,activatePresets,globals=globalThis}={}) {
+let preparedSettings;
+
+/** Keep prefetch data private until getSettings reaches its original consumption point. */
+export function prepareStartupSettings(init, options = {}) {
+    const globals = options.globals || globalThis;
+    const bridge = globals.__baibaokuEarlyBridge;
+    if (bridge?.installed === true && bridge.settingsAccelerationEnabled === true) return false;
+    if (preparedSettings) return true;
+    preparedSettings = readStartupNow('settings', init, { ...options, activatePresets: async () => {} });
+    preparedSettings.catch(() => {}); // Errors are observed at the native getSettings await.
+    return true;
+}
+export function disposeStartupSettings() { preparedSettings = undefined; }
+export async function readStartup(kind, init, options = {}) {
+    if (kind !== 'settings' || !preparedSettings) return readStartupNow(kind, init, options);
+    const pending = preparedSettings;
+    preparedSettings = undefined;
+    const result = await pending;
+    if (result.data?.tavernSprintLazyPresets) {
+        const activate = options.activatePresets || (await import('./preset-catalog.js')).activatePresetCatalog;
+        await activate(result.data, { fetchImpl: options.fetchImpl || ((...args) => (options.globals || globalThis).fetch(...args)), getHeaders: () => init.headers });
+    }
+    return result;
+}
+async function readStartupNow(kind,init,{fetchImpl,planPromise=globalThis.__tavernSprintPlan,activatePresets,globals=globalThis}={}) {
     if (fetchImpl === undefined) fetchImpl = (...args) => globals.fetch(...args);
     const read=READS[kind]; if(!read)throw new Error('Unknown startup read');
     const lifetime=kind==='characters' ? globals[Symbol.for('tavern-sprint.runtime')]?.configurationSignal : undefined;

@@ -144,9 +144,12 @@ export function installRuntime({ providers = {}, capabilities = {}, metrics = {}
     if (enabled.chatRendering) cleanups.push(installChatRendering(document));
     const originalFetch = globals.fetch;
     const configurationLifetime = new AbortController();
-    const clearEntityReaders = () => {
+    const clearEntityReaders = event => {
         mvu?.dispose();
         globals[Symbol.for('tavern-sprint.startup-templates')]?.dispose();
+        globals[Symbol.for('tavern-sprint.startup-read-ahead')]?.dispose();
+        if (event?.type === 'pagehide') globals.tavernSprintInit?.cancelBatches();
+        else globals.tavernSprintInit?.dispose();
         configurationLifetime.abort(new DOMException('页面或账号已改变，配置提交已取消，请刷新后重试', 'AbortError'));
         globals.__tavernSprintPresetCatalog?.dispose();
         globals.__tavernSprintQuickReplies?.dispose();
@@ -171,6 +174,7 @@ export function installRuntime({ providers = {}, capabilities = {}, metrics = {}
             if (!current.mvuPreload.supported) return;
             enabled.mvuPreload = true; effective.mvuPreload = 'tavern';
             mvu = installMvuPreload({ globals, context });
+            globals.dispatchEvent(new globals.CustomEvent('tavern-sprint:runtime-status'));
         };
         context.eventSource.once(context.eventTypes.APP_READY, ready);
         cleanups.push(() => context.eventSource.removeListener(context.eventTypes.APP_READY, ready));
@@ -185,6 +189,7 @@ export function installRuntime({ providers = {}, capabilities = {}, metrics = {}
             if (disposed) return disposed;
             active = false;
             globals[Symbol.for('tavern-sprint.startup-templates')]?.dispose();
+            globals[Symbol.for('tavern-sprint.startup-read-ahead')]?.dispose();
             configurationLifetime.abort(new DOMException('配置运行环境已关闭，请刷新后重试', 'AbortError'));
             for (const cleanup of cleanups) cleanup();
             disposed = transport.dispose().then(() => {

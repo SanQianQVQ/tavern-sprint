@@ -20,7 +20,20 @@ async function fixture(t){
     const write=async(id,name,extra={})=>fs.writeFile(path.join(directories.characters,id),JSON.stringify({name,fav:false,date_added:1,create_date:'2026-01-01',data_size:12,data:{name,creator_notes:'完整说明'.repeat(200),tags:['long tag']},...extra}));
     return {root,cacheRoot,directories,readCharacter,write,metrics:()=>({reads,maxActive})};
 }
-async function ready(catalog){for(let i=0;i<1000;i++){const state=await catalog.status();if(state.state==='ready')return state;if(state.state==='error')throw new Error(state.error);await new Promise(resolve=>setImmediate(resolve));}throw new Error('catalog did not become ready');}
+async function ready(catalog){
+    let timer,expired=false;
+    const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>{expired=true;reject(new Error('catalog did not become ready within 5 seconds'));},5000);});
+    const completed=(async()=>{
+        while(!expired){
+            const state=await catalog.status();
+            if(state.state==='ready')return state;
+            if(state.state==='error')throw new Error(state.error);
+            if(catalog.job)await catalog.job;
+            else await new Promise(resolve=>setImmediate(resolve));
+        }
+    })();
+    try{return await Promise.race([completed,timeout]);}finally{clearTimeout(timer);}
+}
 const query={limit:1,sort:{field:'id',direction:'asc'},search:{mode:'name',text:''},filters:{fav:null}};
 test('query snapshots share immutable metadata while retaining separate order and revision fences',async t=>{
     const f=await fixture(t);await f.write('a.png','Alpha');await f.write('b.png','Beta');
@@ -320,4 +333,22 @@ test('a priority card changed during its read is retried before the remaining ba
  const catalog=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,adapterRevision:'v1',readCharacter:async(id,...args)=>{if(id==='zz-rest.png'){entered();await held;}const value=await f.readCharacter(id,...args);if(id==='z-current.png'&&!changed){changed=true;await f.write(id,'Current restored');}return value;}});
  await catalog.bootstrap({priorityIds:['z-current.png']});await reached;
  try {assert.equal(catalog.rows.get('z-current.png')?.name,'Current restored');}finally{release();await catalog.job;}
+});
+
+test('serialized full reads preserve the wire envelope and reject cards changed during worker projection', async t => {
+    const f=await fixture(t);await f.write('a.png','Alpha');
+    const catalog=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,readCharacter:f.readCharacter,readFull:async(id,dirs)=>({serialized:await fs.readFile(path.join(dirs.characters,id)),metadata:{name:'Alpha'}}),adapterRevision:'v1'});
+    assert.equal(typeof catalog.readSerialized,'function');
+    const result=await catalog.readSerialized('a.png');assert.equal(JSON.parse(result.serialized).name,'Alpha');
+    const envelope=JSON.parse(await catalog.getSerialized('a.png'));assert.equal(envelope.character.name,'Alpha');assert.equal(envelope.revision,result.revision);
+    catalog.readFull=async()=>{await f.write('a.png','Changed');return {serialized:Buffer.from('{"name":"Alpha"}'),metadata:{name:'Alpha'}};};
+    await assert.rejects(catalog.readSerialized('a.png'),{code:'CHARACTER_CHANGED'});
+    await fs.rm(path.join(f.directories.characters,'a.png'));
+    await assert.rejects(catalog.readSerialized('a.png'),{code:'CHARACTER_NOT_FOUND'});
+});
+
+test('ready helper waits for a legitimate background read rather than counting event-loop turns',async t=>{
+ const f=await fixture(t);await f.write('slow.png','Slow but valid');
+ const catalog=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,adapterRevision:'v1',readCharacter:async(...args)=>{await new Promise(resolve=>setTimeout(resolve,200));return f.readCharacter(...args);}});
+ await catalog.query(query);const state=await ready(catalog);assert.equal(state.state,'ready');assert.equal(state.progress.done,1);assert.equal(state.progress.failed,0);
 });
