@@ -334,7 +334,7 @@ test('native HTTP 200 disk failure cannot produce a success toast in either save
 
 test('grouped settings expose actual state and keep pending saved changes distinct', async t => {
     const env=await mount(); t.after(env.dispose);
-    assert.equal(env.w.document.querySelector('#ts-panel-performance').querySelectorAll('.ts-feature-group').length,4);
+    assert.equal(env.w.document.querySelector('#ts-panel-performance').querySelectorAll('.ts-feature-group').length,5);
     const select=env.w.document.querySelector('#ts-readCoalescing');
     assert.match(select.parentElement.textContent,/本页已启用/);
     select.value='native'; select.dispatchEvent(new env.w.Event('change',{bubbles:true}));
@@ -552,4 +552,17 @@ test('late helper capability enables the saved MVU choice without resetting anot
     assert.equal(mvu.querySelector('option[value=tavern]').disabled, false);
     assert.equal(mvu.value, 'tavern');
     assert.equal(other.value, 'native');
+});
+
+test('startup experiments are grouped and remain off for existing users', async () => {
+    const env = await mount();
+    try {
+        const names = ['startupReadAhead', 'backgroundGalleryLazy', 'characterWorker', 'heavyTaskBudget', 'extensionInitTasks'];
+        for (const name of names) {
+            const select = env.w.document.querySelector(`select[data-feature="${name}"]`);
+            assert.ok(select, name);
+            assert.equal(select.value, 'native', name);
+            assert.equal(select.closest('details').querySelector('summary').textContent, '实验性功能（默认关闭）');
+        }
+    } finally { env.dispose(); }
 });
