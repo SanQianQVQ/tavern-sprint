@@ -33,7 +33,7 @@
 #tavern-sprint-settings .ts-note,
 #tavern-sprint-settings .ts-update-status,
 #tavern-sprint-settings .ts-restart { line-height: 1.6; font-size: .88em; margin: .5rem 0; overflow-wrap: anywhere; }
-#tavern-sprint-settings .ts-restart { border-left: 2px solid var(--ts-warning); padding-left: .7rem; }
+#tavern-sprint-settings .ts-restart { border-inline-start: 2px solid var(--ts-warning); padding-inline-start: .7rem; }
 #tavern-sprint-settings .ts-version { display: block; margin-top: .35rem; font-size: .8em; font-weight: 400; opacity: .75; font-variant-numeric: tabular-nums; }
 #tavern-sprint-settings .checkbox_label { gap: .6rem; padding: .35rem 0; }
 #tavern-sprint-settings .ts-metrics { max-height: 20rem; overflow: auto; white-space: pre-wrap; font-size: .82em; }
@@ -63,6 +63,10 @@
 #tavern-sprint-settings .ts-compression-levels label { flex: 1 1 9rem; display: flex; align-items: center; justify-content: space-between; gap: .6rem; }
 #tavern-sprint-settings .ts-compression-levels input { width: 4.5rem; min-height: 2.35rem; margin: 0; }
 
+#tavern-sprint-settings .ts-language-row { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; }
+#tavern-sprint-settings .ts-language-row select { flex: 1 1 13rem; width: auto; }
+#tavern-sprint-settings .ts-tabs button { overflow-wrap: anywhere; }
+#tavern-sprint-settings .ts-metrics { direction: ltr; text-align: start; }
 /* Semantic state colors are shared by connection, features, cache and diagnostics. */
 #tavern-sprint-settings { --ts-success: #91c7a5; --ts-warning: #e6ad66; --ts-error: #e59b9b; --ts-off: #a8adb5; }
 #tavern-sprint-settings [data-tone="running"] { color: var(--ts-success); }
@@ -76,10 +80,10 @@
 #tavern-sprint-settings .ts-diagnostic-section { border-top: 1px solid var(--ts-line); padding: .5rem 0; }
 #tavern-sprint-settings .ts-diagnostic-section h4 { margin: .4rem 0; font-size: 1em; }
 #tavern-sprint-settings .ts-diagnostic-section dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .5rem 1rem; margin: .65rem 0; font-size: .9em; line-height: 1.5; }
-#tavern-sprint-settings .ts-diagnostic-section dd { margin: 0; text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+#tavern-sprint-settings .ts-diagnostic-section dd { margin: 0; text-align: end; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 @media (max-width: 480px) {
     #tavern-sprint-settings .ts-diagnostic-section dl { grid-template-columns: minmax(0, 1fr); gap: .2rem; }
-    #tavern-sprint-settings .ts-diagnostic-section dd { text-align: left; margin-bottom: .5rem; }
+    #tavern-sprint-settings .ts-diagnostic-section dd { text-align: start; margin-bottom: .5rem; }
 }
 
 #tavern-sprint-settings :is(.ts-cache-inventory-toolbar,.ts-cache-item-actions,.ts-cache-pagination) { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; padding: .6rem 0; }
@@ -89,8 +93,8 @@
 #tavern-sprint-settings :is(.ts-cache-category-summary,.ts-cache-item-summary)::before { content: '▸'; color: var(--ts-accent); }
 #tavern-sprint-settings details[open] > :is(.ts-cache-category-summary,.ts-cache-item-summary)::before { content: '▾'; }
 #tavern-sprint-settings .ts-cache-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-#tavern-sprint-settings .ts-cache-size { flex: none; text-align: right; font-size: .85em; font-weight: 400; font-variant-numeric: tabular-nums; }
-#tavern-sprint-settings .ts-cache-item { margin-left: .5rem; border-top: 1px solid color-mix(in srgb, var(--ts-line), transparent 50%); }
+#tavern-sprint-settings .ts-cache-size { flex: none; text-align: end; font-size: .85em; font-weight: 400; font-variant-numeric: tabular-nums; }
+#tavern-sprint-settings .ts-cache-item { margin-inline-start: .5rem; border-top: 1px solid color-mix(in srgb, var(--ts-line), transparent 50%); }
 #tavern-sprint-settings .ts-cache-item summary { font-size: .95em; }
 #tavern-sprint-settings :is(.ts-cache-policy-fields,.ts-cdn-fields) { display: grid; grid-template-columns: minmax(0, 1fr); gap: .7rem; padding: .3rem 0 .8rem; }
 #tavern-sprint-settings :is(.ts-cache-policy-fields,.ts-cdn-content) label { display: flex; flex-direction: column; gap: .35rem; font-size: .9em; line-height: 1.5; }
@@ -105,9 +109,11 @@
 #tavern-sprint-settings .ts-cdn-purge-paths { max-height: 16rem; overflow: auto; overflow-wrap: anywhere; }
 @media (max-width: 480px) {
     #tavern-sprint-settings .ts-cache-size { max-width: 42%; }
-    #tavern-sprint-settings .ts-cache-item { margin-left: .15rem; }
+    #tavern-sprint-settings .ts-cache-item { margin-inline-start: .15rem; }
 }
 
 @container tavern-sprint (min-width: 440px) {
     #tavern-sprint-settings .ts-tabs { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
+
+#tavern-sprint-settings[dir="rtl"] details:not([open]) > :is(.ts-cache-category-summary,.ts-cache-item-summary)::before { content: "◂"; }

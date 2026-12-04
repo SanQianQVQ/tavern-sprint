@@ -1,9 +1,11 @@
+import { getI18n } from './i18n.js';
 import { createPrivateStore } from './private-store.js';
 import { installAssetCache } from './asset-cache.js';
 import { CACHE_CATEGORIES, effectivePolicy, policyKey, privateKey, validatePolicy, emptyOperation } from './cache-policy.js';
 
 /** One authenticated facade for the two independently partitioned browser stores. */
-export function createCacheManager({ globals = globalThis, getHeaders = () => ({ 'Content-Type': 'application/json' }) } = {}) {
+export function createCacheManager({ globals = globalThis, getHeaders = () => ({ 'Content-Type': 'application/json' }), i18n = getI18n(globals) } = {}) {
+    const t = i18n.t;
     let store, scope, closed = false;
     const lifetime = new AbortController();
     const privateStore = () => store ||= createPrivateStore({ indexedDB: globals.indexedDB });
@@ -11,7 +13,11 @@ export function createCacheManager({ globals = globalThis, getHeaders = () => ({
     async function identity(signal) {
         check(signal);
         const response = await globals.fetch('/api/plugins/tavern-sprint/config', { cache: 'no-store', signal: signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal });
-        if (!response.ok) throw new Error(`无法确认当前用户身份 (${response.status})，未操作本地缓存`);
+        if (!response.ok) {
+            const error = new Error(`无法确认当前用户身份 (${response.status})，未操作本地缓存`);
+            error.render = () => t`无法确认当前用户身份 (${response.status})，未操作本地缓存`;
+            throw error;
+        }
         const config = await response.json(); check(signal);
         const current = config.privateData?.scope;
         if (typeof current !== 'string' || !current || (scope && current !== scope)) throw new Error('用户身份已变化，请重新打开缓存管理');
