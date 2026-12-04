@@ -194,3 +194,17 @@ test('runtime disposal retains the confirmation gate until native compression ca
     release(); await disposing; await new Promise(resolve => setImmediate(resolve));
     assert.equal(sent.length, 0);
 });
+
+test('preset memory cleanup follows its frontend provider instead of installing unconditionally', async () => {
+    const env=environment();
+    const container=env.document.createElement('div');container.id='completion_prompt_manager';env.document.body.append(container);
+    env.globals.__baiBaiToolkitExtensionInstalled={};
+    let runtime=installRuntime({...env,providers:{presetMemoryCleanup:'native'}});
+    assert.equal(runtime.snapshot().metrics.baibaiSortableCleanupStatus,undefined);
+    await runtime.dispose();
+    runtime=installRuntime({...env,providers:{presetMemoryCleanup:'tavern'}});
+    assert.equal(runtime.snapshot().providers.presetMemoryCleanup,'tavern');
+    assert.equal(runtime.snapshot().metrics.baibaiSortableCleanupStatus,'observing');
+    await runtime.dispose();
+    assert.equal(runtime.snapshot().metrics.baibaiSortableCleanupStatus,'disposed');
+});

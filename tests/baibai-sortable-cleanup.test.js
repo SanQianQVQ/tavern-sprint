@@ -34,7 +34,11 @@ function environment(t) {
         }) };
         return { el, raw };
     }
-    const settle = () => new Promise(resolve => globals.setTimeout(resolve, 15));
+    const settle = async () => {
+        // Let MutationObserver enqueue cleanup before waiting for its timer task.
+        await Promise.resolve();
+        await new Promise(resolve => globals.setTimeout(resolve, 0));
+    };
     t.after(() => {
         Sortable.active = null; Sortable.dragged = null;
         for (const raw of instances) if (raw.el) raw.destroy();
@@ -148,11 +152,12 @@ test('only the stable prompt-manager subtree is observed, not chat changes', asy
     assert.equal(env.metrics.baibaiSortablesDestroyed, 0);
 });
 
-test('runtime installs compatibility cleanup independently of optimization providers and disposes it', async t => {
+test('runtime installs selected compatibility cleanup and disposes it', async t => {
     const env = environment(t);
     env.globals.fetch = async () => Response.json({});
     env.globals.Request = Request; env.globals.Response = Response;
-    const runtime = installRuntime(env);
+    env.globals.__baiBaiToolkitExtensionInstalled = {};
+    const runtime = installRuntime({ ...env, providers: { presetMemoryCleanup: 'tavern' } });
     const first = env.list(); first.el.remove(); await env.settle();
     assert.equal(env.Sortable.get(first.el), null);
     assert.equal(runtime.snapshot().metrics.baibaiSortablesDestroyed, 1);

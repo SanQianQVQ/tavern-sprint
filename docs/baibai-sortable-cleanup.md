@@ -1,12 +1,12 @@
 # 柏宝箱（BBTools）预设列表的资源回收
 
-TavernSprint 会回收柏宝箱（BBTools）已移出页面、但仍留在 Sortable 注册表中的预设列表。当前页面上的拖拽、分组和编辑功能仍由柏宝箱（BBTools）负责。
+在「界面与内存」中将「预设列表资源回收」选择为 TavernSprint，保存并刷新后，会回收柏宝箱（BBTools）已移出页面、但仍留在 Sortable 注册表中的预设列表。当前页面上的拖拽、分组和编辑功能仍由柏宝箱（BBTools）负责。
 
 兼容层只观察静态 `#completion_prompt_manager` 容器的节点移除，检查顶层预设列表、组内列表及预设全局库列表。它通过 Vue 组件暴露的 Sortable 构造器调用 `get(element)`，验证原始实例、`destroy` / `option` 接口及精确分组名 `bai-bai-preset-prompts` 或 `bai-bai-global-library` 后才回收。重插页面的节点、上游已销毁的实例和接口不匹配的列表均跳过。同一 Sortable 库有选中或正在拖动的条目时，整批回收推迟到拖拽结束事件后的任务，避免破坏其他列表的拖拽状态。
 
-“查看运行统计”的 `runtime.metrics` 包含：
+“运行详情”的 `runtime.metrics` 包含：
 
-- `baibaiSortableCleanupStatus`：`observing` 为观察中，`unavailable` 为未找到容器或浏览器接口，`disposed` 为已关闭。观察中不代表页面安装了柏宝箱（BBTools）。
+- `baibaiSortableCleanupStatus`：`observing` 为观察中，`unavailable` 为未找到容器或浏览器接口，`disposed` 为已关闭。面板只在检测到柏宝箱及对应容器后启用观察。
 - `baibaiSortablesDestroyed`：本次运行成功回收的实例数。统计不保存旧 DOM 引用。
 
 关闭运行环境会停止观察、撤销事件与待执行任务、释放待处理节点；不会销毁仍连接在页面上的列表。关闭后不会补处理此前遗留的 detached DOM；检验修复效果应从刷新后的新页面开始。

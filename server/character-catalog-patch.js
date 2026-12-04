@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { atomicWrite } from './patch.js';
+import { atomicWrite, patchFailure } from './patch.js';
 
 const FILE = 'public/script.js';
 const RECORD = '.tavern-sprint-character-catalog-patch.json';
@@ -62,7 +62,7 @@ export async function installCharacterCatalogPatch(root) {
         record.status = 'installed';
         await atomicWrite(path.join(root, RECORD), JSON.stringify(record, null, 2));
         return { supported: true, reason: '' };
-    } catch (error) { return { supported: false, reason: `${FILE}: ${error.code || error.message}` }; }
+    } catch (error) { return { supported: false, ...patchFailure(error), reason: `${FILE}: ${error.code || error.message}` }; }
 }
 
 export async function removeCharacterCatalogPatch(root) {

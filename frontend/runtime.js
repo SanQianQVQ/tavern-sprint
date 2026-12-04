@@ -25,6 +25,8 @@ export function detectCapabilities(document, globals = globalThis, registry = {}
     const toolkitDisabled = registeredToolkit?.enabled === false || settings?.disabledExtensions?.some(name => name === 'ST-BaiBai-Tools' || name === 'third-party/ST-BaiBai-Tools');
     const toolkit = settings?.baiBaiToolkit;
     const installedToolkit = globals.__baiBaiToolkitExtensionInstalled;
+    capabilities.presetMemoryCleanup = installedToolkit && document?.querySelector('#completion_prompt_manager') && typeof globals.MutationObserver === 'function'
+        ? yes() : no('未检测到柏宝箱预设列表；不需要启用此兼容回收');
     const toolkitScript = document?.querySelector('script[src*="/third-party/ST-BaiBai-Tools/"]');
     // Registration is only evidence of a candidate: ST can still reject dependencies,
     // Extras requirements, client compatibility, or the script itself during activation.
@@ -130,12 +132,14 @@ export function installRuntime({ providers = {}, capabilities = {}, metrics = {}
         const external = Object.entries(current[feature]?.providerAvailability ?? {}).find(([, state]) => state.active)?.[0];
         effective[feature] = enabled[feature] ? 'tavern' : external ?? 'native';
     }
-    const cleanups = [installBaibaiSortableCleanup({ document, globals, metrics })];
+    const cleanups = [];
+    if (enabled.presetMemoryCleanup) cleanups.push(installBaibaiSortableCleanup({ document, globals, metrics }));
     if (enabled.lazyAvatars) cleanups.push(installAvatarHints(document, metrics));
     if (enabled.chatRendering) cleanups.push(installChatRendering(document));
     const originalFetch = globals.fetch;
     const configurationLifetime = new AbortController();
     const clearEntityReaders = () => {
+        globals[Symbol.for('tavern-sprint.startup-templates')]?.dispose();
         configurationLifetime.abort(new DOMException('页面或账号已改变，配置提交已取消，请刷新后重试', 'AbortError'));
         globals.__tavernSprintPresetCatalog?.dispose();
         globals.__tavernSprintQuickReplies?.dispose();
@@ -159,6 +163,7 @@ export function installRuntime({ providers = {}, capabilities = {}, metrics = {}
         dispose() {
             if (disposed) return disposed;
             active = false;
+            globals[Symbol.for('tavern-sprint.startup-templates')]?.dispose();
             configurationLifetime.abort(new DOMException('配置运行环境已关闭，请刷新后重试', 'AbortError'));
             for (const cleanup of cleanups) cleanup();
             disposed = transport.dispose().then(() => {

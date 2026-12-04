@@ -1,0 +1,470 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const exec = promisify(execFile);
+const updates = await import('../server/updates.js').catch(() => ({}));
+const transaction = await import('../server/update-transaction.js').catch(() => ({}));
+const patches = await import('../server/update-patch.js').catch(() => ({}));
+const origin = 'https://github.com/SanQianQVQ/tavern-sprint.git';
+const admin = {profile:{admin:true}};
+const user = {profile:{admin:false}};
+async function put(root, name, content) {
+    const file = path.join(root,name); await fs.mkdir(path.dirname(file),{recursive:true}); await fs.writeFile(file,content);
+}
+async function fixture(t) {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(),'tavern-update-'));
+    t.after(()=>fs.rm(root,{recursive:true,force:true}));
+    const pluginRoot = path.join(root,'plugins/tavern-sprint');
+    const remote = path.join(root,'remote');
+    await put(pluginRoot,'package.json',JSON.stringify({name:'tavern-sprint',version:'1.0.0',type:'module'}));
+    await put(pluginRoot,'package-lock.json',JSON.stringify({name:'tavern-sprint',version:'1.0.0',lockfileVersion:3,packages:{'':{name:'tavern-sprint',version:'1.0.0'}}}));
+    await put(pluginRoot,'server/update-files.json',JSON.stringify(['public/script.js']));
+    await put(pluginRoot,'tools/uninstall.js',`import fs from 'node:fs/promises';await fs.writeFile(process.argv[2]+'/public/script.js','native');`);
+    await put(pluginRoot,'tools/prepare-startup.js',`import fs from 'node:fs/promises';await fs.writeFile(process.argv[2]+'/public/script.js','old adapter');`);
+    await put(root,'public/script.js','old adapter');
+    await put(root,'server.js',"try {\n    await import('./src/server-main.js');\n} catch (error) {console.error(error);}");
+    await put(root,'src/plugin-loader.js','            const pluginRepo = git(pluginPath);');
+    await patches.installUpdatePatches(root,{pluginRoot});
+    await put(pluginRoot,'.gitignore','node_modules/\n');
+    await exec('git',['init','-b','main'],{cwd:pluginRoot});
+    await exec('git',['config','user.email','test@example.invalid'],{cwd:pluginRoot});
+    await exec('git',['config','user.name','Update test'],{cwd:pluginRoot});
+    await exec('git',['add','.'],{cwd:pluginRoot}); await exec('git',['commit','-qm','old'],{cwd:pluginRoot});
+    await exec('git',['remote','add','origin',origin],{cwd:pluginRoot});
+    await exec('git',['clone','--bare',pluginRoot,remote]);
+    const author = path.join(root,'author'); await exec('git',['clone',remote,author]);
+    await exec('git',['config','user.email','test@example.invalid'],{cwd:author}); await exec('git',['config','user.name','Update test'],{cwd:author});
+    await put(author,'package.json',JSON.stringify({name:'tavern-sprint',version:'2.0.0',type:'module'}));
+    await put(author,'tools/prepare-startup.js',`import fs from 'node:fs/promises';await fs.writeFile(process.argv[2]+'/public/script.js','new adapter');if(process.env.TAVERN_TEST_PREPARE_FAIL)throw new Error('prepare failed');`);
+    await exec('git',['add','.'],{cwd:author}); await exec('git',['commit','-qm','new'],{cwd:author}); await exec('git',['push'],{cwd:author});
+    const latest = (await exec('git',['rev-parse','HEAD'],{cwd:author})).stdout.trim();
+    const calls=[];
+    const runner=async(command,args,options={})=>{
+        calls.push([command,...args]);
+        const redirected=args.includes('--get-url')?args:args.map(arg=>arg===origin?remote:arg);
+        const result=await exec(command,redirected,{...options,env:{...process.env,...options.env}});
+        if(command==='git' && args[0]==='clone') await exec('git',['remote','set-url','origin',origin],{cwd:args.at(-1)});
+        return result;
+    };
+    return {root,pluginRoot,remote,author,latest,calls,runner};
+}
+
+test('check and stage use fixed origin without changing loaded source or dependencies',async t=>{
+    assert.equal(typeof updates.createUpdateService,'function');
+    const f=await fixture(t); const service=await updates.createUpdateService(f.root,{pluginRoot:f.pluginRoot,runner:f.runner});t.after(()=>service.dispose());
+    assert.deepEqual((await service.status(admin)).policy,{checkEnabled:true,autoUpdate:false});
+    const current=(await exec('git',['rev-parse','HEAD'],{cwd:f.pluginRoot})).stdout.trim();
+    const checked=await service.check(admin);assert.equal(checked.server.latestCommit,f.latest);assert.equal(checked.server.updateAvailable,true);
+    const staged=await service.stage(admin);assert.equal(staged.server.state,'staged');assert.equal(staged.server.requiresRestart,true);
+    assert.equal((await exec('git',['rev-parse','HEAD'],{cwd:f.pluginRoot})).stdout.trim(),current);
+    assert.equal(await fs.readFile(path.join(f.root,'public/script.js'),'utf8'),'old adapter');
+    assert.ok(f.calls.some(call=>call[0].includes('npm')&&call.includes('--ignore-scripts')));
+    assert.ok(!f.calls.some(call=>call.includes('pull')));
+});
+
+test('server update policies and staging require admin; checks remain available when disabled',async t=>{
+    assert.equal(typeof updates.createUpdateService,'function');const f=await fixture(t);
+    const service=await updates.createUpdateService(f.root,{pluginRoot:f.pluginRoot,runner:f.runner});t.after(()=>service.dispose());
+    await assert.rejects(service.stage(user),error=>error.status===403);
+    await assert.rejects(service.setPolicy(user,{checkEnabled:false,autoUpdate:false}),error=>error.status===403);
+    await assert.rejects(service.setPolicy(admin,{checkEnabled:false,autoUpdate:true}),error=>error.status===400);
+    await service.setPolicy(admin,{checkEnabled:false,autoUpdate:false});assert.equal((await service.check(user)).server.updateAvailable,true);
+    assert.equal((await service.status(user)).capabilities.canStage,false);
+});
+
+test('dirty installed trees and nonofficial origin cannot be staged',async t=>{
+    assert.equal(typeof updates.createUpdateService,'function');const f=await fixture(t);
+    const service=await updates.createUpdateService(f.root,{pluginRoot:f.pluginRoot,runner:f.runner});t.after(()=>service.dispose());
+    await put(f.pluginRoot,'package.json','{"name":"local change"}');await assert.rejects(service.stage(admin),/未提交|修改/);
+    await exec('git',['checkout','--','package.json'],{cwd:f.pluginRoot});await exec('git',['remote','set-url','origin','https://example.invalid/other.git'],{cwd:f.pluginRoot});
+    await assert.rejects(service.stage(admin),/官方/);
+});
+
+for(const fail of [false,true])test(`startup transaction ${fail?'restores old plugin and source after preparation failure':'applies staged release with old uninstall before new prepare'}`,async t=>{
+    assert.equal(typeof transaction.applyPendingUpdate,'function');const f=await fixture(t);
+    const service=await updates.createUpdateService(f.root,{pluginRoot:f.pluginRoot,runner:f.runner});t.after(()=>service.dispose());await service.stage(admin);
+    const runner=async(command,args,options={})=>f.runner(command,args,{...options,env:{...options.env,...(fail?{TAVERN_TEST_PREPARE_FAIL:'1'}:{})}});
+    const outcome=await transaction.applyPendingUpdate(f.root,{pluginRoot:f.pluginRoot,runner});
+    assert.equal(outcome.applied,!fail);
+    assert.equal(await fs.readFile(path.join(f.root,'public/script.js'),'utf8'),fail?'old adapter':'new adapter');
+    assert.equal(JSON.parse(await fs.readFile(path.join(f.pluginRoot,'package.json'),'utf8')).version,fail?'1.0.0':'2.0.0');
+    assert.equal(outcome.rolledBack,fail);
+});
+
+test('startup hook and native auto-pull exclusion are exact and removable',async t=>{
+    assert.equal(typeof patches.installUpdatePatches,'function');const f=await fixture(t);
+    const entry="try {\n    await import('./src/server-main.js');\n} catch (error) { console.error(error); }\n";
+    const loader="async function updatePlugins(pluginsPath) { for (const directory of directories) { const pluginPath = path.join(pluginsPath, directory);\n            const pluginRepo = git(pluginPath); } }";
+    await put(f.root,'server.js',entry);await put(f.root,'src/plugin-loader.js',loader);
+    assert.equal((await patches.installUpdatePatches(f.root,{pluginRoot:f.pluginRoot})).supported,true);
+    const modified=await fs.readFile(path.join(f.root,'src/plugin-loader.js'),'utf8');assert.match(modified,/TavernSprint/);assert.match(modified,/continue/);
+    await patches.removeUpdatePatches(f.root);
+    assert.equal(await fs.readFile(path.join(f.root,'server.js'),'utf8'),entry);assert.equal(await fs.readFile(path.join(f.root,'src/plugin-loader.js'),'utf8'),loader);
+});
+
+test('stale staged update preserves newly edited files and does not block the old server',async t=>{
+    const f=await fixture(t);const service=await updates.createUpdateService(f.root,{pluginRoot:f.pluginRoot,runner:f.runner});t.after(()=>service.dispose());await service.stage(admin);
+    await put(f.pluginRoot,'local-note.txt','keep me');
+    const result=await transaction.applyPendingUpdate(f.root,{pluginRoot:f.pluginRoot,runner:f.runner});
+    assert.equal(result.applied,false);assert.equal(result.rolledBack,false);
+    assert.equal(await fs.readFile(path.join(f.pluginRoot,'local-note.txt'),'utf8'),'keep me');
+    assert.equal(await fs.readFile(path.join(f.root,'public/script.js'),'utf8'),'old adapter');
+    await assert.rejects(fs.access(path.join(f.root,'.tavern-sprint-updates/pending.json')),error=>error.code==='ENOENT');
+});
+
+test('interrupted old-directory move is recovered using the journal before new host imports',async t=>{
+    const f=await fixture(t);const service=await updates.createUpdateService(f.root,{pluginRoot:f.pluginRoot,runner:f.runner});t.after(()=>service.dispose());await service.stage(admin);
+    const dir=path.join(f.root,'.tavern-sprint-updates');const pending=JSON.parse(await fs.readFile(path.join(dir,'pending.json'),'utf8'));
+    const journal={...pending,backup:'backup-interrupted',recovery:'recovery-interrupted',phase:'old-moved'};
+    await put(dir,'recovery-interrupted/sources.json',JSON.stringify([{file:'public/script.js',mode:0o644,data:Buffer.from('old adapter').toString('base64')} ]));
+    await put(dir,'transaction.json',JSON.stringify(journal));await fs.rename(f.pluginRoot,path.join(dir,journal.backup));await put(f.root,'public/script.js','native');
+    const result=await transaction.applyPendingUpdate(f.root,{pluginRoot:f.pluginRoot,runner:f.runner});assert.equal(result.rolledBack,true);
+    assert.equal(await fs.readFile(path.join(f.root,'public/script.js'),'utf8'),'old adapter');assert.equal(JSON.parse(await fs.readFile(path.join(f.pluginRoot,'package.json'),'utf8')).version,'1.0.0');
+});
+
+test('update route methods return admin denials as 403 and expose independent server state',async t=>{
+    const f=await fixture(t);const service=await updates.createUpdateService(f.root,{pluginRoot:f.pluginRoot,runner:f.runner});t.after(()=>service.dispose());
+    const routes=new Map();updates.mountUpdateRoutes({get:(name,fn)=>routes.set('GET '+name,fn),post:(name,fn)=>routes.set('POST '+name,fn)},service);
+    for(const endpoint of ['/updates/stage','/updates/policy']) {
+        let code=200,body;const res={status(value){code=value;return this;},json(value){body=value;}};
+        await routes.get('POST '+endpoint)({user,body:{checkEnabled:false,autoUpdate:false}},res);assert.equal(code,403);assert.match(body.error,/管理员/);
+    }
+    let status;await routes.get('GET /updates/status')({user}, {json(value){status=value;}});assert.equal(status.isAdmin,false);assert.equal(status.policy.autoUpdate,false);
+});
+
+test('normal host entry applies pending update before importing host modules',async t=>{
+    const f=await fixture(t);const service=await updates.createUpdateService(f.root,{pluginRoot:f.pluginRoot,runner:f.runner});t.after(()=>service.dispose());await service.stage(admin);
+    await put(f.root,'package.json','{"type":"module"}');
+    await put(f.root,'src/server-main.js',`import fs from 'node:fs/promises';await fs.writeFile('observed.txt',await fs.readFile('public/script.js','utf8'));`);
+    await exec(process.execPath,['server.js'],{cwd:f.root});
+    assert.equal(await fs.readFile(path.join(f.root,'observed.txt'),'utf8'),'new adapter');
+    await assert.rejects(fs.access(path.join(f.root,'.tavern-sprint-updates/runtime.json')),error=>error.code==='ENOENT');
+});
+
+test('applying while a host process is alive is rejected before any source mutation',async t=>{
+    const f=await fixture(t);const service=await updates.createUpdateService(f.root,{pluginRoot:f.pluginRoot,runner:f.runner});t.after(()=>service.dispose());await service.stage(admin);
+    await put(f.root,'.tavern-sprint-updates/runtime.json',JSON.stringify({pid:process.pid}));
+    const tool=new URL('../tools/apply-update.js',import.meta.url);
+    await assert.rejects(exec(process.execPath,[tool.pathname,f.root]),/运行|running/);
+    assert.equal(await fs.readFile(path.join(f.root,'public/script.js'),'utf8'),'old adapter');
+});
+
+test('disabled scheduled checks perform no remote work and explicit checks still work',async t=>{
+    const f=await fixture(t);const service=await updates.createUpdateService(f.root,{pluginRoot:f.pluginRoot,runner:f.runner});t.after(()=>service.dispose());
+    t.mock.timers.enable({apis:['setTimeout']});
+    await service.setPolicy(admin,{checkEnabled:false,autoUpdate:false});service.start();t.mock.timers.tick(24*60*60*1000);
+    assert.equal(f.calls.some(call=>call.includes('ls-remote')),false);
+    t.mock.timers.reset();await service.check(admin);assert.equal(f.calls.some(call=>call.includes('ls-remote')),true);
+});
+
+test('unavailable update storage disables only the updater and exposes its reason',async t=>{
+    const f=await fixture(t);await fs.rm(path.join(f.root,'.tavern-sprint-updates'),{recursive:true});await put(f.root,'.tavern-sprint-updates','not a directory');
+    const service=await updates.createUpdateService(f.root,{pluginRoot:f.pluginRoot,runner:f.runner});t.after(()=>service.dispose());
+    const status=await service.status(admin);assert.equal(status.capabilities.canStage,false);assert.match(status.capabilities.reason,/存储|目录/);
+    await assert.rejects(service.stage(admin),error=>error.status===503);
+});
+
+test('policy changes become effective only after successful durable writes',async t=>{
+    const f=await fixture(t);const service=await updates.createUpdateService(f.root,{pluginRoot:f.pluginRoot,runner:f.runner});t.after(()=>service.dispose());
+    await fs.mkdir(path.join(f.root,'.tavern-sprint-updates/policy.json'));
+    await assert.rejects(service.setPolicy(admin,{checkEnabled:false,autoUpdate:false}));
+    assert.deepEqual((await service.status(admin)).policy,{checkEnabled:true,autoUpdate:false});
+    await fs.rmdir(path.join(f.root,'.tavern-sprint-updates/policy.json'));
+    await Promise.all([service.setPolicy(admin,{checkEnabled:true,autoUpdate:true}),service.setPolicy(admin,{checkEnabled:false,autoUpdate:false})]);
+    assert.deepEqual((await service.status(admin)).policy,{checkEnabled:false,autoUpdate:false});
+    assert.deepEqual(JSON.parse(await fs.readFile(path.join(f.root,'.tavern-sprint-updates/policy.json'),'utf8')),{checkEnabled:false,autoUpdate:false});
+});
+
+test('transaction uninstall preserves the recovery entry until the new prepare finishes',async t=>{
+    const f=await fixture(t);
+    const patchModule=await import('../server/patch.js');
+    await put(f.root,'public/index.html','<html><head></head></html>');
+    await patchModule.removePatch(f.root,{preserveUpdater:true});
+    assert.equal((await patches.updatePatchStatus(f.root,{pluginRoot:f.pluginRoot})).supported,true);
+    await patchModule.removePatch(f.root);
+    assert.equal((await patches.updatePatchStatus(f.root,{pluginRoot:f.pluginRoot})).supported,false);
+});
+
+test('automatic updates wait for the startup window and stage without replacing running code',async t=>{
+    const f=await fixture(t);const service=await updates.createUpdateService(f.root,{pluginRoot:f.pluginRoot,runner:f.runner});t.after(()=>service.dispose());
+    await service.setPolicy(admin,{checkEnabled:true,autoUpdate:true});
+    let scheduled;
+    t.mock.method(globalThis,'setTimeout',(callback,delay)=>{scheduled={callback,delay};return {unref(){}};});
+    service.start();assert.equal(scheduled.delay,60_000);
+    assert.equal(f.calls.some(call=>call.includes('ls-remote')),false);
+    await scheduled.callback();
+    assert.equal((await service.status(admin)).server.requiresRestart,true);
+    assert.equal(await fs.readFile(path.join(f.root,'public/script.js'),'utf8'),'old adapter');
+    assert.equal(JSON.parse(await fs.readFile(path.join(f.pluginRoot,'package.json'),'utf8')).version,'1.0.0');
+});
+
+test('local modifications block installation but not read-only update detection',async t=>{
+    const f=await fixture(t);await put(f.pluginRoot,'local-note.txt','keep me');
+    const service=await updates.createUpdateService(f.root,{pluginRoot:f.pluginRoot,runner:f.runner});t.after(()=>service.dispose());
+    const status=await service.check(admin);assert.equal(status.server.updateAvailable,true);assert.equal(status.capabilities.canCheck,true);assert.equal(status.capabilities.canStage,false);
+    await assert.rejects(service.stage(admin),/修改/);assert.equal(await fs.readFile(path.join(f.pluginRoot,'local-note.txt'),'utf8'),'keep me');
+});
+
+test('a clean local commit outside official main is not replaced by an update',async t=>{
+    const f=await fixture(t);await put(f.pluginRoot,'local-note.txt','keep committed work');await exec('git',['add','.'],{cwd:f.pluginRoot});await exec('git',['commit','-qm','local work'],{cwd:f.pluginRoot});
+    const service=await updates.createUpdateService(f.root,{pluginRoot:f.pluginRoot,runner:f.runner});t.after(()=>service.dispose());
+    await assert.rejects(service.stage(admin),error=>error.code===128);
+    assert.equal(await fs.readFile(path.join(f.pluginRoot,'local-note.txt'),'utf8'),'keep committed work');
+});
+
+async function frontendFixture(t) {
+    const f=await fixture(t);const userRoot=path.join(f.root,'data/alice'),extensions=path.join(userRoot,'extensions'),frontend=path.join(extensions,'tavern-sprint');
+    await fs.mkdir(extensions,{recursive:true});await exec('git',['clone',f.pluginRoot,frontend]);await exec('git',['remote','set-url','origin',origin],{cwd:frontend});
+    const identity={profile:{admin:false},directories:{root:userRoot,extensions}};
+    const service=await updates.createUpdateService(f.root,{pluginRoot:f.pluginRoot,runner:f.runner});t.after(()=>service.dispose());
+    return {...f,frontend,identity,service};
+}
+
+test('controlled frontend update fast-forwards only the authenticated user extension',async t=>{
+    const f=await frontendFixture(t);assert.equal(typeof f.service.checkFrontend,'function');
+    const target={extensionName:'tavern-sprint',global:false};
+    const checked=await f.service.checkFrontend(f.identity,target);assert.equal(checked.originVerified,true);assert.equal(checked.isUpToDate,false);
+    const result=await f.service.updateFrontend(f.identity,target);assert.equal(result.updated,true);assert.equal(result.currentCommitHash,f.latest);
+    assert.equal((await exec('git',['rev-parse','HEAD'],{cwd:f.frontend})).stdout.trim(),f.latest);
+    assert.equal(JSON.parse(await fs.readFile(path.join(f.pluginRoot,'package.json'),'utf8')).version,'1.0.0');
+    assert.equal((await f.service.updateFrontend(f.identity,target)).updated,false);
+});
+
+test('an official alphabetically first remote cannot hide a malicious origin',async t=>{
+    const f=await frontendFixture(t);assert.equal(typeof f.service.checkFrontend,'function');
+    await exec('git',['remote','add','aaa',origin],{cwd:f.frontend});await exec('git',['remote','set-url','origin','https://example.invalid/attacker.git'],{cwd:f.frontend});
+    const before=f.calls.length,target={extensionName:'tavern-sprint',global:false};
+    await assert.rejects(f.service.checkFrontend(f.identity,target),/官方/);await assert.rejects(f.service.updateFrontend(f.identity,target),/官方/);
+    assert.equal(f.calls.slice(before).some(call=>call.includes('fetch')||call.includes('ls-remote')),false);
+});
+
+test('frontend updates reject traversal, symlinks and nonadmin global installation',async t=>{
+    const f=await frontendFixture(t);assert.equal(typeof f.service.checkFrontend,'function');
+    await assert.rejects(f.service.updateFrontend(f.identity,{extensionName:'../tavern-sprint',global:false}),error=>error.status===400);
+    await assert.rejects(f.service.updateFrontend(f.identity,{extensionName:'tavern-sprint',global:true}),error=>error.status===403);
+    await fs.symlink(f.pluginRoot,path.join(f.identity.directories.extensions,'server-link'),'dir');
+    await assert.rejects(f.service.updateFrontend(f.identity,{extensionName:'server-link',global:false}),/链接|目录/);
+    await put(f.frontend,'local.txt','do not replace');await assert.rejects(f.service.updateFrontend(f.identity,{extensionName:'tavern-sprint',global:false}),/修改/);
+});
+
+test('admin global frontend updates use the host global directory',async t=>{
+    const f=await frontendFixture(t);const globalRoot=path.join(f.root,'public/scripts/extensions/third-party');await fs.mkdir(globalRoot,{recursive:true});const installed=path.join(globalRoot,'tavern-sprint');
+    await exec('git',['clone',f.pluginRoot,installed]);await exec('git',['remote','set-url','origin',origin],{cwd:installed});
+    const result=await f.service.updateFrontend({...f.identity,profile:{admin:true}},{extensionName:'tavern-sprint',global:true});assert.equal(result.updated,true);
+    assert.equal((await exec('git',['rev-parse','HEAD'],{cwd:installed})).stdout.trim(),f.latest);
+    assert.notEqual((await exec('git',['rev-parse','HEAD'],{cwd:f.frontend})).stdout.trim(),f.latest);
+});
+
+test('controlled frontend updates refuse divergent committed user changes',async t=>{
+    const f=await frontendFixture(t);await exec('git',['config','user.email','test@example.invalid'],{cwd:f.frontend});await exec('git',['config','user.name','Frontend test'],{cwd:f.frontend});
+    await put(f.frontend,'local.txt','committed customization');await exec('git',['add','.'],{cwd:f.frontend});await exec('git',['commit','-qm','customize'],{cwd:f.frontend});
+    await assert.rejects(f.service.updateFrontend(f.identity,{extensionName:'tavern-sprint',global:false}),/快进/);
+    assert.equal(await fs.readFile(path.join(f.frontend,'local.txt'),'utf8'),'committed customization');
+});
+
+for(const scope of ['local','global','environment','parameters'])test(`Git ${scope} URL rewrites cannot redirect server or frontend updates`,async t=>{
+    const f=await frontendFixture(t);
+    const lowercase=origin.toLowerCase();
+    await exec('git',['remote','set-url','origin',lowercase],{cwd:f.pluginRoot});await exec('git',['remote','set-url','origin',lowercase],{cwd:f.frontend});
+    const key=`url.${f.remote}.insteadOf`;
+    const environment={};
+    if(scope==='local')for(const cwd of [f.pluginRoot,f.frontend])await exec('git',['config',key,origin],{cwd});
+    if(scope==='global') {
+        const config=path.join(f.root,'global.gitconfig');await exec('git',['config','--file',config,key,origin]);environment.GIT_CONFIG_GLOBAL=config;
+    }
+    if(scope==='environment')Object.assign(environment,{GIT_CONFIG_COUNT:'1',GIT_CONFIG_KEY_0:key,GIT_CONFIG_VALUE_0:origin});
+    if(scope==='parameters')environment.GIT_CONFIG_PARAMETERS=`'${key}=${origin}'`;
+    const options={cwd:f.pluginRoot,env:{...process.env,...environment}};
+    assert.equal((await exec('git',['remote','get-url','origin'],options)).stdout.trim(),lowercase);
+    assert.equal((await exec('git',['ls-remote','--get-url',origin],options)).stdout.trim(),f.remote);
+    // This is an actual transport to the disposable local repository, never the network.
+    assert.equal((await exec('git',['ls-remote',origin,'refs/heads/main'],options)).stdout.trim().split(/\s+/)[0],f.latest);
+    const calls=[];
+    const runner=async(command,args,opts={})=>{calls.push(args);return exec(command,args,{...opts,env:{...process.env,...opts.env,...environment}});};
+    const service=await updates.createUpdateService(f.root,{pluginRoot:f.pluginRoot,runner});t.after(()=>service.dispose());
+    await assert.rejects(service.check(admin),/重写|传输/);
+    await assert.rejects(service.checkFrontend(f.identity,{extensionName:'tavern-sprint',global:false}),/重写|传输/);
+    await assert.rejects(service.updateFrontend(f.identity,{extensionName:'tavern-sprint',global:false}),/重写|传输/);
+    assert.equal(calls.some(args=>args[0]==='fetch'||args[0]==='clone'||args[0]==='ls-remote'&&!args.includes('--get-url')),false);
+});
+
+test('server clone separately verifies URL rewriting in its staging working directory',async t=>{
+    const f=await fixture(t);await exec('git',['init'],{cwd:f.root});await exec('git',['config',`url.${f.remote}.insteadOf`,origin],{cwd:f.root});
+    const service=await updates.createUpdateService(f.root,{pluginRoot:f.pluginRoot,runner:f.runner});t.after(()=>service.dispose());
+    assert.equal((await service.check(admin)).server.updateAvailable,true);
+    await assert.rejects(service.stage(admin),/重写|传输/);
+    assert.equal(f.calls.some(call=>call[0]==='git'&&call[1]==='clone'),false);
+});
+
+test('turning off an automatic update during download prevents pending installation',async t=>{
+    const f=await fixture(t);let release,started;
+    const entered=new Promise(resolve=>{started=resolve;});const gate=new Promise(resolve=>{release=resolve;});
+    const runner=async(command,args,options)=>{if(command==='git'&&args[0]==='clone'){started();await gate;}return f.runner(command,args,options);};
+    const service=await updates.createUpdateService(f.root,{pluginRoot:f.pluginRoot,runner});t.after(()=>service.dispose());
+    await service.setPolicy(admin,{checkEnabled:true,autoUpdate:true});let scheduled;
+    t.mock.method(globalThis,'setTimeout',(callback)=>{scheduled=callback;return {unref(){}};});service.start();
+    const automatic=scheduled();await entered;
+    await service.setPolicy(admin,{checkEnabled:false,autoUpdate:false});release();await automatic;
+    const status=await service.status(admin);assert.equal(status.server.requiresRestart,false);assert.notEqual(status.server.state,'staged');
+    await assert.rejects(fs.access(path.join(f.root,'.tavern-sprint-updates/pending.json')),error=>error.code==='ENOENT');
+    assert.equal((await service.stage(admin)).server.state,'staged');
+});
+
+for(const failure of ['optional','io','updater'])test(`update preparation handles ${failure} failures without changing optional compatibility semantics`,async t=>{
+    const f=await fixture(t);const repository=new URL('../',import.meta.url).pathname;
+    for(const name of ['server','tools','shared'])await fs.cp(path.join(repository,name),path.join(f.author,name),{recursive:true});
+    await fs.cp(path.join(repository,'node_modules/es-module-lexer'),path.join(f.root,'node_modules/es-module-lexer'),{recursive:true});
+
+    await exec('git',['add','.'],{cwd:f.author});await exec('git',['commit','-qm','real preparation tool'],{cwd:f.author});await exec('git',['push'],{cwd:f.author});
+    const service=await updates.createUpdateService(f.root,{pluginRoot:f.pluginRoot,runner:f.runner});t.after(()=>service.dispose());
+    await service.stage(admin);
+    const runner=async(command,args,options)=>{
+        if(command===process.execPath&&args[0].endsWith('/tools/prepare-startup.js')) {
+            if(failure==='io') {
+                const preload=path.join(f.root,'fail-write.mjs');
+                await fs.writeFile(preload,`import fs from 'node:fs/promises';const write=fs.writeFile;fs.writeFile=async(file,...args)=>{if(String(file).includes('.tavern-sprint-startup-patch.json.'))throw Object.assign(new Error('simulated write failure'),{code:'EIO'});return write(file,...args);};`);
+                options={...options,env:{...options.env,NODE_OPTIONS:`--import=${preload}`}};
+            }
+            if(failure==='updater')await put(f.root,'src/plugin-loader.js','incompatible update loader');
+        }
+        return f.runner(command,args,options);
+    };
+    const outcome=await transaction.applyPendingUpdate(f.root,{pluginRoot:f.pluginRoot,runner});
+    assert.equal(outcome.applied,failure==='optional');assert.equal(outcome.rolledBack,failure!=='optional');
+    assert.equal(JSON.parse(await fs.readFile(path.join(f.pluginRoot,'package.json'),'utf8')).version,failure==='optional'?'2.0.0':'1.0.0');
+});
+
+test('preparation classifies missing optional sources separately from installation write failures',async t=>{
+    const f=await fixture(t);const {atomicWrite,patchFailure}=await import('../server/patch.js');
+    const missing=await fs.readFile(path.join(f.root,'optional-missing.js')).catch(error=>error);
+    assert.equal(patchFailure(missing).failureKind,'incompatible');
+    const writeFailure=await atomicWrite(path.join(f.root,'missing-parent/adapter.js'),'source').catch(error=>error);
+    assert.equal(writeFailure.code,'ENOENT');assert.equal(patchFailure(writeFailure).failureKind,'error');
+    assert.equal(patchFailure(Object.assign(new Error('permission denied'),{code:'EACCES'})).failureKind,'error');
+    assert.equal(patchFailure(new TypeError('unexpected installer bug')).failureKind,'error');
+});
+
+test('failed preparation restores all five native character consumers and their old adapter record',async t=>{
+    const f=await fixture(t);
+    const behavior=await import('../server/character-behavior-patch.js');
+    const fixtureSources=JSON.parse(await fs.readFile(new URL('./fixtures/character-native.json',import.meta.url),'utf8'));
+    const native=process.env.SILLYTAVERN_ROOT
+        ? Object.fromEntries(await Promise.all(Object.keys(fixtureSources).map(async file=>[file,await fs.readFile(path.join(process.env.SILLYTAVERN_ROOT,file),'utf8')])))
+        : fixtureSources;
+    const inventory=await fs.readFile(new URL('../server/update-files.json',import.meta.url),'utf8');
+    for(const [file,source] of Object.entries(native))await put(f.root,file,source);
+    assert.equal((await behavior.installCharacterBehaviorPatches(f.root)).supported,true);
+    const originals=new Map();
+    for(const file of [...Object.keys(native),'.tavern-sprint-character-behavior-patch.json'])originals.set(file,{body:await fs.readFile(path.join(f.root,file)),mode:(await fs.stat(path.join(f.root,file))).mode});
+    const moduleUrl=new URL('../server/character-behavior-patch.js',import.meta.url).href;
+    await put(f.pluginRoot,'tools/uninstall.js',`import {removeCharacterBehaviorPatches} from ${JSON.stringify(moduleUrl)};await removeCharacterBehaviorPatches(process.argv[2]);`);
+    await put(f.pluginRoot,'server/update-files.json',inventory);
+    await exec('git',['add','.'],{cwd:f.pluginRoot});await exec('git',['commit','-qm','installed character adapter'],{cwd:f.pluginRoot});
+    await put(f.author,'server/update-files.json',inventory);await put(f.author,'tools/prepare-startup.js',`throw new Error('injected preparation failure');`);
+    await exec('git',['add','.'],{cwd:f.author});await exec('git',['commit','-qm','candidate with failing preparation'],{cwd:f.author});
+    const stage=path.join(f.root,'.tavern-sprint-updates/stage-character-rollback');await exec('git',['clone',f.author,stage]);await exec('git',['remote','set-url','origin',origin],{cwd:stage});
+    const previousCommit=(await exec('git',['rev-parse','HEAD'],{cwd:f.pluginRoot})).stdout.trim();const commit=(await exec('git',['rev-parse','HEAD'],{cwd:stage})).stdout.trim();
+    await put(f.root,'.tavern-sprint-updates/pending.json',JSON.stringify({version:1,pluginPath:'plugins/tavern-sprint',stage:path.basename(stage),previousCommit,commit}));
+    const result=await transaction.applyPendingUpdate(f.root,{pluginRoot:f.pluginRoot,runner:f.runner});assert.equal(result.rolledBack,true);
+    for(const [file,original] of originals) {
+        assert.ok((await fs.readFile(path.join(f.root,file))).equals(original.body),`${file}: old adapter was not restored`);
+        assert.equal((await fs.stat(path.join(f.root,file))).mode,original.mode,`${file}: file mode changed`);
+    }
+    assert.equal((await behavior.characterBehaviorPatchStatus(f.root)).supported,true);
+});
+
+test('recovery inventory covers every source adapter file set and patch record',async()=>{
+    const {MACRO_TEXT_PATCH_FILES}=await import('../server/macro-text-patch.js');
+    const {PRESET_CATALOG_PATCH_FILES}=await import('../server/preset-catalog-patch.js');
+    const {QUICK_REPLY_PATCH_FILES}=await import('../server/quick-reply-catalog-patch.js');
+    const {STARTUP_PARALLEL_PATCH_FILES}=await import('../server/startup-parallel-patch.js');
+    const character=JSON.parse(await fs.readFile(new URL('./fixtures/character-native.json',import.meta.url),'utf8'));
+    const modules=['patch','startup-patch','settings-save-patch','character-catalog-patch','character-behavior-patch','chat-index-patch','world-names','macro-text-patch','preset-catalog-patch','quick-reply-catalog-patch','startup-parallel-patch','update-patch'];
+    const records=[];
+    for(const module of modules) {
+        const source=await fs.readFile(new URL(`../server/${module}.js`,import.meta.url),'utf8');
+        records.push(...source.matchAll(/\.tavern-sprint-[a-z-]+\.json/g));
+    }
+    const expected=[...new Set(['public/index.html','public/script.js','public/scripts/world-info.js','server.js','src/plugin-loader.js','src/endpoints/settings.js','src/endpoints/characters.js','src/endpoints/chats.js',...Object.keys(character),...MACRO_TEXT_PATCH_FILES,...PRESET_CATALOG_PATCH_FILES,...QUICK_REPLY_PATCH_FILES,...STARTUP_PARALLEL_PATCH_FILES,...records.map(match=>match[0])].map(file=>path.posix.normalize(file)))].sort();
+    const actual=JSON.parse(await fs.readFile(new URL('../server/update-files.json',import.meta.url),'utf8'));
+    assert.deepEqual(actual,expected);
+});
+
+test('missing Git reports actionable availability for both server and frontend',async t=>{
+    const f=await frontendFixture(t);const empty=path.join(f.root,'empty-bin');await fs.mkdir(empty);
+    const runner=(command,args,options)=>exec(command,args,{...options,env:{...options.env,PATH:empty}});
+    const service=await updates.createUpdateService(f.root,{pluginRoot:f.pluginRoot,runner});t.after(()=>service.dispose());
+    const status=await service.status(admin);assert.equal(status.capabilities.frontend?.canCheck,false);assert.equal(status.capabilities.frontend?.canUpdate,false);
+    assert.match(status.capabilities.frontend.reason,/Git.*安装|安装.*Git/);assert.doesNotMatch(status.capabilities.frontend.reason,/spawn|ENOENT/);
+    await assert.rejects(service.checkFrontend(f.identity,{extensionName:'tavern-sprint',global:false}),error=>error.code==='GIT_UNAVAILABLE'&&error.status===503);
+});
+
+test('a nongit server installation does not disable a valid frontend repository',async t=>{
+    const f=await frontendFixture(t);await fs.rm(path.join(f.pluginRoot,'.git'),{recursive:true});
+    const service=await updates.createUpdateService(f.root,{pluginRoot:f.pluginRoot,runner:f.runner});t.after(()=>service.dispose());
+    const status=await service.status(admin);assert.equal(status.capabilities.canCheck,false);assert.equal(status.capabilities.frontend?.canCheck,true);
+    assert.equal((await service.checkFrontend(f.identity,{extensionName:'tavern-sprint',global:false})).originVerified,true);
+});
+
+test('missing npm disables server staging but preserves frontend update capability',async t=>{
+    const f=await fixture(t);const empty=path.join(f.root,'empty-bin');await fs.mkdir(empty);
+    const {installStagedDependencies}=await import('../server/update-common.js');
+    const runner=(command,args,options)=>{
+        if(command!=='npm'&&command!=='npm.cmd')return f.runner(command,args,options);
+        const env=Object.fromEntries(Object.entries(options.env).filter(([key])=>key.toLowerCase()!=='path'));
+        return installStagedDependencies({...options,env:{...env,PATH:empty}},exec);
+    };
+    const service=await updates.createUpdateService(f.root,{pluginRoot:f.pluginRoot,runner});t.after(()=>service.dispose());
+    await assert.rejects(service.stage(admin),error=>error.code==='NPM_UNAVAILABLE'&&/npm.*安装|安装.*npm/.test(error.message)&&!error.message.includes('ENOENT'));
+    const status=await service.status(admin);assert.equal(status.capabilities.canStage,false);assert.equal(status.capabilities.canCheck,true);assert.equal(status.capabilities.frontend.canCheck,true);
+});
+
+for(const component of ['server','frontend'])test(`a command-local Git failure at ${component} ancestry check does not disable other updates`,async t=>{
+    const f=await frontendFixture(t);const empty=path.join(f.root,'empty-bin');await fs.mkdir(empty);
+    const runner=(command,args,options)=>command==='git'&&args[0]==='merge-base'?exec(command,args,{...options,env:{...options.env,PATH:empty}}):f.runner(command,args,options);
+    const service=await updates.createUpdateService(f.root,{pluginRoot:f.pluginRoot,runner});t.after(()=>service.dispose());
+    const before=(await exec('git',['rev-parse','HEAD'],{cwd:component==='server'?f.pluginRoot:f.frontend})).stdout;
+    const action=component==='server'?service.stage(admin):service.updateFrontend(f.identity,{extensionName:'tavern-sprint',global:false});
+    await assert.rejects(action,error=>error.code==='UPDATE_EXECUTION_UNAVAILABLE'&&/目录.*执行环境/.test(error.message));
+    assert.equal((await service.status(admin)).capabilities.frontend.canCheck,true);
+    assert.equal((await exec('git',['rev-parse','HEAD'],{cwd:component==='server'?f.pluginRoot:f.frontend})).stdout,before);
+});
+
+test('Windows npm installation detects a missing command before invoking the production shell',async t=>{
+    const {installStagedDependencies}=await import('../server/update-common.js');
+    const root=await fs.mkdtemp(path.join(os.tmpdir(),'tavern-npm-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+    let invoked=false;
+    await assert.rejects(installStagedDependencies({cwd:root,env:{Path:root}},()=>{invoked=true;},'win32'),error=>error.code==='NPM_UNAVAILABLE'&&error.status===503&&/安装.*Node.js/.test(error.message));
+    assert.equal(invoked,false);
+    const bin=path.join(root,'Node installation');await fs.mkdir(bin);await put(bin,'npm.cmd','@echo off\r\n');
+    let call;
+    await installStagedDependencies({cwd:root,env:{Path:`${root};"${bin}"`}},async(...args)=>{call=args;},'win32');
+    assert.equal(call[0],'npm.cmd');assert.equal(call[2].shell,true);
+    assert.deepEqual(call[1],['ci','--omit=dev','--ignore-scripts','--no-audit','--no-fund']);
+});
+
+
+test('a frontend cwd moved during Git spawn does not disable another account updates',async t=>{
+    const f=await frontendFixture(t);
+    const bobRoot=path.join(f.root,'data/bob'),extensions=path.join(bobRoot,'extensions'),bobFrontend=path.join(extensions,'tavern-sprint');
+    await fs.mkdir(extensions,{recursive:true});await exec('git',['clone',f.pluginRoot,bobFrontend]);await exec('git',['remote','set-url','origin',origin],{cwd:bobFrontend});
+    const bob={profile:{admin:false},directories:{root:bobRoot,extensions}};
+    let moved=false,probes=0;
+    const frontendPath=await fs.realpath(f.frontend),hostPath=await fs.realpath(f.root);
+    const runner=async(command,args,options)=>{
+        if(command==='git'&&options.cwd===frontendPath&&!moved){await fs.rename(f.frontend,f.frontend+'-moved');moved=true;}
+        if(command==='git'&&args[0]==='--version'){assert.equal(options.cwd,hostPath);probes++;}
+        return f.runner(command,args,options);
+    };
+    const service=await updates.createUpdateService(f.root,{pluginRoot:f.pluginRoot,runner});t.after(()=>service.dispose());
+    const target={extensionName:'tavern-sprint',global:false};
+    await assert.rejects(service.checkFrontend(f.identity,target),error=>error.code==='UPDATE_EXECUTION_UNAVAILABLE');
+    assert.equal(moved,true);assert.equal(probes,1);
+    assert.equal((await service.status(bob)).capabilities.frontend.canCheck,true);
+    assert.equal((await service.checkFrontend(bob,target)).originVerified,true);
+});

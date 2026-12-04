@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { atomicWrite } from './patch.js';
+import { atomicWrite, patchFailure } from './patch.js';
 import { ChatLineIndex } from './chat-index.js';
 import { requireTrustedCacheRoot, userIndexStorage } from './index-storage.js';
 
@@ -60,7 +60,7 @@ export async function installChatIndexPatch(root) {
             || source.split(CHAT_ANCHOR).length !== 2) throw new Error('聊天预览读取结构未适配');
         await atomicWrite(file, source.replace(CHAT_ANCHOR, CHAT_PATCH) + EXPORT, stat.mode);
         return { supported: true, reason: '' };
-    } catch (error) { return { supported: false, reason: error.code || error.message }; }
+    } catch (error) { return { supported: false, ...patchFailure(error), reason: error.code || error.message }; }
 }
 
 export async function chatIndexCapability(root, installed) {

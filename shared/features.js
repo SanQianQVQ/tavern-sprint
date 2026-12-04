@@ -1,4 +1,6 @@
 export const FEATURES = {
+    presetMemoryCleanup: { label: '预设列表资源回收', description: '清理柏宝箱切换预设后遗留的拖拽列表引用，不影响当前列表与正在进行的拖拽。', server: false, providers: ['tavern', 'native'], default: 'tavern' },
+    startupParallel: { label: '启动模板并发预取', description: '并发下载启动所需模板，仍按酒馆原有顺序渲染和初始化；不改变扩展执行顺序。', server: true, providers: ['tavern', 'native'], default: 'tavern' },
     presetLazy: { label: '预设正文按需加载', description: '启动只读取目录和当前命名预设；选择、生成及导出前补全正文。旧同步扩展未适配时请选择酒馆默认，保留完整集合。', server: true, providers: ['tavern', 'native'], default: 'native' },
     quickReplyLazy: { label: '快速回复正文按需加载', description: '按钮和自动执行条件使用目录；执行、编辑及跨集合引用时补全正文。旧同步扩展未适配时请选择酒馆默认。', server: true, providers: ['tavern', 'native'], default: 'native' },
     worldNames: { label: '世界书名称精简读取', description: '刷新名称列表时只列文件名，不再次读取全部设置、预设与快速回复。', server: true, providers: ['tavern', 'native'], default: 'native' },

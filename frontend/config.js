@@ -15,3 +15,36 @@ export function providerOptions(key, capability, thirdParty) {
         disabled: value === 'tavern' ? capability?.supported === false && !(capability.conflict && capability.underlyingSupported) : value !== 'native' && !thirdParty[value],
     }));
 }
+
+/** Report this page's observed owner separately from draft and persisted choices. */
+export function featureStatus({ name, draft, saved, boot, capability = {}, runtime = {}, globals = globalThis, resources = [], preload }) {
+    if (draft !== saved) return { state: 'unsaved', label: '尚未保存' };
+    if (capability.requiresRestart) return { state: 'restart', label: '需要重启服务器' };
+    if (saved !== boot) return { state: 'reload', label: '已保存 · 待刷新' };
+    const external = Object.entries(capability.providerAvailability || {}).find(([, state]) => state.active)?.[0];
+    if (external) return { state: 'external', label: `${PROVIDER_LABELS[external]}处理中` };
+    if (capability.pending) return { state: 'pending', label: '等待扩展就绪' };
+    if (capability.supported === false) return { state: 'unavailable', label: '当前不可用' };
+    if (boot !== 'tavern') return { state: 'inactive', label: 'TavernSprint 未接管' };
+    if (!FEATURES[name].server) return runtime.active && runtime.providers?.[name] === 'tavern'
+        ? { state: 'active', label: '本页已启用' } : { state: 'inactive', label: '本页未启用' };
+    if (name === 'characterCatalog' && globals.__tavernSprintCharacterSearch?.snapshot?.().active) return { state: 'active', label: '角色目录已加载 · 正文按需读取' };
+    if (name === 'presetLazy' && globals.__tavernSprintPresetCatalog?.assertActive) {
+        try { globals.__tavernSprintPresetCatalog.assertActive(); return { state: 'active', label: '正文按需读取中' }; } catch { /* disposed runtime */ }
+    }
+    if (name === 'quickReplyLazy' && globals.__tavernSprintQuickReplies?.snapshot) {
+        try { globals.__tavernSprintQuickReplies.check(); return { state: 'active', label: '正文按需读取中' }; } catch { /* disposed runtime */ }
+    }
+    if (name === 'startupParallel' && globals.__tavernSprintStartupParallel?.started > 0) return { state: 'active', label: '本页已并发预取' };
+    if (['corePreload', 'extensionPreload'].includes(name)) {
+        if (preload?.error) return { state: 'unavailable', label: '本页预加载失败' };
+        const phase = preload?.[name === 'corePreload' ? 'core' : 'extensions'];
+        if (phase?.failed > 0) return { state: 'unavailable', label: '部分预加载失败' };
+        if (phase?.requested > 0) return { state: 'active', label: '本页已执行预加载' };
+    }
+    const route = { characterCatalog: '/catalog/characters/query', settingsStreaming: '/startup/settings', characterStreaming: '/startup/characters', quickReplyRead: '/quick-replies', worldNames: '/world-names' }[name];
+    if (route && resources.some(entry => {
+        try { return new URL(entry.name).pathname === `/api/plugins/tavern-sprint${route}` && entry.responseStatus >= 200 && entry.responseStatus < 300; } catch { return false; }
+    })) return { state: 'active', label: '本页已调用优化接口' };
+    return { state: 'ready', label: '已就绪' };
+}

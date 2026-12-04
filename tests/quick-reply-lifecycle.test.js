@@ -106,3 +106,18 @@ test('QR lifecycle: disposal is idempotent across identity and pagehide',async()
     h.context.__tavernSprintQuickReplyLifecycle.dispose();h.context.__tavernSprintQuickReplyLifecycle.dispose();h.exit();
     assert.equal(disposed,1);assert.equal(h.context.__tavernSprintQuickReplyLifecycle.snapshot().closed,true);
 });
+
+test('QR completion promise waits for startup and queued work, disposal resolves false', async () => {
+    const h=await harness();h.load.resolve();await h.start();
+    assert.equal(typeof h.context.__tavernSprintQuickReplyLifecycle.whenReady,'function');
+    let complete=false;
+    const ready=h.context.__tavernSprintQuickReplyLifecycle.whenReady().then(value=>{complete=value;return value;});
+    const queue=deferred();await h.context.enqueue(()=>queue.promise);
+    const emit=h.emit();h.startup.resolve();await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(complete,false);
+    queue.resolve();await emit;assert.equal(await ready,true);
+    const closed=await harness(),init=closed.start();
+    const cancelled=closed.context.__tavernSprintQuickReplyLifecycle.whenReady();
+    closed.exit();assert.equal(await cancelled,false);
+    closed.load.resolve();await assert.rejects(init,{name:'AbortError'});
+});

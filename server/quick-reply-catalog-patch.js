@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { atomicWrite } from './patch.js';
+import { atomicWrite, patchFailure } from './patch.js';
 
 const BASE='public/scripts/extensions/quick-reply/';
 const MARKER='TavernSprint quick replies';
@@ -16,6 +16,8 @@ let tavernSprintQrInitialized = false;
 let tavernSprintQrAppReady = false;
 let tavernSprintQrClosed = false;
 let tavernSprintQrFinalization;
+let tavernSprintQrResolveReady;
+const tavernSprintQrReady = new Promise(resolve => { tavernSprintQrResolveReady = resolve; });
 function tavernSprintQrCheck() {
     if (tavernSprintQrClosed) throw new DOMException('Quick Replies closed; refresh before continuing', 'AbortError');
     ${GLOBAL}?.check();
@@ -23,6 +25,7 @@ function tavernSprintQrCheck() {
 function tavernSprintQrDispose() {
     if (tavernSprintQrClosed) return;
     tavernSprintQrClosed = true;
+    tavernSprintQrResolveReady(false);
     isReady = false;
     executeQueue.length = 0;
     ${GLOBAL}?.dispose();
@@ -35,7 +38,7 @@ function tavernSprintQrFinalize() {
     tavernSprintQrFinalization = Promise.resolve().then(() => {
         tavernSprintQrCheck();
         return finalizeInit();
-    });
+    }).then(() => { tavernSprintQrResolveReady(true); });
     return tavernSprintQrFinalization;
 }
 function tavernSprintQrOnReady() {
@@ -49,6 +52,7 @@ function tavernSprintQrOnReady() {
 export async function init() {
     ${LIFECYCLE} = {
         check: tavernSprintQrCheck,
+        whenReady: () => tavernSprintQrReady,
         dispose: tavernSprintQrDispose,
         snapshot: () => ({ initialized: tavernSprintQrInitialized, ready: isReady, closed: tavernSprintQrClosed }),
     };
@@ -215,5 +219,5 @@ export async function installQuickReplyCatalogPatch(root){try{
     await atomicWrite(path.join(root,RECORD),JSON.stringify({version:1,records},null,2));
     for(const [file,item] of files){let source=item.normalized;for(const record of records.filter(r=>r.file===file))source=source.split(record.original).join(record.replacement);if(source!==item.source)await atomicWrite(item.target,source,item.stat.mode);}
     return {supported:true,reason:''};
-}catch(error){return {supported:false,reason:error.message};}}
+}catch(error){return {supported:false,...patchFailure(error),reason:error.message};}}
 export async function removeQuickReplyCatalogPatch(root){for(const file of QUICK_REPLY_PATCH_FILES){const target=path.join(root,file);let source,stat;try{stat=await fs.lstat(target);if(!stat.isFile())throw new Error(`${file}: not a regular file`);source=await fs.readFile(target,'utf8');}catch(error){if(error.code==='ENOENT')continue;throw error;}const normalized=stripQuickReplyCatalogConsumer(source,file);if(source!==normalized)await atomicWrite(target,normalized,stat.mode);}await fs.rm(path.join(root,RECORD),{force:true});}
