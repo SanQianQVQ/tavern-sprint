@@ -13,7 +13,7 @@ async function fixture(t) {
     t.after(()=>fs.rm(root,{recursive:true,force:true}));
     for(const [file,functions] of Object.entries(native)) {
         await fs.mkdir(path.dirname(path.join(root,file)),{recursive:true});
-        const extra=file.endsWith('/horde.js')?"import {\n    amount_gen,\n} from '../script.js';\n":file.endsWith('/nai-settings.js')?"import {\n    abortStatusCheck,\n} from '../script.js';\n":'';
+        const extra=file.endsWith('/horde.js')?"import {\n    amount_gen,\n} from '../script.js';\n":file.endsWith('/nai-settings.js')?"import {\n    abortStatusCheck,\n    resultCheckStatus,\n} from '../script.js';\n":"import {\n    resultCheckStatus,\n} from '../script.js';\n";
         await fs.writeFile(path.join(root,file),extra+functions.join('\n\n'));
     }
     return root;
@@ -28,8 +28,8 @@ function environment() {
         setOnlineStatus:value=>statuses.push(value),saveModelList:value=>models.push(value),updateFeatureSupportFlags:()=>calls.push('flags'),resultCheckStatus:()=>calls.push('result'),
         isValidUrl:value=>{try{new URL(value);return true;}catch{return false;}},substituteParams:value=>value,getRequestHeaders:()=>({}),
         fetch:async(url,init)=>{requests.push({url,init,body:init.body?JSON.parse(init.body):undefined});return Response.json({data:[{id:'test-model'}]});},
-        $:selector=>({empty(){},val:()=>env.inputs?.[selector]??'',prop(){},on(event, fn){env.handlers[selector]=fn;}}),POLLLINATIONS_ENDPOINT:{AUTHENTICATED:'auth'},POLLINATIONS_ENDPOINT:{AUTHENTICATED:'auth',ANONYMOUS:'anon'},
-        SECRET_KEYS:new Proxy({}, {get:(_,key)=>key}),secret_state:new Proxy({}, {get:()=>true}),writeSecret:async()=>{},startStatusLoading:()=>calls.push('loading'),saveSettingsDebounced:()=>calls.push('save'),
+        $:selector=>({empty(){},val(value){if(arguments.length){env.inputs[selector]=value;return this;}return env.inputs?.[selector]??'';},prop(){return this;},attr(){return this;},trigger(event){calls.push(['trigger',selector,event]);return this;},on(event, fn){env.handlers[selector]=fn;}}),POLLLINATIONS_ENDPOINT:{AUTHENTICATED:'auth'},POLLINATIONS_ENDPOINT:{AUTHENTICATED:'auth',ANONYMOUS:'anon'},
+        SECRET_KEYS:new Proxy({}, {get:(_,key)=>key}),secret_state:new Proxy({}, {get:()=>true}),writeSecret:async()=>{},startStatusLoading:()=>calls.push('loading'),stopStatusLoading:()=>calls.push('stopLoading'),saveSettingsDebounced:()=>calls.push('save'),
         validateReverseProxy:async()=>{},globalThis:null,handlers:{}, inputs:{},
         accountStorage:{getItem:()=>null,setItem:()=>calls.push('rememberProxy')}, getStringHash:value=>value,
         DOMPurify:{sanitize:value=>value},renderTemplateAsync:async()=>'',Popup:{show:{confirm:async()=>true}},
@@ -210,5 +210,124 @@ test('editing an inactive provider does not discard the active result; editing i
         f.env.oai_settings.custom_url='https://changed.invalid';f.env.oai_settings.reverse_proxy='https://changed-proxy.invalid';
         gate.resolve(Response.json({data:[{id:'model'}]}));await run;
         assert.equal(f.models.length,source==='openrouter'?1:0);
+    }
+});
+
+async function combinedFixture(t) {
+    const { gunzipSync } = await import('node:zlib');
+    const root=await fixture(t);
+    const modules=JSON.parse(gunzipSync(await fs.readFile(new URL('./fixtures/preset-full-modules.json.gz',import.meta.url))));
+    for(const [file,source] of Object.entries(modules)) {
+        await fs.mkdir(path.dirname(path.join(root,file)),{recursive:true});
+        await fs.writeFile(path.join(root,file),source);
+    }
+    return root;
+}
+for(const order of ['preset-first','status-first'])test(`formal preset and status adapters coexist in ${order} order, including reinstallation and either removal order`,async t=>{
+    const preset=await import('../server/preset-catalog-patch.js');
+    for(const removePresetFirst of [false,true]) {
+        const root=await combinedFixture(t),before={};
+        for(const file of new Set([...api.ACTIVE_API_STATUS_PATCH_FILES,...preset.PRESET_CATALOG_PATCH_FILES]))before[file]=await fs.readFile(path.join(root,file),'utf8');
+        const installs=order==='preset-first'?[preset.installPresetCatalogPatches,api.installActiveApiStatusPatch]:[api.installActiveApiStatusPatch,preset.installPresetCatalogPatches];
+        for(const install of installs)assert.deepEqual(await install(root),{supported:true,reason:''});
+        for(const install of installs)assert.deepEqual(await install(root),{supported:true,reason:''});
+        assert.equal((await preset.presetCatalogPatchStatus(root)).supported,true);
+        assert.equal((await api.activeApiStatusPatchStatus(root)).supported,true);
+        if(removePresetFirst){await preset.removePresetCatalogPatches(root);assert.equal((await api.activeApiStatusPatchStatus(root)).supported,true);await api.removeActiveApiStatusPatch(root);}
+        else {await api.removeActiveApiStatusPatch(root);assert.equal((await preset.presetCatalogPatchStatus(root)).supported,true);await preset.removePresetCatalogPatches(root);}
+        for(const [file,source] of Object.entries(before))assert.equal(await fs.readFile(path.join(root,file),'utf8'),source,file);
+    }
+});
+for(const completion of ['success','failure','proxy-exit'])test(`editing the active endpoint releases only its abandoned spinner after ${completion}`,async t=>{
+    const f=await patched(t),gate=pending();f.env.oai_settings.chat_completion_source='openai';
+    let loading=false;f.env.startStatusLoading=()=>{loading=true;};f.env.stopStatusLoading=()=>{loading=false;};
+    if(completion==='proxy-exit')f.env.Popup.show.confirm=()=>gate.promise;else f.env.fetch=()=>gate.promise;
+    const run=f.consumer.onConnectButtonClick({stopPropagation(){}});await tick();assert.equal(loading,true);
+    f.env.oai_settings.reverse_proxy='https://changed.invalid';
+    if(completion==='failure')gate.reject(new Error('late failure'));else gate.resolve(completion==='proxy-exit'?false:Response.json({data:[{id:'old'}]}));
+    await run;assert.equal(loading,false);assert.deepEqual(f.statuses,[]);assert.deepEqual(f.models,[]);
+});
+test('status capability and saved provider require the actual early entry',async t=>{
+    const root=await fixture(t);await fs.writeFile(path.join(root,'package.json'),'{"version":"1.19.1"}');
+    await fs.writeFile(path.join(root,'public/index.html'),'<html><body><script type="module" src="script.js"></script></body></html>');
+    await fs.writeFile(path.join(root,'public/script.js'),'export {};');
+    await fs.mkdir(path.join(root,'users/a/extensions'),{recursive:true});await fs.writeFile(path.join(root,'users/a/settings.json'),'{}');
+    const {createService}=await import('../server/index.js');const service=await createService(root);t.after(()=>service.dispose());
+    const user={directories:{root:path.join(root,'users/a'),extensions:path.join(root,'users/a/extensions')}};
+    const config=await service.saveConfig(user,{providers:{activeApiStatus:'tavern'}});
+    assert.equal(config.capabilities.activeApiStatus.supported,false);assert.equal(config.capabilities.activeApiStatus.reason,'早期入口尚未安装');
+    assert.equal(config.providers.activeApiStatus,'native');
+});
+
+test('a superseded handler never clears the next handler spinner, including its nested status handoff',async t=>{
+    const f=await patched(t),old=pending(),latest=pending();let loading=false,requests=0,stops=0;
+    f.env.startStatusLoading=()=>{loading=true;};f.env.stopStatusLoading=()=>{loading=false;stops++;};
+    f.env.resultCheckStatus=()=>{loading=false;f.calls.push('result');};
+    f.env.fetch=()=>++requests===1?old.promise:latest.promise;
+    const first=f.consumer.onConnectButtonClick({stopPropagation(){}});await tick();
+    const second=f.consumer.onConnectButtonClick({stopPropagation(){}});await tick();assert.equal(loading,true);assert.equal(stops,0);
+    old.resolve(Response.json({data:[{id:'obsolete'}]}));await first;assert.equal(loading,true);assert.equal(stops,0);
+    latest.resolve(Response.json({data:[{id:'current'}]}));await second;assert.equal(loading,false);assert.equal(stops,0);assert.deepEqual(f.models,[[{id:'current'}]]);
+});
+test('an inherited spinner is released when the status child becomes obsolete while waiting for the plan',async t=>{
+    const f=await patched(t),gate=pending();let loading=false;
+    f.env.startStatusLoading=()=>{loading=true;f.env.globalThis.__childPlan=gate.promise;};f.env.stopStatusLoading=()=>{loading=false;};
+    Object.defineProperty(f.env.globalThis,'__tavernSprintPlan',{get(){return this.__childPlan??Promise.resolve(f.env.__plan);}});
+    const run=f.consumer.onConnectButtonClick({stopPropagation(){}});await tick();assert.equal(loading,true);
+    f.env.oai_settings.chat_completion_source='custom';gate.resolve(f.env.__plan);await run;
+    assert.equal(loading,false);assert.equal(f.requests.length,0);assert.deepEqual(f.statuses,[]);
+});
+test('native source cancellation releases its spinner without waiting for an obsolete proxy dialog',async t=>{
+    const f=await patched(t),gate=pending();f.env.oai_settings.chat_completion_source='openai';let loading=false;
+    f.env.startStatusLoading=()=>{loading=true;};f.env.stopStatusLoading=()=>{loading=false;};f.env.Popup.show.confirm=()=>gate.promise;
+    const run=f.consumer.onConnectButtonClick({stopPropagation(){}});await tick();assert.equal(loading,true);
+    f.change('openrouter');assert.equal(loading,false);gate.resolve(false);await run;assert.deepEqual(f.statuses,[]);
+});
+test('textgen cannot resume after its installed preset catalog barrier belongs to an old connection',async t=>{
+    const root=await combinedFixture(t);const preset=await import('../server/preset-catalog-patch.js');
+    assert.equal((await preset.installPresetCatalogPatches(root)).supported,true);assert.equal((await api.installActiveApiStatusPatch(root)).supported,true);
+    const source=await fs.readFile(path.join(root,'public/scripts/textgen-settings.js'),'utf8');
+    const extract=signature=>{const start=source.indexOf(signature);assert.notEqual(start,-1);return source.slice(start,source.indexOf('\n}',start)+2);};
+    const f=environment(),gate=pending();f.change('openrouter','textgenerationwebui');let afterBarrier=0;
+    f.env.globalThis.__tavernSprintPresetCatalog={assertActive(){},barrier:()=>gate.promise};
+    f.env.sessionStorage.removeItem=()=>afterBarrier++;
+    const consumer=execute(extract('async function tavernSprintBeginStatus(')+'\n'+extract('async function getStatusTextgen()'),f.env);
+    const run=consumer.getStatusTextgen();await tick();assert.equal(f.requests.length,1);
+    f.change('openrouter','openai');const oldStatusCount=f.statuses.length;gate.resolve();await run;
+    assert.equal(afterBarrier,0);assert.equal(f.statuses.length,oldStatusCount);assert.equal(f.calls.includes('result'),false);
+});
+
+for(const mode of ['enabled-inactive','enabled-active','disabled','missing-plan','unsupported','pending'])test(`textgen type settings preserve controls and saving without disturbing the active API: ${mode}`,async t=>{
+    const f=await patched(t,'textgen-settings.js');
+    Object.assign(f.env,{VLLM:'vllm',APHRODITE:'aphrodite',INFERMATICAI:'infermaticai',SERVER_INPUTS:{},showSamplerControls:type=>f.calls.push(['samplers',type])});
+    f.env.inputs['#textgen_type']='vllm';f.env.textgenerationwebui_settings.top_k=0;
+    if(mode==='enabled-active')f.env.main_api='textgenerationwebui';
+    if(mode==='disabled')f.env.__plan.providers.activeApiStatus='native';
+    if(mode==='missing-plan')f.env.globalThis={};
+    if(mode==='unsupported')f.env.__plan.capabilities.activeApiStatus.supported=false;
+    if(mode==='pending')f.env.globalThis={__tavernSprintPlan:new Promise(()=>{})};
+    else if(mode!=='missing-plan')f.env.globalThis.__tavernSprintActiveApiStatus=mode==='enabled-inactive'||mode==='enabled-active';
+    f.env.BIAS_CACHE.set(f.env.BIAS_KEY,'old-bias');
+    const selectedSignal=f.env.abortStatusCheck.signal;
+    const nativeDollar=f.env.$;
+    f.env.$=selector=>{
+        const element=nativeDollar(selector),trigger=element.trigger;
+        element.trigger=function(event){
+            if(selector==='#main_api'&&event==='change')f.env.abortStatusCheck.abort();
+            return trigger.call(this,event);
+        };
+        return element;
+    };
+    const running=f.env.handlers['#textgen_type'].call('#textgen_type');
+    assert.equal(running,undefined,'configuration updates and saving remain fully synchronous');
+    assert.equal(f.env.textgenerationwebui_settings.type,'vllm');assert.equal(f.env.textgenerationwebui_settings.top_k,-1);
+    assert.ok(f.calls.some(call=>Array.isArray(call)&&call[0]==='samplers'&&call[1]==='vllm'));
+    assert.ok(f.calls.includes('save'));assert.equal(f.env.BIAS_CACHE.has(f.env.BIAS_KEY),false);
+    const connectionEvents=f.calls.filter(call=>Array.isArray(call)&&call[0]==='trigger'&&['#main_api','#api_button_textgenerationwebui'].includes(call[1]));
+    if(mode==='enabled-inactive') {
+        assert.deepEqual(f.statuses,[]);assert.deepEqual(connectionEvents,[]);assert.equal(selectedSignal.aborted,false);
+    } else {
+        assert.deepEqual(f.statuses,['no_connection']);assert.equal(selectedSignal.aborted,true);
+        assert.deepEqual(connectionEvents,[['trigger','#main_api','change'],['trigger','#api_button_textgenerationwebui','click']]);
     }
 });

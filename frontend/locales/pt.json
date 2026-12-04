@@ -556,5 +556,7 @@
   "请填写有效凭据；空字符串不会删除已保存凭据": "Informe credenciais válidas. Strings vazias não excluem as credenciais salvas",
   "Global API Key 需要有效账户邮箱": "Global API Key exige um endereço de e-mail válido da conta",
   "每次请选择 1–30 个已授权路径": "Selecione 1–30 caminhos autorizados por requisição",
-  "只能清除已保存的公共资源路径": "Somente caminhos de recursos públicos salvos podem ser limpos"
+  "只能清除已保存的公共资源路径": "Somente caminhos de recursos públicos salvos podem ser limpos",
+  "仅检查当前 API": "Verificar apenas a API ativa",
+  "只检查当前使用的 LLM API 和来源；切换后取消旧检查，防止旧响应覆盖当前状态与模型列表。不影响生成、语音或图像请求。保存并刷新后生效。": "Verifica apenas a API de LLM e a origem em uso. Ao trocar, cancela a verificação anterior para que respostas antigas não substituam o estado nem a lista de modelos atuais. Não afeta pedidos de geração, voz ou imagens. Salve e atualize a página para aplicar."
 }

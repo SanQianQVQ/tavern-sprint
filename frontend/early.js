@@ -39,6 +39,8 @@ async function preloadLinks(urls, document, concurrency, style = false) {
 export const preloadModules = (urls, document, concurrency = 4) => preloadLinks(urls, document, concurrency);
 export const preloadStyles = (urls, document, concurrency = 2) => preloadLinks(urls, document, concurrency, true);
 export function startPreloading(document, fetchImpl = globalThis.fetch, { globals = globalThis, importModule = url => import(url) } = {}) {
+    // Synchronous settings handlers retain native behavior until this page's plan is ready.
+    globals.__tavernSprintActiveApiStatus = false;
     async function readPlan(phase) {
         const response = await fetchImpl(`/api/plugins/tavern-sprint/plan/${phase}`, { cache: 'no-store' });
         if (!response.ok) throw Object.assign(new Error(`预加载计划读取失败 (${response.status})`), { status: response.status });
@@ -69,6 +71,9 @@ export function startPreloading(document, fetchImpl = globalThis.fetch, { global
                 }
             }
         }
+        // Publish before resolving the plan observed by native consumers and the settings UI.
+        globals.__tavernSprintActiveApiStatus = current.providers.activeApiStatus === 'tavern'
+            && current.capabilities?.activeApiStatus?.supported === true;
         return current;
     });
     const assetRuntime = rawPlan.then(async current => {
