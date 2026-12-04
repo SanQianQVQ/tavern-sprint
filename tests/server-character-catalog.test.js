@@ -247,8 +247,11 @@ test('bootstrap shares the complete query byte budget without skipping deferred 
  assert.deepEqual(first.items.map(item=>item.id),['z.png']);assert.equal(first.nextOffset,0);
  const next=await catalog.bootstrap({priorityIds:['b.png'],offset:first.nextOffset,limit:12});
  assert.deepEqual(next.items.map(item=>item.id),['b.png']);assert.equal(next.nextOffset,0);
- const page=await catalog.bootstrap({offset:next.nextOffset,limit:12});
+ const page=await catalog.bootstrap({offset:next.nextOffset,limit:100});
  assert.deepEqual(page.items.map(item=>item.id),['a.png']);assert.equal(page.nextOffset,1);
+ const second=await catalog.bootstrap({offset:page.nextOffset,limit:100});
+ const third=await catalog.bootstrap({offset:second.nextOffset,limit:100});
+ assert.deepEqual([...page.items,...second.items,...third.items].map(item=>item.id),['a.png','b.png','z.png']);assert.equal(third.nextOffset,3);
 });
 
 test('disposing while the worker is cancelled checkpoints completed rows after the final batch boundary',async t=>{

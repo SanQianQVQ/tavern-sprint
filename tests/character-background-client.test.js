@@ -5,6 +5,42 @@ const api=await import('../frontend/character-background.js').catch(()=>({}));
 const plan={providers:{characterCatalog:'tavern'},capabilities:{characterCatalog:{supported:true,background:true}}};
 const item=id=>({id,revision:'r',summary:{avatar:id,name:'Real '+id,shallow:true,data:{creator_notes:'kept'}}});
 const init={headers:{'Content-Type':'application/json'},method:'POST',body:'{}'};
+test('a ready 1004-card catalog keeps the first batch small and completes before deferred extensions in 12 requests',async t=>{
+ const dom=new JSDOM('',{url:'http://localhost/'});t.after(()=>dom.window.close());const globals=dom.window;globals.__tavernSprintPlan=Promise.resolve(plan);
+ const gate=await api.prepareCharacterBackground({globals});const ids=Array.from({length:1004},(_,i)=>`${i}.png`),requests=[],events=[];let renders=0;
+ api.deferCharacterExtensions(()=>events.push('extension one'),{globals});
+ api.deferCharacterExtensions(()=>events.push('extension two'),{globals});
+ const fetchImpl=async(url,init)=>{
+  const body=JSON.parse(init.body);requests.push(body);
+  const page=body.finalize?[]:ids.slice(body.offset,body.offset+body.limit);
+  return Response.json({state:'ready',complete:true,inventoryVersion:'v',...(body.inventoryVersion?{}:{inventory:ids}),readyCount:ids.length,items:page.map(item),nextOffset:body.offset+page.length,errors:[],...(body.finalize?{manifest:ids.map(id=>({id,revision:'r'}))}:{})});
+ };
+ const result=await api.readBackgroundCharacterCatalog(init,{globals,fetchImpl});
+ assert.equal(result.data.length,12);assert.equal(gate.complete,false);
+ await gate.attach({characters:result.data,normalize:x=>x,render:async complete=>{renders++;if(complete)events.push('complete render');},commitComplete:async received=>{assert.deepEqual(received,ids);assert.deepEqual(result.data.map(card=>card.avatar),ids);events.push('complete commit');}});
+ await gate.finishStartup({hide:async()=>{}});
+ assert.equal(requests.length,12);assert.deepEqual(requests.map(body=>body.limit),[12,100,100,100,100,100,100,100,100,100,100,12]);
+ assert.equal(renders,11);assert.deepEqual(events,['complete commit','complete render','extension one','extension two']);
+});
+
+test('paging follows truncated nextOffset and returns to small batches while the catalog rebuilds',async t=>{
+ const dom=new JSDOM('',{url:'http://localhost/'});t.after(()=>dom.window.close());const globals=dom.window;globals.__tavernSprintPlan=Promise.resolve(plan);
+ const gate=await api.prepareCharacterBackground({globals});const ids=Array.from({length:40},(_,i)=>`${i}.png`),requests=[];
+ const fetchImpl=async(url,init)=>{
+  const body=JSON.parse(init.body);requests.push(body);
+  // The third response truncates the requested page and discovers a rebuild.
+  // Smaller server page caps must also remain usable with a larger client limit.
+  const count=requests.length===3?2:Math.min(body.limit,12),complete=![1,3].includes(requests.length);
+  const page=body.finalize?[]:ids.slice(body.offset,body.offset+count);
+  return Response.json({state:complete?'ready':'building',complete,inventoryVersion:'v',...(body.inventoryVersion?{}:{inventory:ids}),readyCount:ids.length,items:page.map(item),nextOffset:body.offset+page.length,errors:[],...(body.finalize?{manifest:ids.map(id=>({id,revision:'r'}))}:{})});
+ };
+ const result=await api.readBackgroundCharacterCatalog(init,{globals,fetchImpl});
+ await gate.attach({characters:result.data,normalize:x=>x,render:async()=>{},commitComplete:async received=>assert.deepEqual(received,ids)});await gate.ready;
+ assert.deepEqual(requests.map(body=>body.offset),[0,12,24,26,38,40]);
+ assert.deepEqual(requests.map(body=>body.limit),[12,12,100,12,100,12]);
+ assert.deepEqual(result.data.map(card=>card.avatar),ids);
+});
+
 test('two-stage character startup exposes real priority cards before completion and activates deferred extensions only after the complete commit',async t=>{
  assert.equal(typeof api.prepareCharacterBackground,'function');
  const dom=new JSDOM('<div id="right-nav-panel"></div>',{url:'http://localhost/'});t.after(()=>dom.window.close());const globals=dom.window;globals.__tavernSprintPlan=Promise.resolve(plan);

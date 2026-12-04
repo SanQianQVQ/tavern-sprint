@@ -224,7 +224,9 @@ export async function readBackgroundCharacterCatalog(init, { globals = globalThi
     }
     async function request(finalize = false) {
         check();
-        const response = await fetchImpl(`${API}/bootstrap`, { ...init, method: 'POST', body: JSON.stringify({ priorityIds: [...pending].slice(0, 100), limit: 12, offset, inventoryVersion: gate.inventoryVersion, finalize }), signal, cache: 'no-store', redirect: 'error' });
+        // Keep early interaction responsive; drain an already-built index in fewer pages.
+        const limit = !finalize && last?.complete ? 100 : 12;
+        const response = await fetchImpl(`${API}/bootstrap`, { ...init, method: 'POST', body: JSON.stringify({ priorityIds: [...pending].slice(0, 100), limit, offset, inventoryVersion: gate.inventoryVersion, finalize }), signal, cache: 'no-store', redirect: 'error' });
         check(); if (!response.ok) throw failure(t`读取失败 (${response.status})`);
         const payload = await response.json(); check(); const changed = receive(payload);
         return { response, changed };

@@ -54,3 +54,124 @@ test('later media updates cannot dismiss an earlier pending script reload',async
   assert.equal(runtime.snapshot().pendingReload,true);
  }finally{runtime.dispose();}
 });
+
+function legacyFixture() {
+ const f=fixture(),service=f.globals.navigator.serviceWorker,current=service.controller;
+ const legacy={...current,postMessage(message,ports){f.calls.push(message);ports?.[0].postMessage({ok:true,enabled:true,hits:0,misses:0,bytes:0});}};
+ const registration={scope:'https://st.test/',active:legacy,async update(){return registration;}};service.controller=legacy;
+ service.getRegistrations=async()=>[registration];
+ return {...f,service,current,legacy,registration};
+}
+test('management updates an existing legacy connect-only registration before sending a mutation',async()=>{
+ const f=legacyFixture();let updates=0;
+ f.service.register=async(url,options)=>{assert.equal(url,'/api/plugins/tavern-sprint/asset-worker.js');assert.deepEqual(options,{scope:'/',type:'classic',updateViaCache:'none'});return f.registration;};
+ f.registration.update=async()=>{updates++;f.registration.active=f.current;f.service.controller=f.current;return f.registration;};
+ const runtime=installAssetCache({globals:f.globals,connectOnly:true});try{
+  await runtime.ready;assert.equal(updates,0);
+  const result=await runtime.manage('remove',{target:{level:'default'}});
+  assert.equal(result.managementVersion,1);assert.equal(updates,1);
+  assert.deepEqual(f.calls.filter(call=>call.type==='tavern-sprint-assets-manage').map(call=>call.action),['summary','summary','remove']);
+ }finally{runtime.dispose();}
+});
+test('a waiting update keeps the old controller and asks to close the current page too, then recovers on a new controller',async()=>{
+ const f=legacyFixture();f.registration.waiting={...f.current,state:'installed'};
+ f.service.register=async()=>f.registration;
+ const runtime=installAssetCache({globals:f.globals,connectOnly:true});try{
+  await runtime.ready;
+  await assert.rejects(runtime.manage('setPolicy',{target:{level:'default'},patch:{ttlMs:60000}}),/包括当前页/);
+  assert.equal(f.service.controller,f.legacy);
+  assert.equal(f.calls.some(call=>call.action==='setPolicy'),false);
+  f.registration.waiting=null;f.registration.active=f.current;f.service.controller=f.current;
+  f.listeners.get('controllerchange')?.();
+  assert.equal((await runtime.manage('summary')).managementVersion,1);
+ }finally{runtime.dispose();}
+});
+test('legacy management distinguishes an unchanged server script from an authentication failure',async()=>{
+ for(const auth of [false,true]){
+  const f=legacyFixture();f.service.register=async()=>{if(auth)throw Error('Failed to register a ServiceWorker: 401');return f.registration;};
+  const runtime=installAssetCache({globals:f.globals,connectOnly:true});try{
+   await runtime.ready;
+   await assert.rejects(runtime.manage('remove',{target:{level:'default'}}),auth?/登录验证/:/同步更新前端与服务端/);
+   assert.equal(f.calls.some(call=>call.action==='remove'),false);
+  }finally{runtime.dispose();}
+ }
+});
+test('connect-only management does not install an absent registration',async()=>{
+ const f=fixture(),runtime=installAssetCache({globals:f.globals,connectOnly:true});try{
+  assert.equal(await runtime.ready,false);await assert.rejects(runtime.manage('summary'),/不会安装/);assert.equal(f.registered(),0);
+ }finally{runtime.dispose();}
+});
+test('legacy update waits for installation and disposal cancels the wait',async()=>{
+ const f=legacyFixture(),worker=new EventTarget();Object.assign(worker,{scriptURL:f.current.scriptURL,state:'installing'});f.registration.installing=worker;
+ f.service.register=async()=>f.registration;
+ const runtime=installAssetCache({globals:f.globals,connectOnly:true});try{
+  await runtime.ready;
+  let settled=false;const pending=runtime.manage('summary');pending.then(()=>{settled=true;},()=>{settled=true;});
+  for(let i=0;i<10;i++)await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(settled,false);
+  runtime.dispose();await assert.rejects(pending,error=>error.name==='AbortError');
+ }finally{runtime.dispose();}
+});
+test('a cancelled management handshake never starts updating the registration',async()=>{
+ const f=legacyFixture(),abort=new AbortController();let updates=0,probe;
+ f.legacy.postMessage=(message,ports)=>{if(message.type==='tavern-sprint-assets-manage')probe=ports[0];else ports?.[0].postMessage({ok:true,enabled:true});};
+ f.service.register=async()=>{updates++;return f.registration;};
+ const runtime=installAssetCache({globals:f.globals,connectOnly:true});try{
+  await runtime.ready;const pending=runtime.manage('remove',{target:{level:'default'},signal:abort.signal});
+  while(!probe)await new Promise(resolve=>setImmediate(resolve));
+  abort.abort();await assert.rejects(pending,error=>error.name==='AbortError');assert.equal(updates,0);
+ }finally{runtime.dispose();}
+});
+test('management still rejects an unconfirmed result after the worker passed negotiation',async()=>{
+ const f=fixture(),worker=f.globals.navigator.serviceWorker.controller;
+ worker.postMessage=(message,ports)=>{ports?.[0].postMessage({ok:true,...(message.action==='remove'?{}:{managementVersion:1}),enabled:true});};
+ const runtime=installAssetCache({globals:f.globals});try{
+  await runtime.ready;await assert.rejects(runtime.manage('remove',{target:{level:'default'}}),/不支持缓存管理/);
+ }finally{runtime.dispose();}
+});
+
+test('initial ownership checks every worker state, not just the active worker',async()=>{
+ for(const state of ['active','waiting','installing']){
+  const f=legacyFixture();f.registration[state]={scriptURL:'https://st.test/foreign.js'};
+  const runtime=installAssetCache({globals:f.globals});try{
+   assert.equal(await runtime.ready,false);assert.equal(f.registered(),0);assert.match(runtime.snapshot().reason,/已有其他 Service Worker/);
+  }finally{runtime.dispose();}
+ }
+});
+test('a foreign registration arriving after ready is never replaced during legacy recovery',async()=>{
+ for(const state of ['active','waiting','installing','controller','missing']){
+  const f=legacyFixture();let updates=0;f.registration.update=async()=>{updates++;return f.registration;};
+  const runtime=installAssetCache({globals:f.globals,connectOnly:true});try{
+   await runtime.ready;
+   if(state==='controller')f.service.controller={scriptURL:'https://st.test/foreign.js'};
+   else f.service.getRegistrations=async()=>state==='missing'?[]:[{...f.registration,[state]:{scriptURL:'https://st.test/foreign.js'}}];
+   await assert.rejects(runtime.manage('remove',{target:{level:'default'}}),state==='missing'?/不会安装/:/已有其他|尚未接管/);
+   assert.equal(f.registered(),0);assert.equal(updates,0);assert.equal(f.calls.some(call=>call.action==='remove'),false);
+  }finally{runtime.dispose();}
+ }
+});
+const deferred=()=>{let resolve;const promise=new Promise(done=>{resolve=done;});return {promise,resolve};};
+test('cancellation or disposal releases browser registration waits without starting a later update',async()=>{
+ for(const phase of ['register','update'])for(const stop of ['abort','dispose','identity']){
+  const f=legacyFixture(),gate=deferred(),entered=deferred(),abort=new AbortController();let updates=0;
+  f.service.register=async()=>{if(phase==='register'){entered.resolve();await gate.promise;}return f.registration;};
+  f.registration.update=async()=>{updates++;if(phase==='update'){entered.resolve();await gate.promise;}return f.registration;};
+  const runtime=installAssetCache({globals:f.globals,connectOnly:true});try{
+   await runtime.ready;let settled=false;
+   const operation=runtime.manage('remove',{target:{level:'default'},signal:abort.signal});
+   operation.then(()=>{settled=true;},()=>{settled=true;});await entered.promise;
+   if(stop==='abort')abort.abort();else if(stop==='dispose')runtime.dispose();else f.listeners.get('message')({data:{type:'tavern-sprint-assets-identity-changed'}});
+   await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,true,`${phase}/${stop} must settle before browser work finishes`);
+   await assert.rejects(operation,stop==='identity'?/身份/:error=>error.name==='AbortError');
+   gate.resolve();await new Promise(resolve=>setImmediate(resolve));assert.equal(updates,phase==='register'?0:1);assert.equal(f.calls.some(call=>call.action==='remove'),false);
+  }finally{gate.resolve();runtime.dispose();}
+ }
+});
+test('disposing startup releases a pending native registration without sending a status request',async()=>{
+ const f=fixture(),gate=deferred(),entered=deferred();f.globals.navigator.serviceWorker.register=async()=>{entered.resolve();await gate.promise;return {active:f.globals.navigator.serviceWorker.controller};};
+ const runtime=installAssetCache({globals:f.globals});try{
+  let settled=false;runtime.ready.then(()=>{settled=true;});await entered.promise;runtime.dispose();
+  await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,true);assert.equal(await runtime.ready,false);
+  gate.resolve();await new Promise(resolve=>setImmediate(resolve));assert.equal(f.calls.some(call=>call.type==='tavern-sprint-assets-status'),false);
+ }finally{gate.resolve();runtime.dispose();}
+});

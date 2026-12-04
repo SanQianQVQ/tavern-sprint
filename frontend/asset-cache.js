@@ -5,16 +5,106 @@ export const assetCacheRequested = providers => KEYS.some(name=>providers?.[name
 /** The browser keeps its native module URLs, order, and HTTP authentication. */
 export function installAssetCache({globals=globalThis,document=globals.document,signal,connectOnly=false}={}) {
     if(globals.__tavernSprintAssetCache)return globals.__tavernSprintAssetCache;
-    let registration,closed=false,timer,refreshing,identityChanged=false;
+    let registration,closed=false,timer,refreshing,identityChanged=false,managedWorker;
     const requests=new Set();
     const state={supported:true,active:false,reason:'正在连接本地资源缓存',hits:0,misses:0,bytes:0};
     const service=globals.navigator?.serviceWorker;
     const isOurs=worker=>worker && new URL(worker.scriptURL,globals.location.href).pathname===WORKER;
     function changed(){globals.dispatchEvent?.(new globals.CustomEvent('tavern-sprint:asset-cache-status'));}
-    async function request(type,extra={}, {onProgress,operationSignal}={}) {
+    const currentWorker=()=>service?.controller || registration?.active;
+    function checkLive(operationSignal) {
         if(closed)throw new DOMException('Resource cache closed','AbortError');
+        signal?.throwIfAborted();operationSignal?.throwIfAborted();
         if(identityChanged)throw new Error('用户身份已变化，请刷新页面后管理缓存');
-        const worker=service?.controller || registration?.active;
+    }
+    function checkOwnership(candidate) {
+        if((service.controller&&!isOurs(service.controller))||[candidate?.active,candidate?.waiting,candidate?.installing].some(worker=>worker&&!isOurs(worker)))throw new Error('当前站点已有其他 Service Worker；未接管其缓存');
+    }
+    function rootRegistration(registrations) {
+        const root=new URL('/',globals.location.href).href;
+        const candidates=registrations.filter(item=>item.scope===root);
+        checkOwnership();
+        for(const candidate of candidates)checkOwnership(candidate);
+        return candidates[0];
+    }
+    // Browser registration jobs cannot be cancelled, but callers can stop waiting.
+    // Keep late fulfillment local: only the still-live caller may start the next job.
+    function waitForBrowser(start,operationSignal) {
+        checkLive(operationSignal);
+        return new Promise((resolve,reject)=>{
+            let finished=false;
+            const abort=()=>finish(operationSignal.reason);
+            function finish(error,value) {
+                if(finished)return;finished=true;requests.delete(finish);
+                operationSignal?.removeEventListener('abort',abort);
+                error?reject(error):resolve(value);
+            }
+            requests.add(finish);operationSignal?.addEventListener('abort',abort,{once:true});
+            try{Promise.resolve(start()).then(value=>finish(null,value),error=>finish(error));}
+            catch(error){finish(error);}
+        });
+    }
+    function registrationError(error) {
+        const message=String(error?.message||error);
+        return /\b401\b|unauthori[sz]ed/i.test(message)
+            ? '资源缓存未通过登录验证。请重新登录后刷新；若刚更新插件，请重启酒馆服务端。'
+            : /(?:register|update).*service.?worker|script evaluation failed/i.test(message)
+                ? '资源缓存脚本未能启动。请同步更新前端与服务端插件，重启酒馆服务端后刷新页面。'
+                : message;
+    }
+    function waitForWorker(worker,{activated=false,operationSignal}={}) {
+        return new Promise((resolve,reject)=>{
+            let finished=false;
+            const timeout=globals.setTimeout(()=>finish(new Error('资源缓存注册超时，请刷新后重试')),15000);
+            const abort=()=>finish(operationSignal.reason);
+            const listener=()=>{
+                if(worker.state==='activated'||(!activated&&['installed','activating'].includes(worker.state)))finish();
+                else if(worker.state==='redundant')finish(new Error('资源缓存注册失败'));
+            };
+            function finish(error){
+                if(finished)return;finished=true;requests.delete(finish);globals.clearTimeout(timeout);worker.removeEventListener('statechange',listener);operationSignal?.removeEventListener('abort',abort);
+                error?reject(error):resolve();
+            }
+            requests.add(finish);worker.addEventListener('statechange',listener);operationSignal?.addEventListener('abort',abort,{once:true});
+            if(operationSignal?.aborted)abort();else if(closed)finish(new DOMException('Resource cache closed','AbortError'));else listener();
+        });
+    }
+    async function managementWorker(operationSignal) {
+        checkLive(operationSignal);
+        const worker=currentWorker();
+        if(managedWorker===worker)return {worker};
+        let result=await request('tavern-sprint-assets-manage',{action:'summary'},{worker,operationSignal});
+        if(result.managementVersion===1){managedWorker=worker;return {worker,result};}
+        // Updating an existing registration also upgrades legacy module workers to
+        // the authenticated classic script. Never install in a missing connect-only session.
+        const existing=rootRegistration(await waitForBrowser(()=>service.getRegistrations(),operationSignal));
+        checkLive(operationSignal);
+        if(!existing)throw new Error('资源缓存未启用；管理面板不会安装 Service Worker');
+        try{
+            registration=await waitForBrowser(()=>service.register(WORKER,{scope:'/',type:'classic',updateViaCache:'none'}),operationSignal);
+            checkLive(operationSignal);checkOwnership(registration);
+            await waitForBrowser(()=>registration.update(),operationSignal);
+        }
+        catch(error){
+            checkLive(operationSignal);
+            if(error.name==='AbortError')throw error;
+            throw new Error(registrationError(error));
+        }
+        checkLive(operationSignal);
+        if(registration.installing)await waitForWorker(registration.installing,{operationSignal});
+        checkLive(operationSignal);
+        const next=currentWorker();
+        if(next!==worker){
+            result=await request('tavern-sprint-assets-manage',{action:'summary'},{worker:next,operationSignal});
+            if(result.managementVersion===1){managedWorker=next;return {worker:next,result};}
+        }
+        // Keep native activation: forcibly replacing a running worker can overlap
+        // writes and invalidate the old pages' fixed resource-version bindings.
+        if(registration.waiting)throw new Error('新版资源缓存已安装，等待旧页面关闭。请保存工作，关闭本站所有页面（包括当前页），再重新打开；仅刷新页面无法完成更新。');
+        throw new Error('资源缓存脚本仍不支持缓存管理。请同步更新前端与服务端插件，重启酒馆服务端后重试。');
+    }
+    async function request(type,extra={}, {onProgress,operationSignal,worker=currentWorker()}={}) {
+        checkLive(operationSignal);
         if(!isOurs(worker))throw new Error('资源缓存尚未接管页面，请刷新后重试');
         return new Promise((resolve,reject)=>{
             const channel=new globals.MessageChannel();let timeout,finished=false,completed=-1;
@@ -58,6 +148,7 @@ export function installAssetCache({globals=globalThis,document=globals.document,
         const message=changes.some(item=>item.unavailable)?`${names} 当前无法读取固定版本，请重试或刷新酒馆页面。`:incomplete?`${names} 已变化，刷新酒馆后读取最新版本。`:state.pendingReload?`${names} 的缓存已更新，保存当前工作后刷新酒馆生效。`:`${names} 的缓存已更新，下次读取时生效。`;
         globals.toastr?.info(message,'TavernSprint 资源缓存',{escapeHtml:true});changed();
     };
+    const onControllerChange=()=>{managedWorker=undefined;};
     const focus=()=>{if(!closed&&document?.visibilityState!=='hidden'&&state.active)void runtime.refresh().catch(()=>{});};
     function schedule(){globals.clearTimeout(timer);if(closed||identityChanged)return;timer=globals.setTimeout(async()=>{try{if(document?.visibilityState!=='hidden')await runtime.refresh();}catch{}finally{schedule();}},10*60*1000);}
     const runtime={
@@ -77,41 +168,45 @@ export function installAssetCache({globals=globalThis,document=globals.document,
             changed();
         },
         async refresh(){if(!await runtime.ready)return;if(!refreshing)refreshing=request('tavern-sprint-assets-refresh').then(result=>{if(result.changes?.length)state.pendingReload ||= result.changes.some(item=>item.requiresReload);changed();return result;}).finally(()=>{refreshing=null;});return refreshing;},
-        async manage(action,options={}){await runtime.ready;if(!state.supported)throw new Error(state.reason);const {signal:operationSignal,onProgress,...input}=options;operationSignal?.throwIfAborted();const result=await request('tavern-sprint-assets-manage',{action,...input},{onProgress,operationSignal});if(result.managementVersion!==1)throw new Error('资源缓存 Worker 尚未更新，请关闭本站其他标签页并重新打开酒馆');operationSignal?.throwIfAborted();if(result.requiresReload)state.pendingReload=true;changed();return result;},
+        async manage(action,options={}) {
+            await runtime.ready;
+            if(!state.supported)throw new Error(state.reason);
+            const {signal:operationSignal,onProgress,...input}=options;
+            operationSignal?.throwIfAborted();
+            const {worker,result:summary}=await managementWorker(operationSignal);
+            operationSignal?.throwIfAborted();
+            const result=action==='summary'&&summary?summary:await request('tavern-sprint-assets-manage',{action,...input},{onProgress,operationSignal,worker});
+            if(result.managementVersion!==1)throw new Error('资源缓存脚本仍不支持缓存管理。请同步更新前端与服务端插件，重启酒馆服务端后重试。');
+            operationSignal?.throwIfAborted();
+            if(result.requiresReload)state.pendingReload=true;
+            changed();return result;
+        },
         async clear(){const result=await runtime.manage('remove',{target:{level:'default'}});state.bytes=Math.max(0,state.bytes-(result.removedBytes||0));if(result.requiresReload)state.pendingReload=true;changed();return result;},
-        dispose(){if(closed)return;const worker=service?.controller||registration?.active;if(isOurs(worker))worker.postMessage({type:'tavern-sprint-assets-dispose'});closed=true;for(const finish of [...requests])finish(new DOMException('Resource cache closed','AbortError'));globals.clearTimeout(timer);service?.removeEventListener('message',onMessage);globals.removeEventListener?.('focus',focus);state.active=false;changed();},
+        dispose(){if(closed)return;const worker=service?.controller||registration?.active;if(isOurs(worker))worker.postMessage({type:'tavern-sprint-assets-dispose'});closed=true;for(const finish of [...requests])finish(new DOMException('Resource cache closed','AbortError'));globals.clearTimeout(timer);service?.removeEventListener('message',onMessage);service?.removeEventListener('controllerchange',onControllerChange);globals.removeEventListener?.('focus',focus);state.active=false;changed();},
     };
     globals.__tavernSprintAssetCache=runtime;
     runtime.ready=(async()=>{
         if(!globals.isSecureContext||!service||!globals.caches||!globals.MessageChannel)throw new Error('资源缓存需要 HTTPS（或 localhost）和支持 Service Worker 的浏览器');
-        const registrations=await service.getRegistrations();
-        const root=new URL('/',globals.location.href).href;
-        if((service.controller&&!isOurs(service.controller))||registrations.some(item=>item.scope===root&&!isOurs(item.active||item.waiting||item.installing)))throw new Error('当前站点已有其他 Service Worker；未接管其缓存');
+        const existing=rootRegistration(await waitForBrowser(()=>service.getRegistrations()));
+        checkLive();
         // Chromium module-worker registration can omit HTTP auth and session cookies.
         // The server serves a standalone classic script; all routes remain authenticated.
-        registration=connectOnly?registrations.find(item=>item.scope===root&&isOurs(item.active||item.waiting||item.installing)):await service.register(WORKER,{scope:'/',type:'classic',updateViaCache:'none'});
+        registration=connectOnly?existing:await waitForBrowser(()=>service.register(WORKER,{scope:'/',type:'classic',updateViaCache:'none'}));
+        checkLive();checkOwnership(registration);
         if(!registration)throw new Error('资源缓存未启用；管理面板不会安装 Service Worker');
-        if(!registration.active)await new Promise((resolve,reject)=>{
+        if(!registration.active){
             const worker=registration.installing||registration.waiting;
-            if(!worker){reject(new Error('资源缓存未完成注册'));return;}
-            const timeout=globals.setTimeout(()=>done(new Error('资源缓存注册超时，请刷新后重试')),15000);
-            const listener=()=>{if(worker.state==='activated')done();else if(worker.state==='redundant')done(new Error('资源缓存注册失败'));};
-            function done(error){globals.clearTimeout(timeout);worker.removeEventListener('statechange',listener);error?reject(error):resolve();}
-            worker.addEventListener('statechange',listener);listener();
-        });
+            if(!worker)throw new Error('资源缓存未完成注册');
+            await waitForWorker(worker,{activated:true});
+        }
         if(closed)return false;
         const status=await request('tavern-sprint-assets-status');
         if(closed)return false;
         Object.assign(state,{active:status.enabled,reason:status.enabled?'本地资源缓存已连接':'本地资源缓存未启用',hits:status.hits,misses:status.misses,bytes:status.bytes});
-        service.addEventListener('message',onMessage);globals.addEventListener?.('focus',focus);schedule();changed();return state.active;
+        service.addEventListener('message',onMessage);service.addEventListener('controllerchange',onControllerChange);globals.addEventListener?.('focus',focus);schedule();changed();return state.active;
     })().catch(error=>{
         state.supported=false;state.active=false;
-        const message=String(error?.message||error);
-        state.reason=/\b401\b|unauthori[sz]ed/i.test(message)
-            ? '资源缓存未通过登录验证。请重新登录后刷新；若刚更新插件，请重启酒馆服务端。'
-            : /register.*service.?worker|script evaluation failed/i.test(message)
-                ? '资源缓存脚本未能启动。请同步更新前端与服务端插件，重启酒馆服务端后刷新页面。'
-                : message;
+        state.reason=registrationError(error);
         changed();return false;
     });
     signal?.addEventListener('abort',()=>runtime.dispose(),{once:true});
