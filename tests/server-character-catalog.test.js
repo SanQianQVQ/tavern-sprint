@@ -262,3 +262,15 @@ test('background delta omits unchanged inventory and final verification transfer
  await ready(catalog);const changed=await catalog.bootstrap({offset:2,inventoryVersion:detecting.inventoryVersion,finalize:true});assert.notEqual(changed.manifest.find(x=>x.id==='a.png').revision,final.manifest.find(x=>x.id==='a.png').revision);
  const missing=await catalog.bootstrap({priorityIds:['a.png'],offset:2,inventoryVersion:changed.inventoryVersion});assert.deepEqual(missing.items.map(x=>x.id),['a.png']);assert.equal(missing.items[0].summary.name,'Changed');
 });
+
+test('serialized full reads preserve the wire envelope and reject cards changed during worker projection', async t => {
+    const f=await fixture(t);await f.write('a.png','Alpha');
+    const catalog=makeCatalog(t,{cacheRoot:f.cacheRoot,directories:f.directories,readCharacter:f.readCharacter,readFull:async(id,dirs)=>({serialized:await fs.readFile(path.join(dirs.characters,id)),metadata:{name:'Alpha'}}),adapterRevision:'v1'});
+    assert.equal(typeof catalog.readSerialized,'function');
+    const result=await catalog.readSerialized('a.png');assert.equal(JSON.parse(result.serialized).name,'Alpha');
+    const envelope=JSON.parse(await catalog.getSerialized('a.png'));assert.equal(envelope.character.name,'Alpha');assert.equal(envelope.revision,result.revision);
+    catalog.readFull=async()=>{await f.write('a.png','Changed');return {serialized:Buffer.from('{"name":"Alpha"}'),metadata:{name:'Alpha'}};};
+    await assert.rejects(catalog.readSerialized('a.png'),{code:'CHARACTER_CHANGED'});
+    await fs.rm(path.join(f.directories.characters,'a.png'));
+    await assert.rejects(catalog.readSerialized('a.png'),{code:'CHARACTER_NOT_FOUND'});
+});

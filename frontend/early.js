@@ -1,3 +1,4 @@
+import { installExtensionInitApi } from './extension-init-tasks.js';
 import { cacheCapability } from './cache-capabilities.js';
 // Preload only: extension execution and activation order remain owned by ST.
 async function preloadLinks(urls, document, concurrency, style = false) {
@@ -51,6 +52,7 @@ export function startPreloading(document, fetchImpl = globalThis.fetch, { global
         }
         return current;
     });
+    installExtensionInitApi({ globals, planPromise: rawPlan });
     const coreWork = rawPlan.then(current => preloadModules(current.core, document));
     // Native consumers await this promise. Install private data interception before
     // releasing it, while critical module downloads proceed independently above.

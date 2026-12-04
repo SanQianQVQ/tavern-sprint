@@ -22,9 +22,9 @@ export function normalizeCatalogQuery(input={}){
 }
 /** A per-user persisted catalogue. Heavy summary fields live in one file per card. */
 export class CharacterCatalog {
-    constructor({cacheRoot,directories,readCharacter,readSummary,adapterRevision,watchDirectory=watch}){
+    constructor({cacheRoot,directories,readCharacter,readSummary,readFull,adapterRevision,watchDirectory=watch}){
         this.cacheRoot=requireTrustedCacheRoot(cacheRoot);
-        this.directories=directories;this.readCharacter=readCharacter;this.readSummary=readSummary;this.pending=[];this.inventory=new Map();this.inventoryVersion=randomUUID();this.adapterRevision=adapterRevision;this.watchDirectory=watchDirectory;
+        this.directories=directories;this.readCharacter=readCharacter;this.readSummary=readSummary;this.readFull=readFull;this.pending=[];this.inventory=new Map();this.inventoryVersion=randomUUID();this.adapterRevision=adapterRevision;this.watchDirectory=watchDirectory;
         this.rows=new Map();this.unsavedSummaries=0;this.state='idle';this.generation=randomUUID();this.progress={done:0,total:0,failed:0};
         this.loaded=false;this.persisted=false;this.job=null;this.refreshing=null;this.error=null;this.snapshots=new Map();this.changedFiles=new Set();this.dirtyAll=true;this.watcher=null;this.watchFailed=false;this.disposed=false;
     }
@@ -309,6 +309,21 @@ export class CharacterCatalog {
         // platform watcher has not delivered an edit notification yet.
         await this.refresh({full:true});
         if(this.state!=='ready'||this.generation!==generation)throw failure(409,'CATALOG_CHANGED');
+    }
+    async readSerialized(id,{signal}={}){
+        signal?.throwIfAborted();
+        if(this.disposed)throw failure(503,'CATALOG_CLOSED');
+        if(!validId(id))throw failure(400,'INVALID_CHARACTER_ID');
+        const revision=await this.fileStamp(id);if(!revision)throw failure(404,'CHARACTER_NOT_FOUND');
+        const prepared=await this.readFull(id,this.directories,{signal});
+        signal?.throwIfAborted();
+        if(!prepared.metadata?.name)throw failure(422,'INVALID_CHARACTER');
+        if(await this.fileStamp(id)!==revision)throw failure(409,'CHARACTER_CHANGED');
+        return {revision,serialized:prepared.serialized};
+    }
+    async getSerialized(id,options){
+        const {revision,serialized}=await this.readSerialized(id,options);
+        return Buffer.concat([Buffer.from(`{"revision":${JSON.stringify(revision)},"character":`),serialized,Buffer.from('}')]);
     }
     async get(id){
         if(!validId(id))throw failure(400,'INVALID_CHARACTER_ID');
