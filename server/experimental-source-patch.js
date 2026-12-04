@@ -12,7 +12,7 @@ export function createExperimentalSourcePatch({ marker, record, label, patches }
         if (source.includes(marker)) {
             for (const change of patch.records) {
                 if (normalized.split(change.replacement).length !== 2) throw new Error(`${label} patch modified; inspect before removal`);
-                normalized = normalized.replace(change.replacement, change.original);
+                normalized = normalized.replace(change.replacement, () => change.original);
             }
             if (normalized.includes(marker)) throw new Error(`${label} patch modified; inspect before removal`);
         }
@@ -36,7 +36,7 @@ export function createExperimentalSourcePatch({ marker, record, label, patches }
                 for (const value of consumers) {
                     if (value.source !== value.normalized) continue;
                     let updated = value.normalized;
-                    for (const change of value.patch.records) updated = updated.replace(change.original, change.replacement);
+                    for (const change of value.patch.records) updated = updated.replace(change.original, () => change.replacement);
                     await atomicWrite(value.file, updated, value.stat.mode);
                 }
                 await atomicWrite(path.join(root, record), JSON.stringify({ version: 1, patches, status: 'installed' }, null, 2));

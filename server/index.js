@@ -1,3 +1,4 @@
+import { installMarkdownSpanPatch, markdownSpanPatchStatus, MARKDOWN_SPAN_PATCH_FILES } from './markdown-span-patch.js';
 import { installChatDepthPatch, chatDepthPatchStatus, CHAT_DEPTH_PATCH_FILES } from './chat-depth-patch.js';
 import { installActiveApiStatusPatch, activeApiStatusPatchStatus, ACTIVE_API_STATUS_PATCH_FILES } from './active-api-status-patch.js';
 import { createCompressionService } from './compression.js';
@@ -130,6 +131,7 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
     await installBackgroundGalleryPatch(root);
     await installActiveApiStatusPatch(root);
     await installChatDepthPatch(root);
+    await installMarkdownSpanPatch(root);
     let summaryWorker, summaryWorkerRevision, summaryWorkerReason = backgroundInstalled.reason;
     if (backgroundInstalled.supported) {
         try {
@@ -229,6 +231,7 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
             startupParallel:await startupParallelPatchStatus(root),
             startupReadAhead:await startupReadAheadPatchStatus(root),
             backgroundGalleryLazy:await backgroundGalleryPatchStatus(root),
+            markdownSpanScan:core ? await markdownSpanPatchStatus(root) : {supported:false, reason:'早期入口尚未安装'},
             chatDepth:core ? await chatDepthPatchStatus(root) : {supported:false, reason:'早期入口尚未安装'},
             activeApiStatus:core ? await activeApiStatusPatchStatus(root) : {supported:false, reason:'早期入口尚未安装'},
             characterWorker:workerCapability,
@@ -257,7 +260,7 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
         'node_modules/fuse.js/package.json','src/character-card-parser.js','src/util.js','src/endpoints/worldinfo.js',
         'node_modules/lodash/package.json','node_modules/png-chunks-extract/package.json','node_modules/png-chunk-text/package.json',
         ...CHARACTER_BACKGROUND_FILES, ...PRESET_CATALOG_PATCH_FILES, ...QUICK_REPLY_PATCH_FILES, ...MACRO_TEXT_PATCH_FILES, ...STARTUP_PARALLEL_PATCH_FILES,
-        ...STARTUP_READ_AHEAD_PATCH_FILES, ...BACKGROUND_GALLERY_PATCH_FILES, ...ACTIVE_API_STATUS_PATCH_FILES, ...CHAT_DEPTH_PATCH_FILES,
+        ...STARTUP_READ_AHEAD_PATCH_FILES, ...BACKGROUND_GALLERY_PATCH_FILES, ...ACTIVE_API_STATUS_PATCH_FILES, ...CHAT_DEPTH_PATCH_FILES, ...MARKDOWN_SPAN_PATCH_FILES,
         ...CHARACTER_WORKER_FILES,
     ].map(file=>path.join(root,file)).concat(entityProjection.files,staticRouting.files,['character-summary-worker-thread.js','character-png-reader.js'].map(file=>path.join(packageRoot,'server',file))),evaluateStatus);
     capabilityCache.files = [...new Set(capabilityCache.files)];
