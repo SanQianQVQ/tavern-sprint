@@ -1,6 +1,7 @@
 import { getI18n } from './i18n.js';
 
 const CATEGORY_LABELS = { worlds:'世界书', presets:'预设', extensions:'扩展资源', static:'静态资源', external:'外部资源' };
+const RESOURCE_SOURCES = { all:'全部来源', character:'角色卡引用', page:'普通页面资源', shared:'共用资源', unknown:'来源未知' };
 const PROVIDERS = {none:'不标记',cloudflare:'Cloudflare',aliyun:'Aliyun',edgeone:'EdgeOne',custom:'自定义'};
 const SOURCE_LABELS = {default:'默认策略',category:'分类策略',item:'单项覆盖'};
 export function formatCacheBytes(bytes) {
@@ -115,10 +116,17 @@ export function createCachePanel({ container, manager, toastr, signal, i18n = ge
     function itemRow(item) {
         const row=element('details','ts-cache-item');row.dataset.itemId=item.id;
         const summary=element('summary','ts-cache-item-summary');summary.append(element('span','ts-cache-name',()=>item.label || item.path || item.id),element('span','ts-cache-size',()=>bytes(item.bytes)));row.append(summary);
+        if (item.categoryId === 'external') summary.append(element('span', 'ts-cache-source-kind ts-note', RESOURCE_SOURCES[item.sourceKind] || RESOURCE_SOURCES.unknown));
         const meta=element('dl','ts-cache-item-meta');
         const values=[['路径',item.path===undefined?undefined:()=>item.path],['存储',item.storage===undefined?undefined:()=>item.storage],['保留版本',item.revisionCount],['有效期',()=>item.expiresAt?new Date(item.expiresAt).toLocaleString(i18n.locale):t('尚未统计')],['CDN 标记',PROVIDERS[item.effectivePolicy?.cdnProvider] || '不标记']];
         if(item.pinnedBytes)values.push(['当前页面使用',()=>bytes(item.pinnedBytes)]);
         for(const [label,value] of values)if(value!==undefined){const detail=element('dd','',value);if(label==='路径')detail.dir='ltr';meta.append(element('dt','',label),detail);}
+        if (item.categoryId === 'external') {
+            meta.append(element('dt', '', '已观察来源'), element('dd', '', () => {
+                const sources = item.sources || [];
+                return sources.length ? sources.map(source => source.kind === 'page' ? t('普通页面资源') : `${source.label || source.id} (${source.id})`).join(t('；')) + (item.sourcesTruncated ? t('；还有其他来源') : '') : t('来源未知');
+            }));
+        }
         row.append(meta);
         if(['worlds','presets'].includes(item.categoryId))row.append(element('p','ts-note','私人正文不参与公共 CDN 缓存。'));
         const actions=element('div','ts-cache-item-actions');
@@ -135,10 +143,12 @@ export function createCachePanel({ container, manager, toastr, signal, i18n = ge
         const section=element('details','ts-cache-category');section.dataset.categoryId=category.id;
         const summary=element('summary','ts-cache-category-summary');summary.append(element('span','ts-cache-name',CATEGORY_LABELS[category.id] || category.id),element('span','ts-cache-size',()=>t`${category.entries ?? '—'} 项 · ${bytes(category.bytes)}`));section.append(summary);
         if(category.available===false) {section.append(element('p','ts-note',category.reason || '当前不可用'));return section;}
-        section.append(policyForm({level:'category',id:category.id},category));
+        const categoryPolicy = policyForm({level:'category',id:category.id},category);
+        section.append(categoryPolicy);
         const actions=element('div','ts-cache-item-actions');
         const feedback=element('p','ts-cache-operation-status ts-note');feedback.setAttribute('role','status');
         const rows=element('div','ts-cache-items');const navigation=element('div','ts-cache-pagination');
+        let sourceKind='all';
         const cursors=[null];let page=0,nextCursor=null,loaded=false,request=0;
         const previous=button('上一页','ts-cache-previous',()=>void load(page-1));
         const next=button('下一页','ts-cache-next',()=>{cursors[page+1]=nextCursor;void load(page+1);});
@@ -147,7 +157,7 @@ export function createCachePanel({ container, manager, toastr, signal, i18n = ge
             const token=epoch,turn=++request;
             previous.disabled=next.disabled=true;report(feedback,'正在读取缓存目录…','processing');
             try {
-                const result=await manager.list({categoryId:category.id,cursor:cursors[requestedPage],limit:50,signal:reading?.signal});
+                const result=await manager.list({categoryId:category.id,cursor:cursors[requestedPage],limit:50,sourceKind,signal:reading?.signal});
                 if(!current(token)||turn!==request||!section.open)return;
                 page=requestedPage;
                 i18n.releaseTree(rows);
@@ -169,6 +179,15 @@ export function createCachePanel({ container, manager, toastr, signal, i18n = ge
         }
         reloadCategories.set(category.id,reset);
         for(const [action,label] of [['refresh','更新此分类'],['remove','删除此分类']])actions.append(button(label,`ts-cache-category-${action}`,()=>operation({area:section,target:{level:'category',id:category.id},action})));
+        if (category.id === 'external') {
+            if (category.sourceTracking) {
+                const label=element('label','ts-cache-source-picker','已观察来源'),filter=element('select','text_pole ts-cache-source-filter');
+                for (const [value,text] of Object.entries(RESOURCE_SOURCES)) {const option=element('option','',text);option.value=value;filter.append(option);}
+                filter.addEventListener('change',()=>{sourceKind=filter.value;actions.hidden=categoryPolicy.hidden=sourceKind!=='all';void reset();});
+                label.append(filter);section.append(label);
+                section.append(element('p','ts-note','按已加载的角色消息引用和可访问内嵌前端追踪；多角色或页面共用时标记为共用。未能追踪的请求及旧缓存显示来源未知，不代表完整调用链。'));
+            } else section.append(element('p','ts-note','资源缓存尚不支持来源筛选，请关闭本站所有页面后重新打开。'));
+        }
         section.append(actions,feedback,rows,navigation);
         section.addEventListener('toggle',()=>{if(section.open&&!loaded)void load();if(!section.open)request++;});
         return section;

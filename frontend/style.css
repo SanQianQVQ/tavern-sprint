@@ -131,3 +131,7 @@
 #tavern-sprint-settings .ts-about-risks li + li { margin-block-start: .5rem; }
 
 #tavern-sprint-settings .ts-mvu-resources dt { overflow-wrap: anywhere; unicode-bidi: isolate; }
+
+#tavern-sprint-settings .ts-cache-source-picker { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; margin-block: .65rem; }
+#tavern-sprint-settings .ts-cache-source-picker select { flex: 1 1 12rem; min-width: 0; }
+#tavern-sprint-settings .ts-cache-source-kind { flex: 0 1 auto; }
