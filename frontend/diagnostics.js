@@ -56,6 +56,21 @@ export function createDiagnostics({ container, read, globals = globalThis, i18n 
             if (phase) section(name,[['已请求',phase.requested ?? phase.started],['已完成',phase.completed],['失败',phase.failed],['进行中',phase.active]]);
         }
         if (runtime.mvu) {
+            const observation = runtime.mvu.observation;
+            if (observation) {
+                const sourceLabels = { 'http-cache':'HTTP 缓存命中', 'cache-storage':'插件缓存命中', network:'已发生网络传输', revalidated:'联网校验后复用', unknown:'来源无法确认', failed:'失败' };
+                const rows = observation.loads.length ? observation.loads.map(load => [load.url, () => [
+                    t(sourceLabels[load.source] || '来源无法确认'),
+                    t(load.prewarmed ? '此前同址预热已完成' : '此前同址预热未完成'),
+                    load.transferBytes === null ? '' : t('实际传输：{0} B', load.transferBytes),
+                    t('耗时：{0} ms', Math.round(load.duration)),
+                ].filter(Boolean).join(' · ')]) : [['运行状态', observation.supported ? '尚未观察到实际加载' : '浏览器不支持加载观测']];
+                const loads = section('切卡后的 MVU 加载', rows); loads.classList.add('ts-mvu-resources','ts-mvu-loads');
+                for (const term of loads.querySelectorAll('dt')) term.dir = 'ltr';
+                const coverage = document.createElement('p'); coverage.className = 'ts-note';
+                i18n.bindText(coverage, () => t('仅记录可访问页面中的脚本加载；无记录不代表命中。同址预热先完成，不证明缓存一定由本次预热产生。'));
+                loads.append(coverage);
+            }
             section('MVU 静态脚本预热', [['运行状态',()=>mvuStatus(runtime.mvu,t).label],['脚本中发现的地址',runtime.mvu.discovered],['已安排',runtime.mvu.scheduled],['已完成',runtime.mvu.completed],['失败',runtime.mvu.failed],['已跳过',runtime.mvu.skipped],['进行中',runtime.mvu.active],['已读取字节',runtime.mvu.bytes]]);
             const note = document.createElement('p'); note.className = 'ts-note';
             i18n.bindText(note, () => t('预热仅准备 HTTP 缓存；完成数和读取字节不代表节省的请求或流量。')); overview.append(note);

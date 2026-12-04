@@ -120,8 +120,65 @@ function normalizedResponse(bytes,response,item) {
 function sameRevision(a,b){return a?.revision===b?.revision;}
 
 /** Requests retain their original URL; cache storage is partitioned by authenticated user. */
-export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorage=globalThis.caches,clients=globalThis.clients,registration=globalThis.registration,now=Date.now}={}) {
+export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorage=globalThis.caches,clients=globalThis.clients,registration=globalThis.registration,now=Date.now,timing=globalThis}={}) {
     const bindings=new Map(),opening=new Map(),reading=new Map(),inventories=new Map(),externalAttempts=new Map(),metrics={hits:0,misses:0,bytes:0};
+    // A bounded, in-memory journal for actual MVU requests. Never infer a hit
+    // from outer ServiceWorker timing; inspect this worker's own fetch timing.
+    const mvuLoads = [], mvuActive = new Map();
+    function mvuTrace(event) {
+        const request = event.request, url = new URL(request.url);
+        const cdn = /^(?:cdn|testingcf|fastly|gcore)\.jsdelivr\.net$/.test(url.hostname)
+            && /^\/gh\/MagicalAstrogy\/MagVarUpdate(?:@[^/]+)?\/artifact\/bundle\.js$/.test(url.pathname);
+        const raw = url.hostname === 'raw.githubusercontent.com' && /^\/MagicalAstrogy\/MagVarUpdate\/[^/]+\/artifact\/bundle\.js$/.test(url.pathname);
+        if (request.method !== 'GET' || url.protocol !== 'https:' || url.port || url.username || url.password || url.search || url.hash || !(cdn || raw)) return null;
+        let resolve, observer, timeout, entry, ready = false, ended = false, ambiguous = false, networkStarted;
+        const record = { clientId:event.clientId, url:request.url, startedAt:timing.performance ? timing.performance.timeOrigin + timing.performance.now() : now(), source:'unknown', transferBytes:null };
+        const done = new Promise(finish => { resolve = finish; });
+        if (request.destination === 'script') {
+            mvuLoads.push({record,done}); if (mvuLoads.length > 64) mvuLoads.shift();
+        }
+        const finish = (source = 'unknown', transferBytes = null) => {
+            if (ended) return;
+            ended = true; observer?.disconnect(); timing.clearTimeout(timeout);
+            const active = mvuActive.get(request.url); active?.delete(trace); if (!active?.size) mvuActive.delete(request.url);
+            Object.assign(record, {source,transferBytes}); resolve();
+        };
+        const classify = () => {
+            if (!ready || !entry) return;
+            if (ambiguous || !(entry.responseStart > 0)) return finish();
+            if (entry.transferSize === 0 && entry.decodedBodySize > 0) return finish('http-cache',0);
+            if (entry.transferSize > 0 && entry.encodedBodySize > 0) return finish(entry.transferSize === 300 ? 'revalidated' : 'network',entry.transferSize);
+            finish();
+        };
+        const trace = {
+            cached:false,
+            ambiguous() { ambiguous = true; },
+            fetch(input) {
+                networkStarted = timing.performance?.now();
+                let active = mvuActive.get(request.url);
+                if (!active) mvuActive.set(request.url, active = new Set());
+                if (active.size) { ambiguous = true; for (const other of active) other.ambiguous(); }
+                active.add(trace);
+                if (timing.PerformanceObserver) {
+                    observer = new timing.PerformanceObserver(list => {
+                        for (const value of list.getEntries()) if (value.name === request.url && value.startTime >= networkStarted) { entry = value; classify(); }
+                    });
+                    try { observer.observe({type:'resource'}); timeout = timing.setTimeout(finish,20000); }
+                    catch { observer.disconnect(); observer = null; }
+                }
+                return fetchImpl(input);
+            },
+            finish(response) {
+                ready = true;
+                if (!response || response.status >= 400) return finish('failed');
+                if (trace.cached) return finish('cache-storage',0);
+                if (!observer) return finish();
+                classify();
+            },
+        };
+        event.waitUntil?.(done);
+        return trace;
+    }
     let epoch=0,activeNamespace,storageUnavailable=false,activeReads=0,activeExternalWrites=0,identityChanges=0;
     const readWaiters=[],missingPages=new Set(),missingBindings=new Map();
     let retirement;
@@ -658,7 +715,7 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
         const recipients=[...bindings.keys()];
         void Promise.allSettled(recipients.map(async id=>(await validClient(id))?.postMessage({type:'tavern-sprint-assets-identity-changed'})));
         const owned=new Set([...bindings.values()].map(plan=>PREFIX+plan.namespace));if(activeNamespace)owned.add(PREFIX+activeNamespace);
-        epoch++;bindings.clear();opening.clear();inventories.clear();clientPins.clear();namespacePins.clear();pinsReady=undefined;activeNamespace=undefined;
+        epoch++;mvuLoads.length=0;bindings.clear();opening.clear();inventories.clear();clientPins.clear();namespacePins.clear();pinsReady=undefined;activeNamespace=undefined;
         await storageWrites.catch(()=>{});
         try {
             if(purge&&clientId){const previous=await (await cacheStorage.open(BINDINGS)).match(bindingKey(clientId));if(previous){const plan=await previous.json();if(typeof plan.namespace==='string')owned.add(PREFIX+plan.namespace);}}
@@ -750,10 +807,11 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
         storageWrites = write;
         return write;
     }
-    async function external(request, plan, event, candidate, generation) {
-        if (!(candidate.immutable && plan.external) && !(CHARACTER_KINDS.has(candidate.kind) && plan.characterResources)) return fetchImpl(request);
+    async function external(request, plan, event, candidate, generation, trace) {
+        const network = input => trace ? trace.fetch(input) : fetchImpl(input);
+        if (!(candidate.immutable && plan.external) && !(CHARACTER_KINDS.has(candidate.kind) && plan.characterResources)) return network(request);
         if (candidate.revalidate) {
-            const response = await fetchImpl(request);
+            const response = await network(request);
             if (response.status === 200 && generation === epoch) {
                 try { await invalidateExternal(plan, candidate, generation); }
                 catch { metrics.storageFailures = (metrics.storageFailures || 0) + 1; }
@@ -767,7 +825,7 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
             try {
                 data = await inventory(plan, generation);
                 const policy = policyFor(data.state, descriptor(candidate.url));
-                if (policy.behavior === 'network-only') return fetchImpl(request);
+                if (policy.behavior === 'network-only') return network(request);
                 bodyGeneration = data.state.generation;
                 for (const address of data.sources.get(candidate.url) || []) {
                     const record = externalRecord(address), storedAt = data.state.storedAt[address];
@@ -778,11 +836,11 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
                     if (!strict && !(plan.characterResources && CHARACTER_KINDS.has(candidate.kind))) continue;
                     const stored = await data.cache.match(address);
                     if (generation !== epoch || bodyGeneration !== data.state.generation || attempt.invalidated) break;
-                    if (stored && now() < expiresAt && (strict || matchesExternalType(stored, candidate.kind))) { metrics.hits++; return stored; }
+                    if (stored && now() < expiresAt && (strict || matchesExternalType(stored, candidate.kind))) { metrics.hits++; if (trace) trace.cached = true; return stored; }
                 }
-            } catch { return fetchImpl(request); }
+            } catch { return network(request); }
             metrics.misses++;
-            const startedAt = now(), response = await fetchImpl(request);
+            const startedAt = now(), response = await network(request);
             if (generation !== epoch || attempt.invalidated) return response;
             const admission = externalAdmission(response, candidate, plan, startedAt, now());
             if (admission && event.waitUntil && !(Number(response.headers.get('content-length')) > MAX_FILE)) {
@@ -837,7 +895,8 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
         }
         return reload;
     }
-    async function handle(event) {
+    async function route(event, trace) {
+        const network = input => trace ? trace.fetch(input) : fetchImpl(input);
         const generation=epoch,request=event.request,url=new URL(request.url);
         if(url.origin===origin && IDENTITY.has(url.pathname) && request.method==='POST'){
             identityChanges++;
@@ -848,41 +907,49 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
             event.waitUntil?.(cleaning);
             return network;
         }
-        if(request.method!=='GET'||url.pathname.startsWith(API+'/'))return fetchImpl(request);
+        if(request.method!=='GET'||url.pathname.startsWith(API+'/'))return network(request);
         const local=url.origin===origin, candidate=local?null:externalCandidate(request);
-        if(!local&&!candidate)return fetchImpl(request);
+        if(!local&&!candidate)return network(request);
         // These URLs are generated or overridden by ST middleware, not public files.
-        if(local && ['/lib.js','/css/user.css'].includes(url.pathname))return fetchImpl(request);
-        if(local && !['/script.js','/lib.js'].includes(url.pathname) && !['/scripts/','/css/','/lib/','/webfonts/'].some(prefix=>url.pathname.startsWith(prefix)))return fetchImpl(request);
+        if(local && ['/lib.js','/css/user.css'].includes(url.pathname))return network(request);
+        if(local && !['/script.js','/lib.js'].includes(url.pathname) && !['/scripts/','/css/','/lib/','/webfonts/'].some(prefix=>url.pathname.startsWith(prefix)))return network(request);
         let plan;try{plan=await getBinding(event.clientId);}catch(error){
             if(error.cleanup)event.waitUntil?.(error.cleanup);
-            if(!local||!error.boundPage)return fetchImpl(request);
+            if(!local||!error.boundPage)return network(request);
             (await validClient(event.clientId))?.postMessage({type:'tavern-sprint-assets-updated',changes:[{url:request.url,requiresReload:true,prepared:false,unavailable:true}]});
             return new Response('Resource cache identity could not be confirmed; refresh SillyTavern',{status:error.status||503});
         }
-        if(generation!==epoch||!plan?.enabled)return fetchImpl(request);
-        if(!local)return external(request,plan,event,candidate,generation);
-        const item=assetMap(plan).get(url.pathname);if(!item)return fetchImpl(request);
-        if((plan.networkOnly||[]).includes(item.url))return fetchImpl(request);
+        if(generation!==epoch||!plan?.enabled)return network(request);
+        if(!local)return external(request,plan,event,candidate,generation,trace);
+        const item=assetMap(plan).get(url.pathname);if(!item)return network(request);
+        if((plan.networkOnly||[]).includes(item.url))return network(request);
         const compressedSilence=plan.silencePreload===true && item.url==='/scripts/extensions/third-party/Extension-Silence/silence.m4a';
         if(item.kind==='media' && request.headers.has('range') && !compressedSilence){
             // A tiny cold media Range must not wait for an entire MP3/video download.
             // Reuse complete cached bodies, otherwise retain the original native Range.
             let stored;try{const {cache,state}=await inventory(plan,generation),policy=policyFor(state,descriptor(item.url)),target=key(plan,item);if(policy.behavior!=='network-only'&&(state.storedAt[target]!=null&&now()-state.storedAt[target]<policy.ttlMs))stored=await cache.match(target);}catch{}
-            if(!stored || generation!==epoch)return fetchImpl(request);
+            if(!stored || generation!==epoch)return network(request);
             metrics.hits++;
             return rangeResponse(stored,request.headers.get('range'),request.headers.get('if-range'));
         }
         try {
             const response=await body(plan,item,{generation});
-            if(generation!==epoch)return fetchImpl(request);
+            if(generation!==epoch)return network(request);
             if(event.resultingClientId)await saveBinding(event.resultingClientId,plan,generation);
             return rangeResponse(response,request.headers.get('range'),request.headers.get('if-range'));
         }catch(error){
             if([401,403].includes(error.status))await invalidate({purge:true});
             if(error.status===409 || ['script','style','document','data'].includes(item.kind)){(await validClient(event.clientId))?.postMessage({type:'tavern-sprint-assets-updated',changes:[{url:item.url,requiresReload:true,prepared:false,unavailable:error.status!==409}]});return new Response('Resource revision unavailable; refresh SillyTavern',{status:error.status||503});}
-            return fetchImpl(request);
+            return network(request);
         }
+    }
+    async function handle(event) {
+        const trace = mvuTrace(event);
+        try {
+            const response = await route(event, trace);
+            trace?.finish(response);
+            return response;
+        } catch (error) { trace?.finish(); throw error; }
     }
     async function refresh(id,generation=epoch) {
         currentGeneration(generation);
@@ -912,6 +979,14 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
         try {
             currentGeneration(generation);
             const {type,urls=[]}=event.data||{};
+            if (type === 'tavern-sprint-mvu-load') {
+                const {url,after,before} = event.data;
+                const matches = Number.isFinite(after) && Number.isFinite(before) ? mvuLoads.filter(({record}) => record.clientId === id && record.url === url && record.startedAt >= after && record.startedAt <= before) : [];
+                const match = matches.length === 1 ? matches[0] : null;
+                if (match) await match.done;
+                currentGeneration(generation);
+                port?.postMessage({load:match ? {...match.record,clientId:undefined} : null}); return;
+            }
             if(type==='tavern-sprint-assets-manage'){const result=await management(id,event.data,generation,value=>{if(generation===epoch)port?.postMessage({type:'tavern-sprint-assets-progress',...value});});currentGeneration(generation);port?.postMessage({ok:true,managementVersion:1,...result});return;}
             if(type==='tavern-sprint-assets-clear'){const result=await management(id,{action:'remove',target:{level:'default'}},generation);currentGeneration(generation);port?.postMessage({ok:true,...result});return;}
             if(type==='tavern-sprint-assets-dispose'){
