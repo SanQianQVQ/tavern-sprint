@@ -602,5 +602,7 @@
   "仅检查当前 API": "Vérifier uniquement l’API active",
   "只检查当前使用的 LLM API 和来源；切换后取消旧检查，防止旧响应覆盖当前状态与模型列表。不影响生成、语音或图像请求。保存并刷新后生效。": "Vérifie uniquement l’API du LLM et la source utilisées. Un changement annule la vérification précédente afin que les anciennes réponses ne remplacent pas l’état ni la liste des modèles actuels. Les requêtes de génération, de voix et d’images ne sont pas affectées. Enregistrez puis actualisez la page pour appliquer les modifications.",
   "聊天格式化计算优化": "Optimisation des calculs de mise en forme du chat",
-  "减少历史消息深度的重复扫描，保留原有格式化、净化与扩展事件。实验性功能；保存并刷新后生效。": "Réduit les parcours répétés pour calculer la profondeur des anciens messages, sans modifier la mise en forme, la désinfection du contenu ni les événements des extensions. Fonction expérimentale ; enregistrez puis actualisez pour l’appliquer."
+  "减少历史消息深度的重复扫描，保留原有格式化、净化与扩展事件。实验性功能；保存并刷新后生效。": "Réduit les parcours répétés pour calculer la profondeur des anciens messages, sans modifier la mise en forme, la désinfection du contenu ni les événements des extensions. Fonction expérimentale ; enregistrez puis actualisez pour l’appliquer.",
+  "Markdown 行内 HTML 还原优化": "Optimisation de la restauration du HTML en ligne dans Markdown",
+  "减少长 Markdown 中行内 HTML 占位符的重复扫描，保留原有格式化、净化与扩展回调。实验性功能；保存并刷新后生效。": "Réduit les parcours répétés des marqueurs HTML en ligne dans les longs textes Markdown, sans modifier la mise en forme, la désinfection du contenu ni les fonctions de rappel des extensions. Fonction expérimentale ; enregistrez puis actualisez pour l’appliquer."
 }

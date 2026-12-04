@@ -138,3 +138,16 @@ for(const mode of ['enabled','native','unsupported'])test(`chat depth flag is in
  respond(Response.json({core:[],providers:{chatDepth:mode==='native'?'native':'tavern',activeApiStatus:'native'},capabilities:{chatDepth:{supported:mode!=='unsupported'},activeApiStatus:{supported:true}}}));
  await consumer;await running.preload;
 });
+
+for(const mode of ['enabled','native','unsupported'])test(`Markdown span flag is published independently before plan consumers: ${mode}`,async t=>{
+ const dom=new JSDOM('',{url:'http://localhost/'});t.after(()=>dom.window.close());dom.window.DOMTokenList.prototype.supports=()=>true;
+ const globals={__tavernSprintMarkdownSpanScan:true};let respond;
+ const running=early.startPreloading(dom.window.document,()=>new Promise(resolve=>{respond=resolve;}),{globals});
+ assert.equal(globals.__tavernSprintMarkdownSpanScan,false);
+ const consumer=running.plan.then(()=>{
+  assert.equal(globals.__tavernSprintMarkdownSpanScan,mode==='enabled');
+  assert.equal(globals.__tavernSprintChatDepth,false);
+ });
+ respond(Response.json({core:[],providers:{markdownSpanScan:mode==='native'?'native':'tavern',chatDepth:'native'},capabilities:{markdownSpanScan:{supported:mode!=='unsupported'},chatDepth:{supported:true}}}));
+ await consumer;await running.preload;
+});
