@@ -17,6 +17,16 @@ export function providerOptions(key, capability, thirdParty) {
     }));
 }
 
+/** Warmup completion is not evidence of a later cache hit. */
+export function mvuStatus(mvu, t = sourceText) {
+    if (!mvu || mvu.phase === 'disposed') return { state:'inactive', label:t('本页未启用') };
+    if (mvu.phase === 'waiting') return { state:'pending', label:t('等待扩展就绪') };
+    if (mvu.phase === 'idle') return { state:'pending', label:t('等待空闲预热') };
+    if (mvu.phase === 'running') return { state:'active', label:t('正在预热 MVU') };
+    if (mvu.failed || mvu.skipped) return { state:'unavailable', label:t('部分预热未完成') };
+    return { state:'active', label:t('预热完成（不代表加速命中）') };
+}
+
 /** Report this page's observed owner separately from draft and persisted choices. */
 export function featureStatus({ name, draft, saved, boot, capability = {}, runtime = {}, globals = globalThis, resources = [], preload, translate: t = sourceText }) {
     if (draft !== saved) return { state: 'unsaved', label: t('尚未保存') };
@@ -27,6 +37,7 @@ export function featureStatus({ name, draft, saved, boot, capability = {}, runti
     if (boot !== 'tavern') return { state: 'inactive', label: t('TavernSprint 未接管') };
     if (capability.pending) return { state: 'pending', label: t('等待扩展就绪') };
     if (capability.supported === false) return { state: 'unavailable', label: t('当前不可用') };
+    if (name === 'mvuPreload' && runtime.active && runtime.providers?.mvuPreload === 'tavern') return mvuStatus(runtime.mvu, t);
     if (!FEATURES[name].server) return runtime.active && runtime.providers?.[name] === 'tavern'
         ? { state: 'active', label: t('本页已启用') } : { state: 'inactive', label: t('本页未启用') };
     if (ASSET_CACHE_FEATURES.includes(name)) {

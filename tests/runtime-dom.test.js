@@ -209,7 +209,7 @@ test('preset memory cleanup follows its frontend provider instead of installing 
     assert.equal(runtime.snapshot().metrics.baibaiSortableCleanupStatus,'disposed');
 });
 
-test('MVU activation waits for the real helper at APP_READY and honors disabled intent and teardown', async t => {
+test('MVU predictive activation waits for APP_READY without helper and honors disabled intent and teardown', async t => {
     const { EventEmitter } = await import('node:events');
     const url = 'https://gcore.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate@master/artifact/bundle.js';
     for (const mode of ['enabled', 'disabled', 'disposed']) {
@@ -217,13 +217,13 @@ test('MVU activation waits for the real helper at APP_READY and honors disabled 
         t.after(() => env.globals.close());
         env.globals.SillyTavern.getContext = () => ({ extensionSettings:{}, eventTypes:{APP_READY:'ready',CHAT_CHANGED:'chat'}, eventSource:events });
         env.globals.fetch = async input => { calls.push(input); return new Response('framework body'); };
+        env.globals.requestIdleCallback = fn => setTimeout(fn,0); env.globals.cancelIdleCallback = clearTimeout;
         const runtime = installRuntime({...env, providers:{mvuPreload:mode === 'disabled' ? 'native' : 'tavern'}});
-        assert.equal(runtime.snapshot().mvu, null);
-        env.globals.TavernHelper = {getScriptTrees:() => [{type:'script',enabled:true,content:`import '${url}'`}]};
+        assert.equal(runtime.snapshot().mvu?.phase, mode === 'disabled' ? undefined : 'waiting');
         if (mode === 'disposed') await runtime.dispose();
         events.emit('ready');
-        for (let i=0;i<30 && mode==='enabled' && !runtime.snapshot().mvu?.completed;i++) await new Promise(resolve=>setTimeout(resolve,5));
-        assert.equal(calls.length, mode === 'enabled' ? 1 : 0);
+        for (let i=0;i<30 && mode==='enabled' && runtime.snapshot().mvu?.completed !== 9;i++) await new Promise(resolve=>setTimeout(resolve,5));
+        assert.equal(calls.length, mode === 'enabled' ? 9 : 0);
         if (mode === 'enabled') {
             assert.equal(runtime.snapshot().providers.mvuPreload, 'tavern');
             assert.equal(runtime.snapshot().capabilities.mvuPreload.supported, true);
