@@ -23,8 +23,7 @@ export function mvuStatus(mvu, t = sourceText) {
     if (mvu.phase === 'waiting') return { state:'pending', label:t('等待扩展就绪') };
     if (mvu.phase === 'idle') return { state:'pending', label:t('等待空闲预热') };
     if (mvu.phase === 'running') return { state:'active', label:t('正在预热 MVU') };
-    const satisfied = mvu.completedGroups > 0 && mvu.completedGroups === mvu.scheduledGroups;
-    if (!satisfied && (mvu.failed || mvu.skipped)) return { state:'unavailable', label:t('部分预热未完成') };
+    if (mvu.failed || mvu.skipped) return { state:'unavailable', label:t('部分预热未完成') };
     return { state:'active', label:t('预热完成（不代表加速命中）') };
 }
 

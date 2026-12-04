@@ -222,8 +222,8 @@ test('MVU predictive activation waits for APP_READY without helper and honors di
         assert.equal(runtime.snapshot().mvu?.phase, mode === 'disabled' ? undefined : 'waiting');
         if (mode === 'disposed') await runtime.dispose();
         events.emit('ready');
-        for (let i=0;i<30 && mode==='enabled' && runtime.snapshot().mvu?.completed !== 1;i++) await new Promise(resolve=>setTimeout(resolve,5));
-        assert.equal(calls.length, mode === 'enabled' ? 1 : 0);
+        for (let i=0;i<30 && mode==='enabled' && runtime.snapshot().mvu?.completed !== 9;i++) await new Promise(resolve=>setTimeout(resolve,5));
+        assert.equal(calls.length, mode === 'enabled' ? 9 : 0);
         if (mode === 'enabled') {
             assert.equal(runtime.snapshot().providers.mvuPreload, 'tavern');
             assert.equal(runtime.snapshot().capabilities.mvuPreload.supported, true);

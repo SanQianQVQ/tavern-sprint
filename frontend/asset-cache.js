@@ -1,3 +1,4 @@
+import { getI18n } from './i18n.js';
 import { ASSET_CACHE_FEATURES } from '../shared/features.js';
 
 const WORKER = '/api/plugins/tavern-sprint/asset-worker.js';
@@ -6,7 +7,8 @@ export const assetCacheRequested = providers => ASSET_CACHE_FEATURES.some(name=>
 /** The browser keeps its native module URLs, order, and HTTP authentication. */
 export function installAssetCache({globals=globalThis,document=globals.document,signal,connectOnly=false}={}) {
     if(globals.__tavernSprintAssetCache)return globals.__tavernSprintAssetCache;
-    let registration,closed=false,timer,refreshing,identityChanged=false,managedWorker;
+    let registration,closed=false,timer,externalTimer,noticeTimer,refreshing,identityChanged=false,managedWorker;
+    const t=getI18n(globals).t, externalNotices=new Map();
     const requests=new Set();
     const state={supported:true,active:false,reason:'正在连接本地资源缓存',hits:0,misses:0,bytes:0};
     const service=globals.navigator?.serviceWorker;
@@ -134,16 +136,42 @@ export function installAssetCache({globals=globalThis,document=globals.document,
             try { worker.postMessage({type,...extra},[channel.port2]); } catch(error) { finish(error); }
         });
     }
+    function resourceName(item) {try{return decodeURIComponent(new URL(item.url,globals.location.href).pathname.split('/').at(-1));}catch{return t('资源');}}
+    function queueExternalNotices(changes) {
+        for(const item of changes) {
+            externalNotices.set(item.url,{...item,phase:item.phase ?? 'updated'});
+            if(externalNotices.size>64)externalNotices.delete(externalNotices.keys().next().value);
+        }
+        if(noticeTimer || !externalNotices.size)return;
+        noticeTimer=globals.setTimeout(()=>{
+            noticeTimer=undefined;if(closed||identityChanged)return;
+            const batch=[...externalNotices.values()];externalNotices.clear();
+            const names=(phase,kind)=>[...new Set(batch.filter(item=>item.phase===phase && (!kind || item.changeKind===kind)).map(resourceName))].slice(0,4).join('、');
+            const messages=[];
+            const updating=names('updating','changed'),unverifiable=names('updating','unverifiable'),failed=names('failed');
+            if(updating)messages.push(t`${updating} 检测到可读资源变化，正在更新缓存。`);
+            if(unverifiable)messages.push(t`${unverifiable} 已重新获取不透明资源，正在替换缓存；内容变化无法确认。`);
+            if(failed)messages.push(t`${failed} 外部缓存更新未完成，请稍后重试。`);
+            const changedNames=names('updated','changed'),opaqueNames=names('updated','unverifiable');
+            if(changedNames)messages.push(t`${changedNames} 的外部缓存已更新；已比较正文并确认变化。`);
+            if(opaqueNames)messages.push(t`${opaqueNames} 的外部资源已重新获取，但浏览器不允许比较正文，无法确认内容是否变化。`);
+            if(changedNames || opaqueNames)messages.push(t(batch.some(item=>item.phase==='updated' && item.requiresReload) ? '保存工作后强制刷新页面；已加载的内容不会自动替换。' : '已加载的内容不会自动替换；保存工作后刷新或重新加载对应内容。'));
+            if(messages.length)globals.toastr?.info(messages.join(' '),'TavernSprint',{escapeHtml:true});
+        },250);
+    }
     const onMessage=event=>{
         if(closed)return;
         if(event.data?.type==='tavern-sprint-assets-identity-changed'){
-            identityChanged=true;globals.clearTimeout(timer);
+            identityChanged=true;globals.clearTimeout(timer);globals.clearTimeout(externalTimer);globals.clearTimeout(noticeTimer);
             for(const finish of [...requests])finish(new Error('用户身份已变化，缓存操作结果未确认，请刷新页面'));
             state.active=false;state.reason='用户身份已变化，请刷新页面';changed();return;
         }
         if(event.data?.type!=='tavern-sprint-assets-updated'||identityChanged)return;
-        const changes=event.data.changes||[];if(!changes.length)return;
-        state.pendingReload ||= changes.some(item=>item.requiresReload);
+        const allChanges=event.data.changes||[];if(!allChanges.length)return;
+        state.pendingReload ||= allChanges.some(item=>(item.phase ?? 'updated')==='updated' && item.requiresReload);
+        queueExternalNotices(allChanges.filter(item=>item.external));
+        const changes=allChanges.filter(item=>!item.external);
+        if(!changes.length){changed();return;}
         const names=[...new Set(changes.map(item=>{try{return decodeURIComponent(new URL(item.url,globals.location.href).pathname.split('/').at(-1));}catch{return '资源';}}))].slice(0,4).join('、');
         const incomplete=changes.some(item=>item.prepared===false);
         const message=changes.some(item=>item.unavailable)?`${names} 当前无法读取固定版本，请重试或刷新酒馆页面。`:incomplete?`${names} 已变化，刷新酒馆后读取最新版本。`:state.pendingReload?`${names} 的缓存已更新，保存当前工作后刷新酒馆生效。`:`${names} 的缓存已更新，下次读取时生效。`;
@@ -152,6 +180,12 @@ export function installAssetCache({globals=globalThis,document=globals.document,
     const onControllerChange=()=>{managedWorker=undefined;};
     const focus=()=>{if(!closed&&document?.visibilityState!=='hidden'&&state.active)void runtime.refresh().catch(()=>{});};
     function schedule(){globals.clearTimeout(timer);if(closed||identityChanged)return;timer=globals.setTimeout(async()=>{try{if(document?.visibilityState!=='hidden')await runtime.refresh();}catch{}finally{schedule();}},10*60*1000);}
+    function scheduleExternal(){
+        globals.clearTimeout(externalTimer);if(closed||identityChanged||!state.active)return;
+        externalTimer=globals.setTimeout(async()=>{
+            try{if(document?.visibilityState!=='hidden'&&state.active)await request('tavern-sprint-assets-external-refresh');}catch{}finally{scheduleExternal();}
+        },60000);
+    }
     const runtime={
         ready:null,
         snapshot:()=>({...state}),
@@ -168,7 +202,7 @@ export function installAssetCache({globals=globalThis,document=globals.document,
             if(urls.length){const result=await request('tavern-sprint-assets-prepare',{urls});Object.assign(state,{hits:result.hits,misses:result.misses,bytes:result.bytes});}
             changed();
         },
-        async refresh(){if(!await runtime.ready)return;if(!refreshing)refreshing=request('tavern-sprint-assets-refresh').then(result=>{if(result.changes?.length)state.pendingReload ||= result.changes.some(item=>item.requiresReload);changed();return result;}).finally(()=>{refreshing=null;});return refreshing;},
+        async refresh(){if(!await runtime.ready)return;if(!refreshing)refreshing=request('tavern-sprint-assets-refresh').then(result=>{if(result.changes?.length)state.pendingReload ||= result.changes.some(item=>(item.phase ?? 'updated')==='updated' && item.requiresReload);changed();return result;}).finally(()=>{refreshing=null;});return refreshing;},
         async manage(action,options={}) {
             await runtime.ready;
             if(!state.supported)throw new Error(state.reason);
@@ -188,7 +222,7 @@ export function installAssetCache({globals=globalThis,document=globals.document,
             return request('tavern-sprint-assets-sources', { entries }, { operationSignal });
         },
         async clear(){const result=await runtime.manage('remove',{target:{level:'default'}});state.bytes=Math.max(0,state.bytes-(result.removedBytes||0));if(result.requiresReload)state.pendingReload=true;changed();return result;},
-        dispose(){if(closed)return;const worker=service?.controller||registration?.active;if(isOurs(worker))worker.postMessage({type:'tavern-sprint-assets-dispose'});closed=true;for(const finish of [...requests])finish(new DOMException('Resource cache closed','AbortError'));globals.clearTimeout(timer);service?.removeEventListener('message',onMessage);service?.removeEventListener('controllerchange',onControllerChange);globals.removeEventListener?.('focus',focus);state.active=false;changed();},
+        dispose(){if(closed)return;const worker=service?.controller||registration?.active;if(isOurs(worker))worker.postMessage({type:'tavern-sprint-assets-dispose'});closed=true;for(const finish of [...requests])finish(new DOMException('Resource cache closed','AbortError'));globals.clearTimeout(timer);globals.clearTimeout(externalTimer);globals.clearTimeout(noticeTimer);service?.removeEventListener('message',onMessage);service?.removeEventListener('controllerchange',onControllerChange);globals.removeEventListener?.('focus',focus);state.active=false;changed();},
     };
     globals.__tavernSprintAssetCache=runtime;
     runtime.ready=(async()=>{
@@ -209,7 +243,7 @@ export function installAssetCache({globals=globalThis,document=globals.document,
         const status=await request('tavern-sprint-assets-status');
         if(closed)return false;
         Object.assign(state,{sourceTracking:status.sourceTracking===true,active:status.enabled,reason:status.enabled?'本地资源缓存已连接':'本地资源缓存未启用',hits:status.hits,misses:status.misses,bytes:status.bytes});
-        service.addEventListener('message',onMessage);service.addEventListener('controllerchange',onControllerChange);globals.addEventListener?.('focus',focus);schedule();changed();return state.active;
+        service.addEventListener('message',onMessage);service.addEventListener('controllerchange',onControllerChange);globals.addEventListener?.('focus',focus);schedule();scheduleExternal();changed();return state.active;
     })().catch(error=>{
         state.supported=false;state.active=false;
         state.reason=registrationError(error);

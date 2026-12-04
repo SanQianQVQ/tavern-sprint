@@ -102,7 +102,7 @@ test('MVU reports waiting, completed and failed warmup instead of a generic enab
     assert.equal(status({phase:'disposed'}).state,'inactive');
 });
 
-test('successful MVU fallback completes a group without hiding failed attempt counters', () => {
+test('MVU source success never hides a different source failure', () => {
  const result=featureStatus({name:'mvuPreload',draft:'tavern',saved:'tavern',boot:'tavern',capability:{supported:true},runtime:{active:true,providers:{mvuPreload:'tavern'},mvu:{phase:'complete',completed:1,failed:1,scheduledGroups:1,completedGroups:1}}});
- assert.equal(result.label,'预热完成（不代表加速命中）');
+ assert.equal(result.label,'部分预热未完成');
 });
