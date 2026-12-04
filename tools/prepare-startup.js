@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import path from 'node:path';
+import { installStartupParallelPatch } from '../server/startup-parallel-patch.js';
+import { installUpdatePatches } from '../server/update-patch.js';
 import { installMacroTextPatch } from '../server/macro-text-patch.js';
 import { installStartupPatches } from '../server/startup-patch.js';
 import { installChatIndexPatch } from '../server/chat-index-patch.js';
@@ -21,6 +23,8 @@ if(!root) {
     outcomes.worldNames=await installWorldNamesPatch(path.resolve(root));
     outcomes.presetLazy=await installPresetCatalogPatches(path.resolve(root));
     outcomes.quickReplyLazy=await installQuickReplyCatalogPatch(path.resolve(root));
+    outcomes.startupParallel=await installStartupParallelPatch(path.resolve(root));
+    outcomes.updates=await installUpdatePatches(path.resolve(root));
     console.log(JSON.stringify(outcomes,null,2));
-    if(Object.values(outcomes).some(value=>!value.supported))process.exitCode=1;
+    if(!outcomes.updates.supported || Object.values(outcomes).some(value=>value.failureKind==='error'))process.exitCode=1;
 }

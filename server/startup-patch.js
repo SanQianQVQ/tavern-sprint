@@ -2,7 +2,7 @@ import { installSettingsSavePatch, removeSettingsSavePatch } from './settings-sa
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { atomicWrite } from './patch.js';
+import { atomicWrite, patchFailure } from './patch.js';
 import { QR_FILE, QR_ORIGINAL, QR_PATCHED, QR_PREVIOUS } from './quick-replies.js';
 import { settingsSourceCompatible, SETTINGS_FLAGS_EXPORT, validSettingsFlags } from './settings-source.js';
 import { stripCharacterCatalogConsumer, removeCharacterCatalogPatch } from './character-catalog-patch.js';
@@ -115,9 +115,9 @@ export async function installStartupPatches(root) {
             }
             if(updated!==normalized)await atomicWrite(path.join(root,file),updated,(await fs.stat(path.join(root,file))).mode);
             outcomes[key]={supported:true,reason:''};
-        } catch(error) {outcomes[key]={supported:false,reason:`${file}: ${error.code || error.message}`};}
+        } catch(error) {outcomes[key]={supported:false,...patchFailure(error),reason:`${file}: ${error.code || error.message}`};}
     }
-    await atomicWrite(path.join(root,'.tavern-sprint-startup-patch.json'),JSON.stringify({version:1,records,characterExport:CHARACTER_EXPORT,outcomes},null,2)).catch(error=>{outcomes.record={supported:false,reason:error.code || error.message};});
+    await atomicWrite(path.join(root,'.tavern-sprint-startup-patch.json'),JSON.stringify({version:1,records,characterExport:CHARACTER_EXPORT,outcomes},null,2)).catch(error=>{outcomes.record={supported:false,...patchFailure(error),reason:error.code || error.message};});
     return outcomes;
 }
 export async function removeStartupPatches(root) {

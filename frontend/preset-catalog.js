@@ -34,8 +34,12 @@ export async function activatePresetCatalog(data, { client, maxBytes = 32 * 1024
         reasoning: settings.power_user?.reasoning?.name,
     };
     const resident = new Map(), pins = new Map(), active = new Map(), ready = new Map(), tokens = new Map(), controllers = new Map();
+    const pending = new Map();
     let bodies = new WeakMap(), canonical = new WeakMap();
     let alive = true;
+    const initialization = new AbortController();
+    const cancelled = new Promise((resolve, reject) => initialization.signal.addEventListener('abort', () => reject(initialization.signal.reason), { once: true }));
+    cancelled.catch(() => {});
     function check() { if (!alive) throw new DOMException('Preset catalog disposed', 'AbortError'); }
     function trim() {
         let bytes = [...resident.values()].reduce((sum, entry) => sum + entry.bytes, 0);
@@ -226,34 +230,51 @@ export async function activatePresetCatalog(data, { client, maxBytes = 32 * 1024
             }
             return undefined;
         },
-        dispose() {
-            alive = false; client.dispose();
+        dispose(reason = new DOMException('Preset catalog disposed', 'AbortError')) {
+            if (!alive) return;
+            alive = false; initialization.abort(reason); client.dispose();
             for (const controller of controllers.values()) controller.abort(new DOMException('Preset catalog disposed', 'AbortError'));
-            resident.clear(); pins.clear(); active.clear(); ready.clear(); controllers.clear();
+            resident.clear(); pins.clear(); active.clear(); ready.clear(); controllers.clear(); pending.clear();
             bodies = new WeakMap(); canonical = new WeakMap();
         },
     };
     globalThis.__tavernSprintPresetCatalog = runtime;
+    async function prepare(collection) {
+        const { items, failed = [] } = await client.list(collection, { signal: initialization.signal });
+        check();
+        const array = items.map(item => ({
+            __tavernSprintPreset: { collection, id: item.id, revision: item.revision },
+            ...(item.metadata.namePresent ? { name: item.name } : {}),
+            ...(collection === 'instruct' && Object.hasOwn(item.metadata, 'activation_regex') ? { activation_regex: item.metadata.activation_regex } : {}),
+        }));
+        const index = items.findIndex(item => item.name === selected[collection]);
+        const body = typeof selected[collection] === 'string' && index !== -1
+            ? await hydrate(array[index], array, { signal: initialization.signal }) : undefined;
+        check();
+        return { items, failed, array, body };
+    }
+    function launch(index) {
+        if (index >= COLLECTIONS.length) return;
+        const job = prepare(COLLECTIONS[index]);
+        // Observe failures immediately, even when an earlier collection is still pending.
+        job.catch(error => runtime.dispose(error));
+        pending.set(index, job);
+    }
     try {
-        // Sequential collections keep transient indexing and parse memory bounded.
-        for (const collection of COLLECTIONS) {
-            const { items, failed = [] } = await client.list(collection);
-            check();
+        launch(0); launch(1);
+        for (let index = 0; index < COLLECTIONS.length; index++) {
+            const collection = COLLECTIONS[index];
+            const { items, failed, array, body } = await Promise.race([pending.get(index), cancelled]);
+            check(); pending.delete(index);
             if (failed.length) globalThis.toastr?.warning(`${collection}：已跳过 ${failed.length} 个无效 JSON 预设，其余预设仍可使用`, '预设目录', { escapeHtml: true });
-            const array = items.map(item => ({
-                __tavernSprintPreset: { collection, id: item.id, revision: item.revision },
-                ...(item.metadata.namePresent ? { name: item.name } : {}),
-                ...(collection === 'instruct' && Object.hasOwn(item.metadata, 'activation_regex') ? { activation_regex: item.metadata.activation_regex } : {}),
-            }));
             if (MODEL_FIELDS[collection]) {
                 const [field, names] = MODEL_FIELDS[collection]; data[field] = array; data[names] = items.map(item => item.name);
             } else data[collection] = array;
-            const index = items.findIndex(item => item.name === selected[collection]);
-            if (typeof selected[collection] === 'string' && index !== -1) {
-                const body = await hydrate(array[index], array);
-                check(); pins.set(collection, body);
-            }
+            if (body) pins.set(collection, body);
+            // Only publication opens the next slot: at most two unconsumed collections.
+            launch(index + 2);
         }
         trim(); return runtime;
-    } catch (error) { runtime.dispose(); throw error; }
+    } catch (error) { runtime.dispose(error); throw error; }
+    finally { pending.clear(); }
 }

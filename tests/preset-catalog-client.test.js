@@ -64,3 +64,49 @@ for (const save of ['saved', 'recordSaved']) test(`confirmed dirty 8 MiB bodies 
  if(save==='saved')runtime.saved(large);else runtime.recordSaved({apiId:'openai',name:'A',preset:structuredClone(large)});
  await runtime.read(array[2],array);assert.equal(array[0].__tavernSprintPreset.id,'A.json');
 });
+
+const flush = () => new Promise(resolve => setImmediate(resolve));
+test('startup prepares only two collections ahead and publishes selected bodies in native collection order', async t => {
+ t.after(api.disposePresetCatalog);
+ const gates = new Map(), started = [], published = [], client = source();
+ client.list = collection => { started.push(collection); return new Promise(resolve => gates.set(collection, () => resolve({items:[{id:'A.json',name:'A',revision:'r1',metadata:{namePresent:true}}]}))); };
+ const target={settings:JSON.stringify({nai_settings:{preset_settings_novel:'A'},oai_settings:{preset_settings_openai:'A'}}),tavernSprintLazyPresets:true};
+ const data=new Proxy(target,{set(object,key,value){if(key!=='settings')published.push(key);object[key]=value;return true;}});
+ const starting=api.activatePresetCatalog(data,{client});await flush();
+ assert.deepEqual(started,['novelai','openai']);gates.get('openai')();await flush();
+ assert.deepEqual(started,['novelai','openai'],'a completed future collection must not open an unbounded queue');assert.deepEqual(published,[]);
+ gates.get('novelai')();await flush();assert.equal(target.novelai_settings[0].name,'A');assert.equal(target.openai_settings[0].name,'A');
+ for (const collection of collections.slice(2)) {while(!gates.has(collection))await flush();gates.get(collection)();await flush();}
+ await starting;
+ assert.deepEqual(published,['novelai_settings','novelai_setting_names','openai_settings','openai_setting_names','textgenerationwebui_presets','textgenerationwebui_preset_names','koboldai_settings','koboldai_setting_names','instruct','context','sysprompt','reasoning']);
+});
+test('a future collection failure cancels startup promptly and late preparation cannot publish', async t => {
+ t.after(api.disposePresetCatalog);let release,disposed=0;
+ const client={list:collection=>collection==='novelai'?new Promise(resolve=>{release=resolve;}):Promise.reject(new Error('second collection failed')),get:()=>assert.fail('no body expected'),dispose(){disposed++;}};
+ const data={settings:'{}',tavernSprintLazyPresets:true};const starting=api.activatePresetCatalog(data,{client});
+ await assert.rejects(starting,/second collection failed/);assert.equal(disposed,1);release({items:[]});await flush();assert.equal(data.novelai_settings,undefined);assert.equal(data.openai_settings,undefined);
+});
+
+test('failed startup releases a prepared future body while its disposed runtime remains globally reachable', async () => {
+ const { execFile }=await import('node:child_process');const { promisify }=await import('node:util');
+ const script=`
+  import assert from 'node:assert/strict';
+  import { activatePresetCatalog } from ${JSON.stringify(new URL('../frontend/preset-catalog.js',import.meta.url).href)};
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  const payload=JSON.stringify({name:'A',content:'x'.repeat(1024*1024)});
+  const parse=JSON.parse;let bodyRef,rejectFirst;
+  JSON.parse=function(value,...args){const result=parse(value,...args);if(value===payload)bodyRef=new WeakRef(result);return result;};
+  const client={
+   list:collection=>collection==='novelai'?new Promise((resolve,reject)=>{rejectFirst=reject;}):Promise.resolve({items:[{id:'A.json',name:'A',revision:'r1',metadata:{namePresent:true}}]}),
+   get:async()=>({id:'A.json',revision:'r1',body:payload}),dispose(){},
+  };
+  const data={settings:JSON.stringify({oai_settings:{preset_settings_openai:'A'}}),tavernSprintLazyPresets:true};
+  const starting=activatePresetCatalog(data,{client});await flush();JSON.parse=parse;
+  assert.ok(bodyRef,'future body was hydrated');assert.equal(data.openai_settings,undefined);
+  rejectFirst(Error('first collection failed'));await assert.rejects(starting,/first collection failed/);
+  assert.ok(globalThis.__tavernSprintPresetCatalog,'disposed runtime intentionally stays reachable');
+  for(let i=0;i<8;i++){await flush();global.gc();}
+  assert.equal(bodyRef.deref() === undefined,true,'prepared body must not remain retained by the disposed runtime');
+ `;
+ await promisify(execFile)(process.execPath,['--expose-gc','--input-type=module','-e',script]);
+});

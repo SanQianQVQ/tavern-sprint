@@ -1,3 +1,5 @@
+import { removeStartupParallelPatch } from './startup-parallel-patch.js';
+import { removeUpdatePatches } from './update-patch.js';
 import { removeMacroTextPatch } from './macro-text-patch.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -15,7 +17,13 @@ export const PATCH = '\n<!-- TavernSprint bootstrap begin -->\n<script async typ
 export async function atomicWrite(file, content, mode = 0o600) {
     const temporary = `${file}.${randomUUID()}.tmp`;
     try { await fs.writeFile(temporary, content, { flag: 'wx', mode }); await fs.rename(temporary, file); }
+    catch (error) { error.patchWriteFailure = true; throw error; }
     finally { await fs.rm(temporary, {force:true}); }
+}
+// Missing/changed optional source is incompatibility; a failed installation write is not.
+export function patchFailure(error) {
+    const failed = error.patchWriteFailure || (error.code && error.code !== 'ENOENT') || error.name !== 'Error';
+    return failed ? {failureKind:'error', errorCode:error.code || error.name} : {failureKind:'incompatible'};
 }
 export async function installPatch(root) {
     const file = path.join(root, 'public/index.html');
@@ -61,7 +69,8 @@ export async function installQuickReplyPatch(root) {
         return {supported:false,reason};
     }
 }
-export async function removePatch(root) {
+export async function removePatch(root, {preserveUpdater = false} = {}) {
+    await removeStartupParallelPatch(root);
     await removeMacroTextPatch(root);
     await removeQuickReplyCatalogPatch(root);
     await removePresetCatalogPatches(root);
@@ -87,4 +96,5 @@ export async function removePatch(root) {
     if (html.includes('TavernSprint bootstrap') && !html.includes(installed)) throw new Error('TavernSprint patch was modified; inspect index.html before removing it');
     if (html.includes(installed)) await atomicWrite(file, html.replace(installed, ''), stat.mode);
     await fs.rm(path.join(root, '.tavern-sprint-patch.json'), {force:true});
+    if (!preserveUpdater) await removeUpdatePatches(root);
 }

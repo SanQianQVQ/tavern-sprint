@@ -46,7 +46,7 @@ test('core configuration and preloads do not wait for the extension plan', async
  await new Promise(resolve=>setImmediate(resolve));
  assert.equal(document.querySelectorAll('link').length,2);
  document.querySelector('link[href="/extension.js"]').dispatchEvent(new Event('load'));
- assert.deepEqual(await running.preload,{requested:2,failed:0});
+ assert.deepEqual(await running.preload,{requested:2,failed:0,core:{requested:1,failed:0},extensions:{requested:1,failed:0}});
 });
 
 test('disabled extension preload makes no extension plan request', async () => {
@@ -57,6 +57,6 @@ test('disabled extension preload makes no extension plan request', async () => {
  const running=early.startPreloading(document,async url=>{
   calls.push(url);return Response.json({core:[],extensions:[],providers:{extensionPreload:'native'},capabilities:{extensionPreload:{supported:true}}});
  });
- assert.deepEqual(await running.preload,{requested:0,failed:0});
+ assert.deepEqual(await running.preload,{requested:0,failed:0,core:{requested:0,failed:0},extensions:{requested:0,failed:0}});
  assert.deepEqual(calls,['/api/plugins/tavern-sprint/plan/core']);
 });

@@ -23,3 +23,32 @@ test('a stored but unavailable external provider cannot remain selected', () => 
  assert.equal(result.saveQueue,'native');
  assert.equal(result.lazyAvatars,'baibaixiang');
 });
+
+test('feature status separates unsaved, saved-for-refresh and actual runtime ownership', async () => {
+ const { featureStatus } = await import('../frontend/config.js');
+ assert.equal(typeof featureStatus,'function');
+ const base={name:'readCoalescing',draft:'tavern',saved:'tavern',boot:'tavern',capability:{supported:true},runtime:{active:true,providers:{readCoalescing:'tavern'}}};
+ assert.equal(featureStatus(base).state,'active');
+ assert.equal(featureStatus({...base,draft:'native'}).state,'unsaved');
+ assert.equal(featureStatus({...base,boot:'native'}).state,'reload');
+ assert.equal(featureStatus({...base,capability:{supported:false,requiresRestart:true}}).state,'restart');
+ assert.equal(featureStatus({...base,runtime:{active:true,providers:{readCoalescing:'native'}}}).state,'inactive');
+});
+
+test('server support alone does not claim that startup consumers actually ran', async () => {
+ const { featureStatus } = await import('../frontend/config.js');
+ const base={name:'presetLazy',draft:'tavern',saved:'tavern',boot:'tavern',capability:{supported:true},runtime:{active:true},globals:{}};
+ assert.equal(featureStatus(base).state,'ready');
+ assert.equal(featureStatus({...base,globals:{__tavernSprintPresetCatalog:{assertActive(){}}}}).state,'active');
+ assert.equal(featureStatus({...base,capability:{supported:true,providerAvailability:{baibaoku:{active:true}}}}).label,'柏宝库处理中');
+});
+
+test('character status uses its completed runtime even when resource timing entries are absent', async () => {
+ const { featureStatus } = await import('../frontend/config.js');
+ const { createCharacterSearch } = await import('../frontend/character-search.js');
+ const bridge = createCharacterSearch();
+ const input = {name:'characterCatalog',draft:'tavern',saved:'tavern',boot:'tavern',capability:{supported:true},globals:{__tavernSprintCharacterSearch:bridge},resources:[]};
+ assert.equal(featureStatus(input).state,'active');
+ bridge.dispose();
+ assert.equal(featureStatus(input).state,'ready');
+});

@@ -1,3 +1,5 @@
+import { STARTUP_PARALLEL_PATCH_FILES, installStartupParallelPatch, startupParallelPatchStatus } from './startup-parallel-patch.js';
+import { createUpdateService, mountUpdateRoutes } from './updates.js';
 import { installMacroTextPatch, macroTextPatchStatus, MACRO_TEXT_PATCH_FILES } from './macro-text-patch.js';
 import { settingsSavePatchStatus } from './settings-save-patch.js';
 import fs from 'node:fs/promises';
@@ -26,8 +28,9 @@ import { ModuleAnalysis, safeFile, extensionEntries, buildGraph } from './graph.
 export { installPatch, removePatch };
 export const info = {id:'tavern-sprint', name:'TavernSprint', description:'酒馆性能优化'};
 let activeService;
+let activeUpdates;
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const assetNames = ['frontend/early.js','frontend/runtime.js','frontend/transport.js','frontend/config.js','frontend/startup.js','frontend/character-catalog.js','frontend/character-search.js','frontend/entity-catalog.js','frontend/preset-catalog.js','frontend/quick-reply-catalog.js','frontend/baibai-sortable-cleanup.js','shared/features.js'];
+const assetNames = ['frontend/early.js','frontend/startup-parallel.js','frontend/runtime.js','frontend/transport.js','frontend/config.js','frontend/startup.js','frontend/character-catalog.js','frontend/character-search.js','frontend/entity-catalog.js','frontend/preset-catalog.js','frontend/quick-reply-catalog.js','frontend/baibai-sortable-cleanup.js','shared/features.js'];
 function badRequest(message) { return Object.assign(new Error(message), {status:400}); }
 function validateConfig(input) {
     if (!input || typeof input !== 'object' || Array.isArray(input) || !input.providers || typeof input.providers !== 'object' || Array.isArray(input.providers)) throw badRequest('providers must be an object');
@@ -66,6 +69,7 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
     const installed = await installPatch(root);
     const qrInstalled = await installQuickReplyPatch(root);
     const startupInstalled = await installStartupPatches(root);
+    await installStartupParallelPatch(root);
     const catalogInstalled = await installCharacterCatalogPatch(root);
     await installCharacterBehaviorPatches(root);
     await installWorldNamesPatch(root);
@@ -138,8 +142,9 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
             ? {supported:false, requiresRestart:true, reason:'快速回复目录投影规则已变更；需要重启酒馆服务器'} : projection;
         const presetCapability = cacheIssues.entities || (!presetConsumer.supported ? presetConsumer : settingsReader);
         const qrCapability = cacheIssues.entities || (!qrConsumer.supported ? qrConsumer : projectionStatus);
-        return {version:'0.1.1' , baseline:JSON.parse(pkg).version, settingsSave:await settingsSavePatchStatus(root), macroText:await macroTextPatchStatus(root), capabilities:{
+        return {version:'0.1.2' , baseline:JSON.parse(pkg).version, settingsSave:await settingsSavePatchStatus(root), macroText:await macroTextPatchStatus(root), capabilities:{
             ...await startupCapabilities(root,startupAdapters,startupInstalled),
+            startupParallel:await startupParallelPatchStatus(root),
             presetLazy:presetCapability,
             quickReplyLazy:{supported:qrCapability.supported, reason:qrCapability.reason, requiresRestart:Boolean(qrCapability.requiresRestart)},
             characterCatalog:cacheIssues.characters || {supported:catalogSupported,requiresRestart:catalogRestart || Boolean(searchAdapter.requiresRestart),
@@ -157,7 +162,7 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
         'src/endpoints/settings.js','src/endpoints/characters.js','src/endpoints/chats.js','package.json',
         'public/lib.js','public/scripts/power-user.js','public/scripts/group-chats.js',
         'public/scripts/slash-commands.js','public/scripts/personas.js','public/scripts/filters.js',
-        'node_modules/fuse.js/package.json', ...PRESET_CATALOG_PATCH_FILES, ...QUICK_REPLY_PATCH_FILES, ...MACRO_TEXT_PATCH_FILES,
+        'node_modules/fuse.js/package.json', ...PRESET_CATALOG_PATCH_FILES, ...QUICK_REPLY_PATCH_FILES, ...MACRO_TEXT_PATCH_FILES, ...STARTUP_PARALLEL_PATCH_FILES,
     ].map(file=>path.join(root,file)).concat(entityProjection.files),evaluateStatus);
     capabilityCache.files = [...new Set(capabilityCache.files)];
     const status = () => capabilityCache.get();
@@ -236,6 +241,9 @@ export async function init(router) {
         try { await handler(req,res); }
         catch (error) { if(res.destroyed)return; if(res.headersSent) {res.destroy(error);return;} res.status(error.status || 500).json({error:error.status === 400 ? error.message : 'TavernSprint request failed', ...(error.code?{code:error.code}:{})}); }
     };
+    activeUpdates = await createUpdateService(process.cwd());
+    mountUpdateRoutes(router, activeUpdates);
+    activeUpdates.start();
     router.get('/status',route(async (_req,res) => res.json(await service.status())));
     router.get('/config',route(async (req,res) => res.json(await service.getConfig(req.user))));
     router.post('/config',route(async (req,res) => res.json(await service.saveConfig(req.user,req.body))));
@@ -314,4 +322,4 @@ export async function init(router) {
     for (const asset of assetNames) router.get(`/assets/${asset}`,(_req,res) => res.sendFile(path.join(packageRoot,asset)));
 }
 
-export async function exit() { await activeService?.dispose();activeService=null; }
+export async function exit() { await activeUpdates?.dispose();activeUpdates=null;await activeService?.dispose();activeService=null; }

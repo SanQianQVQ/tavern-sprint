@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { atomicWrite } from './patch.js';
+import { atomicWrite, patchFailure } from './patch.js';
 
 const FILE = 'public/scripts/world-info.js';
 const RECORD = '.tavern-sprint-world-names-patch.json';
@@ -83,7 +83,7 @@ export async function installWorldNamesPatch(root) {
         record.status = 'installed';
         await atomicWrite(path.join(root, RECORD), JSON.stringify(record, null, 2));
         return { supported: true, reason: '' };
-    } catch (error) { return { supported: false, reason: `${FILE}: ${error.code || error.message}` }; }
+    } catch (error) { return { supported: false, ...patchFailure(error), reason: `${FILE}: ${error.code || error.message}` }; }
 }
 
 export async function removeWorldNamesPatch(root) {

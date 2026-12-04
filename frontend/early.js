@@ -49,7 +49,7 @@ export function startPreloading(document, fetchImpl = globalThis.fetch) {
         const [core, extensions] = await Promise.all([coreWork, extensionPlan]);
         const required = new Set(current.core);
         const extra = await preloadModules(extensions.extensions.filter(url => !required.has(url)), document);
-        return { requested: core.requested + extra.requested, failed: core.failed + extra.failed };
+        return { requested: core.requested + extra.requested, failed: core.failed + extra.failed, core, extensions: extra };
     });
     return { plan, preload };
 }

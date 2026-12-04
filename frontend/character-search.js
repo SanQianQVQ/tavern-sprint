@@ -87,6 +87,7 @@ export function createCharacterSearch({
         } finally { state.pending = false; active.delete(state.controller); }
     }
     return {
+        snapshot: () => ({ active: !disposed }),
         prepare(filter, characters, fuzzy, headers) {
             if (disposed) return Promise.resolve(false);
             const query = queryFor(filter), cache = filter.fuzzySearchCaches, previous = states.get(cache);

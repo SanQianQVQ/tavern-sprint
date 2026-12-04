@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { atomicWrite } from './patch.js';
+import { atomicWrite, patchFailure } from './patch.js';
 
 const MARKER = 'TavernSprint character behavior';
 const RECORD = '.tavern-sprint-character-behavior-patch.json';
@@ -139,7 +139,7 @@ export async function installCharacterBehaviorPatches(root) {
         await atomicWrite(path.join(root, RECORD), JSON.stringify({ version: 1, records }, null, 2));
         for (const target of targets) if (target.patched !== target.source) await atomicWrite(target.target, target.patched, target.stat.mode);
         return { supported: true, reason: '' };
-    } catch (error) { return { supported: false, reason: error.code || error.message }; }
+    } catch (error) { return { supported: false, ...patchFailure(error), reason: error.code || error.message }; }
 }
 export async function characterBehaviorPatchStatus(root) {
     try {

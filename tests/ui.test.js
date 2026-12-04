@@ -5,18 +5,20 @@ import { JSDOM } from 'jsdom';
 import * as features from '../shared/features.js';
 import * as config from '../frontend/config.js';
 import * as runtime from '../frontend/runtime.js';
+import * as updates from '../frontend/updates.js';
 import { applyStartupOwnership, reconcileCharacterOwnership, reconcileSettingsOwnership, settingsOwnershipTarget } from '../frontend/startup.js';
 
-async function mount({ providers = {}, bridge, early = true, fastConfigResponse, requestResponse, nativeSave, nativeAvailable = true, legacyNative = false } = {}) {
+async function mount({ providers = {}, bridge, early = true, fastConfigResponse, requestResponse, nativeSave, nativeAvailable = true, legacyNative = false, appReady = false } = {}) {
     const dom = new JSDOM('<head></head><body><div id="extensions_settings2"></div><div id="chat"></div><div id="character_template"><img></div><div id="user_avatar_template"><img></div><div id="inline_avatar_template"><img></div></body>', {url:'http://localhost/',runScripts:'outside-only'});
     if (bridge && typeof bridge.settingsAccelerationEnabled === 'boolean' && !bridge.setSettingsAccelerationEnabled) bridge.setSettingsAccelerationEnabled = function (enabled) { this.settingsAccelerationEnabled = enabled; if (!enabled) this.lazyThemeLoadingEnabled = false; };
-    const w = dom.window, calls = [], listeners = new Map(), toasts = [];
+    const w = dom.window, calls = [], listeners = new Map(), toasts = [], idle = [];
+    if (appReady) { w.requestIdleCallback = callback => { idle.push(callback); return idle.length; }; w.cancelIdleCallback = () => {}; }
     Object.assign(w,{Request,Response,Headers,structuredClone,CSS:{supports:()=>true},__baibaokuEarlyBridge:bridge});
     Object.defineProperty(w.HTMLImageElement.prototype,'loading',{configurable:true,value:'eager'});
     const payload = {providers:{...features.defaultProviders(),...providers},baseline:'1.19.1',capabilities:Object.fromEntries(Object.entries(features.FEATURES).filter(([,v])=>v.server).map(([k])=>[k,{supported:true,reason:''}]))};
-    w.fetch=async (url, options) => { if (url instanceof Request) { options = { method: url.method, headers: Object.fromEntries(url.headers), body: await url.clone().text(), signal: url.signal }; url = new URL(url.url).pathname; } calls.push({url,options}); if (requestResponse) { const result = requestResponse(url, options); if (result) return result; } return url.includes('fast-config') && fastConfigResponse ? fastConfigResponse() : Response.json(url.includes('fast-config') ? {ok:true,data:JSON.parse(options.body)} : url.endsWith('/config') && options?.method === 'POST' ? {...payload,providers:JSON.parse(options.body).providers} : url === '/api/settings/save' ? {result:'ok'} : payload); };
+    w.fetch=async (url, options) => { if (url instanceof Request) { options = { method: url.method, headers: Object.fromEntries(url.headers), body: await url.clone().text(), signal: url.signal }; url = new URL(url.url).pathname; } calls.push({url,options}); if (requestResponse) { const result = requestResponse(url, options); if (result) return result; } if (url.endsWith('/updates/status')) return Response.json({policy:{checkEnabled:true,autoUpdate:false},isAdmin:true,server:{currentVersion:'0.1.1'},capabilities:{canCheck:true,canStage:true}}); if (url.endsWith('/updates/policy')) return Response.json({policy:JSON.parse(options.body),isAdmin:true,server:{currentVersion:'0.1.1'},capabilities:{canCheck:true,canStage:true}}); return url.includes('fast-config') && fastConfigResponse ? fastConfigResponse() : Response.json(url.includes('fast-config') ? {ok:true,data:JSON.parse(options.body)} : url.endsWith('/config') && options?.method === 'POST' ? {...payload,providers:JSON.parse(options.body).providers} : url === '/api/settings/save' ? {result:'ok'} : payload); };
     if(early) w.__tavernSprintPlan=Promise.resolve(payload);
-    const context={extensionSettings:{},eventTypes:{EXTENSION_SETTINGS_LOADED:'settled'},eventSource:{once:(name,callback)=>listeners.set(name,callback)},getRequestHeaders:()=>({'Content-Type':'application/json','X-CSRF-Token':'test'}),saveSettingsDebounced:()=>{}};
+    const context={extensionSettings:{},eventTypes:{EXTENSION_SETTINGS_LOADED:'settled',...(appReady?{APP_READY:'ready'}:{})},eventSource:{once:(name,callback)=>listeners.set(name,callback)},getRequestHeaders:()=>({'Content-Type':'application/json','X-CSRF-Token':'test'}),saveSettingsDebounced:()=>{}};
     w.SillyTavern={getContext:()=>context};
     w.toastr = { success: message => toasts.push({ type: 'success', message }), error: message => toasts.push({ type: 'error', message }) };
     w.__native = nativeAvailable ? { tavernSprintSaveSettingsConfirmed: async signal => {
@@ -29,12 +31,12 @@ async function mount({ providers = {}, bridge, early = true, fastConfigResponse,
         }
     } } : {};
     if (legacyNative) { w.__native.saveSettings = () => w.__nativeSave(); w.__nativeSave = w.__native.tavernSprintSaveSettingsConfirmed.bind(null, new AbortController().signal); delete w.__native.tavernSprintSaveSettingsConfirmed; }
-    w.__testDeps={...features,...config,...runtime,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,settingsOwnershipTarget,installRuntime: options => runtime.installRuntime({...options,globals:w,document:w.document})};
-    w.__registry={findExtension:()=>null,getExtensionManifest:()=>null};
+    w.__testDeps={...features,...config,...runtime,...updates,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,settingsOwnershipTarget,installRuntime: options => runtime.installRuntime({...options,globals:w,document:w.document})};
+    w.__registry={findExtension:()=>null,getExtensionManifest:()=>null,extensionTypes:{'third-party/tavern-sprint':'local'}};
     let source=await fs.readFile(new URL('../frontend/index.js',import.meta.url),'utf8');
-    source=source.replace(/^import .+;\n/gm,'').replace("await import('/scripts/extensions.js')",'globalThis.__registry').replace("await import('/script.js')", 'globalThis.__native');
-    await w.eval(`(async()=>{const {FEATURES,defaultProviders,normalizeProviders,providerOptions,detectCapabilities,installRuntime,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,settingsOwnershipTarget}=globalThis.__testDeps;\n${source}\n})()`);
-    return {w,calls,listeners,context,toasts,dispose:()=>dom.window.close()};
+    source=source.replace(/^import .+;\n/gm,'').replace("await import('/scripts/extensions.js')",'globalThis.__registry').replace("await import('/script.js')", 'globalThis.__native').replaceAll('import.meta.url', '"http://localhost/scripts/extensions/third-party/tavern-sprint/frontend/index.js"');
+    await w.eval(`(async()=>{const {FEATURES,defaultProviders,normalizeProviders,providerOptions,featureStatus,extensionUpdateTarget,createUpdateClient,waitForUpdateReadiness,detectCapabilities,installRuntime,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,settingsOwnershipTarget}=globalThis.__testDeps;\n${source}\n})()`);
+    return {w,calls,listeners,context,toasts,runIdle:()=>idle.shift()?.(),dispose:()=>dom.window.close()};
 }
 const flush = () => new Promise(resolve=>setImmediate(resolve));
 test('UI reuses early configuration without adding initialization requests',async()=>{
@@ -320,4 +322,120 @@ test('native HTTP 200 disk failure cannot produce a success toast in either save
         assert.match(env.toasts[0].message, /未确认.*保存/);
         assert.equal(env.w.document.querySelector('.ts-save').disabled, false);
     }
+});
+
+
+test('grouped settings expose actual state and keep pending saved changes distinct', async t => {
+    const env=await mount(); t.after(env.dispose);
+    assert.equal(env.w.document.querySelectorAll('.ts-feature-group').length,4);
+    const select=env.w.document.querySelector('#ts-readCoalescing');
+    assert.match(select.parentElement.textContent,/本页已启用/);
+    select.value='native'; select.dispatchEvent(new env.w.Event('change',{bubbles:true}));
+    assert.match(select.parentElement.textContent,/尚未保存/);
+    env.w.document.querySelector('.ts-save').click(); await flush();
+    assert.match(select.parentElement.textContent,/待刷新/);
+    assert.equal(env.w.tavernSprint.snapshot().providers.readCoalescing,'tavern');
+});
+
+test('update switches are separate and persist through a confirmed native save', async t => {
+    const env=await mount(); t.after(env.dispose);
+    const check=env.w.document.querySelector('.ts-update-check-enabled');
+    const automatic=env.w.document.querySelector('.ts-update-auto-enabled');
+    assert.equal(check.checked,true); assert.equal(automatic.checked,false);
+    automatic.checked=true;
+    check.checked=false; check.dispatchEvent(new env.w.Event('change',{bubbles:true}));
+    assert.equal(automatic.checked,false); assert.equal(automatic.disabled,true);
+    env.w.document.querySelector('.ts-save').click(); await flush();
+    assert.ok(env.context.extensionSettings.tavernSprint,env.w.document.querySelector('.ts-feedback').textContent);
+    assert.deepEqual(JSON.parse(JSON.stringify(env.context.extensionSettings.tavernSprint.updates)),{checkEnabled:false,autoUpdate:false});
+    assert.ok(env.toasts.some(toast=>toast.type==='success'));
+});
+
+test('update policy rejection keeps choices and cannot emit a successful settings toast', async t => {
+    const env=await mount({requestResponse:url=>url.endsWith('/updates/policy')?Response.json({error:'管理员策略写入被拒绝'},{status:403}):undefined});t.after(env.dispose);
+    const check=env.w.document.querySelector('.ts-update-check-enabled');
+    check.checked=false;check.dispatchEvent(new env.w.Event('change',{bubbles:true}));
+    env.w.document.querySelector('.ts-save').click();await flush();
+    assert.equal(env.toasts.filter(toast=>toast.type==='success').length,0);
+    assert.match(env.w.document.querySelector('.ts-feedback').textContent,/写入被拒绝/);
+    assert.equal(check.checked,false);
+    assert.equal(env.context.extensionSettings.tavernSprint,undefined);
+});
+
+test('saving waits for initial update policy and a late status cannot overwrite acknowledged choices', async t => {
+    const statuses=[];let releaseSave,nativeStarted=false;
+    const env=await mount({requestResponse:url=>url.endsWith('/updates/status')?new Promise(resolve=>statuses.push(resolve)):undefined,nativeSave:()=>{nativeStarted=true;return new Promise(resolve=>{releaseSave=resolve;});}});t.after(env.dispose);
+    const section=env.w.document.querySelector('.ts-updates');section.open=true;section.dispatchEvent(new env.w.Event('toggle'));await flush();
+    env.w.document.querySelector('.ts-save').click();await flush();
+    assert.equal(nativeStarted,false);
+    assert.equal(statuses.length,2);
+    const status=checkEnabled=>({policy:{checkEnabled,autoUpdate:false},isAdmin:true,server:{currentVersion:'0.1.2'},capabilities:{canCheck:true,canStage:true}});
+    statuses[1](Response.json(status(false)));await flush();
+    assert.equal(nativeStarted,true);
+    assert.equal(env.w.document.querySelector('.ts-update-check-enabled').checked,false);
+    releaseSave();await flush();
+    statuses[0](Response.json(status(true)));await flush();
+    assert.equal(env.w.document.querySelector('.ts-update-check-enabled').checked,false);
+    assert.equal(env.context.extensionSettings.tavernSprint.updates.checkEnabled,false);
+    assert.equal(env.toasts.filter(toast=>toast.type==='success').length,1);
+});
+
+test('non-admin users can update their local frontend without staging the server', async t => {
+    let updated=false;
+    const official='https://github.com/SanQianQVQ/tavern-sprint.git';
+    const env=await mount({requestResponse:url=>{
+        if(url.endsWith('/updates/status'))return Response.json({policy:{checkEnabled:true,autoUpdate:false},isAdmin:false,server:{updateAvailable:true},capabilities:{canCheck:true,canStage:false}});
+        if(url.endsWith('/frontend/check'))return Response.json({originVerified:true,remoteUrl:official,currentBranchName:'main',currentCommitHash:(updated?'b':'a').repeat(40),isUpToDate:updated});
+        if(url.endsWith('/frontend/update')){updated=true;return Response.json({originVerified:true,remoteUrl:official,shortCommitHash:'bbbbbbb',updated:true,isUpToDate:false});}
+    }});t.after(env.dispose);
+    const section=env.w.document.querySelector('.ts-updates');section.open=true;section.dispatchEvent(new env.w.Event('toggle'));await flush();
+    env.w.document.querySelector('.ts-install-update').click();await flush();
+    assert.equal(updated,true);
+    assert.equal(env.calls.filter(call=>call.url.endsWith('/updates/stage')).length,0);
+    assert.ok(env.toasts.some(toast=>toast.type==='success'));
+});
+
+test('frontend-only mode disables controlled update actions before and after saving', async t => {
+    const env = await mount({ early: false, requestResponse: url => url === '/api/plugins/tavern-sprint/config' ? Response.json({}, { status: 404 }) : undefined });
+    t.after(env.dispose);
+    const buttons = [...env.w.document.querySelectorAll('.ts-update-actions button')];
+    assert.ok(buttons.every(button => button.disabled));
+    env.w.document.querySelector('.ts-save').click(); await flush();
+    assert.ok(buttons.every(button => button.disabled));
+    assert.equal(env.calls.filter(call => call.url.includes('/updates/')).length, 0);
+});
+
+test('missing Git disables update actions and skips background frontend requests without an error toast',async t=>{
+    const reason='未找到 Git，请管理员在运行酒馆的环境中安装 Git，重启酒馆后再试';
+    const env=await mount({appReady:true,requestResponse:url=>url.endsWith('/updates/status')?Response.json({policy:{checkEnabled:true,autoUpdate:false},isAdmin:true,server:{currentVersion:'0.1.2',message:reason},capabilities:{canCheck:false,canStage:false,reason,frontend:{canCheck:false,canUpdate:false,reason}}}):undefined});t.after(env.dispose);
+    env.listeners.get('ready')();await flush();env.runIdle();await flush();
+    assert.equal(env.calls.filter(call=>call.url.includes('/updates/frontend/')).length,0);
+    assert.equal(env.toasts.filter(toast=>toast.type==='error').length,0);
+    assert.ok([...env.w.document.querySelectorAll('.ts-update-actions button')].every(button=>button.disabled));
+    assert.match(env.w.document.querySelector('.ts-update-status').textContent,/安装 Git/);
+    env.w.document.querySelector('.ts-save').click();await flush();
+    assert.ok([...env.w.document.querySelectorAll('.ts-update-actions button')].every(button=>button.disabled));
+});
+
+test('server nongit availability does not disable a separately valid frontend in the UI',async t=>{
+    const env=await mount({requestResponse:url=>{
+        if(url.endsWith('/updates/status'))return Response.json({policy:{checkEnabled:true,autoUpdate:false},isAdmin:true,server:{currentVersion:'0.1.2'},capabilities:{canCheck:false,canStage:false,reason:'服务器插件不是 Git 安装',frontend:{canCheck:true,canUpdate:true,reason:''}}});
+        if(url.endsWith('/frontend/check'))return Response.json({originVerified:true,remoteUrl:'https://github.com/SanQianQVQ/tavern-sprint.git',currentBranchName:'main',currentCommitHash:'a'.repeat(40),isUpToDate:true});
+    }});t.after(env.dispose);
+    const section=env.w.document.querySelector('.ts-updates');section.open=true;section.dispatchEvent(new env.w.Event('toggle'));await flush();
+    assert.equal(env.w.document.querySelector('.ts-check-update').disabled,false);assert.equal(env.w.document.querySelector('.ts-install-update').disabled,false);assert.equal(env.w.document.querySelector('.ts-stage-update').disabled,true);
+    env.w.document.querySelector('.ts-check-update').click();await flush();
+    assert.equal(env.calls.filter(call=>call.url.endsWith('/frontend/check')).length,1);assert.equal(env.calls.filter(call=>call.url.endsWith('/updates/check')).length,0);
+});
+
+test('a missing Git error discovered during manual checking refreshes availability and disables actions',async t=>{
+    const reason='未找到 Git，请管理员安装 Git 并重启酒馆';let missing=false;
+    const env=await mount({requestResponse:url=>{
+        if(url.endsWith('/updates/status'))return Response.json({policy:{checkEnabled:true,autoUpdate:false},isAdmin:true,server:{currentVersion:'0.1.2'},capabilities:{canCheck:!missing,canStage:!missing,reason:missing?reason:'',frontend:{canCheck:!missing,canUpdate:!missing,reason:missing?reason:''}}});
+        if(url.endsWith('/frontend/check')||url.endsWith('/updates/check')){missing=true;return Response.json({error:reason,code:'GIT_UNAVAILABLE'},{status:503});}
+    }});t.after(env.dispose);
+    env.w.document.querySelector('.ts-check-update').click();await flush();
+    assert.ok([...env.w.document.querySelectorAll('.ts-update-actions button')].every(button=>button.disabled));
+    assert.match(env.w.document.querySelector('.ts-update-status').textContent,/安装 Git/);
+    assert.equal(env.toasts.filter(toast=>toast.type==='error').length,0);
 });
