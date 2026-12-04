@@ -6,7 +6,7 @@ import { createDiagnostics } from './diagnostics.js';
 import { cacheCapability } from './cache-capabilities.js';
 import { applyStartupOwnership, reconcileCharacterOwnership, reconcileSettingsOwnership, settingsOwnershipTarget } from './startup.js';
 import { createConnectionMonitor } from './connection.js';
-import { FEATURES, defaultProviders } from '../shared/features.js';
+import { ASSET_CACHE_FEATURES, FEATURES, defaultProviders } from '../shared/features.js';
 import { normalizeProviders, providerOptions, featureStatus, statusTone } from './config.js';
 import { detectCapabilities, installRuntime } from './runtime.js';
 
@@ -161,7 +161,7 @@ panel.querySelector('.ts-cdn').addEventListener('toggle', () => {
 });
 const cacheStatusChanged = () => {
     const observed = readCapabilities(activationSettled);
-    for (const name of ['assetCache','silencePreload','littleWhiteBoxPreload','externalAssetCache']) {
+    for (const name of ASSET_CACHE_FEATURES) {
         const select = panel.querySelector(`select[data-feature="${name}"]`);
         const unavailable = observed[name]?.supported === false;
         select.querySelector('option[value="tavern"]').disabled = unavailable;
@@ -191,7 +191,7 @@ const groups = [
     ['界面与内存', ['lazyAvatars', 'chatRendering', 'presetMemoryCleanup'], false],
     ['完整兼容读取', ['settingsStreaming', 'characterStreaming', 'quickReplyRead'], false],
     ['私人正文', ['worldCache', 'presetCache'], true, 'cache'],
-    ['扩展静态资源', ['assetCache', 'silencePreload', 'littleWhiteBoxPreload', 'externalAssetCache', 'mvuPreload'], true, 'cache'],
+    ['扩展静态资源', [...ASSET_CACHE_FEATURES.filter(name => !FEATURES[name].experimental), 'mvuPreload'], true, 'cache'],
 ];
 let diagnosticFeatures = [];
 function updateStatuses() {

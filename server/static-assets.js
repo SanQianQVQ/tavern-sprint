@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import { safeFile } from './graph.js';
+import { ASSET_CACHE_FEATURES } from '../shared/features.js';
 
 const compress = promisify(gzip);
 const PREFIX = '/scripts/extensions/third-party/';
@@ -67,8 +68,8 @@ export function createStaticAssetService(root,{userExtensionsEnabled=()=>false}=
     async function plan(user,providers={}) {
         if(closed)throw error('Static resource service closed',503);
         const id=await identity(user),entries=new Map();
-        const enabled=['assetCache','silencePreload','littleWhiteBoxPreload','externalAssetCache'].some(name=>providers[name]==='tavern');
-        if(!enabled)return {version:1,namespace:id,enabled:false,external:false,silencePreload:false,assets:[],limits:ASSET_LIMITS};
+        const enabled=ASSET_CACHE_FEATURES.some(name=>providers[name]==='tavern');
+        if(!enabled)return {version:1,namespace:id,enabled:false,external:false,characterResources:false,silencePreload:false,assets:[],limits:ASSET_LIMITS};
         let visited=0,truncated=false;
         async function walk(directory,base) {
             let children;try{children=await fs.readdir(directory,{withFileTypes:true});}catch(error){if(error.code==='ENOENT')return;throw error;}
@@ -84,6 +85,7 @@ export function createStaticAssetService(root,{userExtensionsEnabled=()=>false}=
                 entries.set(url,{url,revision:revision(stat),bytes:Number(stat.size),kind:type[0]});
             }
         }
+        const localAssets=providers.assetCache==='tavern'||providers.silencePreload==='tavern'||providers.littleWhiteBoxPreload==='tavern';
         // express.static(public) runs before the authenticated user extension route.
         if(providers.assetCache==='tavern') {
             for(const name of ['script.js']) {
@@ -91,9 +93,9 @@ export function createStaticAssetService(root,{userExtensionsEnabled=()=>false}=
                 const stat=await fs.stat(file,{bigint:true});if(stat.size<=BigInt(ASSET_LIMITS.maxFileBytes))entries.set('/'+name,{url:'/'+name,revision:revision(stat),bytes:Number(stat.size),kind:'script'});
             }
             for(const name of ['scripts','css','lib','webfonts'])await walk(path.join(root,'public',name),`/${name}/`);
-        } else await walk(path.join(root,'public/scripts/extensions/third-party'),PREFIX);
-        if(await userExtensionsEnabled(user))await walk(user.directories.extensions,PREFIX);
-        return {version:1,namespace:id,enabled:true,external:providers.externalAssetCache==='tavern',silencePreload:providers.silencePreload==='tavern',assets:[...entries.values()],limits:ASSET_LIMITS,truncated};
+        } else if(localAssets) await walk(path.join(root,'public/scripts/extensions/third-party'),PREFIX);
+        if(localAssets&&await userExtensionsEnabled(user))await walk(user.directories.extensions,PREFIX);
+        return {version:1,namespace:id,enabled:true,external:providers.externalAssetCache==='tavern',characterResources:providers.characterResourceCache==='tavern',silencePreload:providers.silencePreload==='tavern',assets:[...entries.values()],limits:ASSET_LIMITS,truncated};
     }
     async function readResource(user,providers,input,{acceptEncoding='',compressionMode='native',gzipLevel=6}={}) {
         if(closed)throw error('Static resource service closed',503);
