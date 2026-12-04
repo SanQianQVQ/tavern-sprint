@@ -47,7 +47,7 @@ export { installPatch, removePatch };
 export const info = {id:'tavern-sprint', name:'TavernSprint', description:'酒馆性能优化'};
 let activeService;
 let activeUpdates;
-const PLUGIN_VERSION = '0.1.12';
+const PLUGIN_VERSION = '0.1.13';
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const assetNames = ['frontend/i18n.js', ...['en','zh-CN','zh-TW','hi','es','ar','fr','bn','pt','id','ur','ru'].map(locale => `frontend/locales/${locale}.json`), 'frontend/cache-panel.js','frontend/cdn-panel.js','frontend/diagnostics.js','frontend/cache-manager.js','frontend/cache-policy.js','frontend/mvu-preload.js','shared/cdn.js','frontend/cache-capabilities.js','frontend/asset-cache.js','frontend/resource-provenance.js','frontend/private-data.js','frontend/private-store.js','frontend/early.js','frontend/startup-parallel.js','frontend/runtime.js','frontend/transport.js','frontend/config.js','frontend/startup.js','frontend/character-catalog.js','frontend/character-background.js','frontend/character-search.js','frontend/entity-catalog.js','frontend/preset-catalog.js','frontend/quick-reply-catalog.js','frontend/baibai-sortable-cleanup.js','shared/features.js'];
 function badRequest(message) { return Object.assign(new Error(message), {status:400}); }

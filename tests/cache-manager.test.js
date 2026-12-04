@@ -42,3 +42,13 @@ test('opening cache management never registers a worker when resource caching ha
     assert.match(result.categories.find(item => item.id === 'static').reason, /未启用|未连接/);
     assert.equal(result.defaultPolicyPartial, true);
 });
+
+test('manager preserves unreadable external sizes in mixed totals and removal results', async t => {
+    const indexedDB=new IDBFactory(),store=createPrivateStore({indexedDB});await store.put('alice','world:known',{text:'12345',revision:'1'});
+    const external={id:'external',bytes:null,knownBytes:12,unknownSizeEntries:2,entries:3,available:true};
+    const globals={indexedDB,fetch:async()=>Response.json({privateData:{scope:'alice'}}),__tavernSprintAssetCache:{manage:async action=>action==='summary'?{policies:{},categories:[external]}:action==='remove'?{removedEntries:3,removedBytes:12,removedUnknownSizeEntries:2}: {items:[],bytes:null,knownBytes:12,unknownSizeEntries:2,total:3}}};
+    const manager=management.createCacheManager({globals});t.after(async()=>{await manager.dispose();await store.close();});
+    const summary=await manager.summary();assert.equal(summary.bytes,null);assert.equal(summary.knownBytes,17);assert.equal(summary.unknownSizeEntries,2);assert.equal(summary.entries,4);
+    const page=await manager.list({categoryId:'external'});assert.equal(page.bytes,null);assert.equal(page.unknownSizeEntries,2);
+    const removed=await manager.remove({target:{level:'default'}});assert.equal(removed.removedBytes,17);assert.equal(removed.removedUnknownSizeEntries,2);
+});

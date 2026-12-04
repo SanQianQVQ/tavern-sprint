@@ -129,13 +129,15 @@ test('MVU events refresh visible diagnostics, preserve JSON tab, and stop after 
 
 test('external source labels translate in every locale without translating card names or resetting the filter',async t=>{
     const {dom,container,i18n}=mount(t);let calls=0;
-    const manager={summary:async()=>({categories:[{id:'external',entries:1,bytes:1,available:true,sourceTracking:true}]}),list:async()=>{calls++;return {items:[{id:'x',label:'image.png',categoryId:'external',sourceKind:'character',sources:[{kind:'character',id:'卡片.png',label:'保存设置'}],capabilities:{}}],total:1};}};
+    const manager={summary:async()=>({categories:[{id:'external',entries:1,bytes:1,available:true,sourceTracking:true}]}),list:async()=>{calls++;return {items:[{id:'x',label:'image.png',categoryId:'external',bytes:null,knownBytes:0,unknownSizeEntries:1,sourceKind:'character',sources:[{kind:'character',id:'卡片.png',label:'保存设置'}],capabilities:{}}],total:1};}};
     const panel=createCachePanel({container,manager,i18n});t.after(panel.close);await panel.open();
     container.querySelector('.ts-cache-category').open=true;await flush();
     const select=container.querySelector('.ts-cache-source-filter');select.value='character';select.dispatchEvent(new dom.window.Event('change'));await flush();
+    const strategy=container.querySelector('.ts-cache-item [name=externalStrategy]'),interval=container.querySelector('.ts-cache-item [name=externalRefreshSeconds]');
+    strategy.value='network-first';interval.value='123';
     const requests=calls;
     for(const locale of Object.keys(LANGUAGES)){
-        await i18n.setLanguage(locale);assert.equal(select.value,'character');assert.equal(calls,requests);
+        await i18n.setLanguage(locale);assert.equal(select.value,'character');assert.equal(calls,requests);assert.equal(strategy.value,'network-first');assert.equal(interval.value,'123');
         assert.equal(container.querySelector('.ts-cache-source-kind').textContent,i18n.t('角色卡引用'));
         assert.match(container.querySelector('.ts-cache-item-meta').textContent,/保存设置 \(卡片.png\)/);
         const copy=container.cloneNode(true);copy.querySelector('.ts-cache-item-meta').remove();

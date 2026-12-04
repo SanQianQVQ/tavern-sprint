@@ -15,7 +15,7 @@ import { cacheCapability } from '../frontend/cache-capabilities.js';
 import { createConnectionMonitor } from '../frontend/connection.js';
 import { applyStartupOwnership, reconcileCharacterOwnership, reconcileSettingsOwnership, settingsOwnershipTarget } from '../frontend/startup.js';
 
-async function mount({ frontendVersion = null, serverVersion, language = 'zh-CN', preference, compression, providers = {}, bridge, early = true, fastConfigResponse, requestResponse, nativeSave, nativeAvailable = true, legacyNative = false, appReady = false } = {}) {
+async function mount({ frontendVersion = null, serverVersion, language = 'zh-CN', preference, compression, providers = {}, bridge, early = true, fastConfigResponse, requestResponse, nativeSave, nativeAvailable = true, legacyNative = false, appReady = false, extensionSettings = {} } = {}) {
     const dom = new JSDOM('<head></head><body><div id="extensions_settings2"></div><div id="chat"></div><div id="character_template"><img></div><div id="user_avatar_template"><img></div><div id="inline_avatar_template"><img></div></body>', {url:'http://localhost/',runScripts:'outside-only'});
     if (bridge && typeof bridge.settingsAccelerationEnabled === 'boolean' && !bridge.setSettingsAccelerationEnabled) bridge.setSettingsAccelerationEnabled = function (enabled) { this.settingsAccelerationEnabled = enabled; if (!enabled) this.lazyThemeLoadingEnabled = false; };
     dom.window.localStorage.setItem('language', language);
@@ -28,7 +28,7 @@ async function mount({ frontendVersion = null, serverVersion, language = 'zh-CN'
     const payload = {version:serverVersion,compression,providers:{...features.defaultProviders(),...providers},baseline:'1.19.1',capabilities:Object.fromEntries(Object.entries(features.FEATURES).filter(([,v])=>v.server).map(([k])=>[k,{supported:true,reason:''}]))};
     w.fetch=async (url, options) => { if (url instanceof Request) { options = { method: url.method, headers: Object.fromEntries(url.headers), body: await url.clone().text(), signal: url.signal }; url = new URL(url.url).pathname; } calls.push({url,options}); if (requestResponse) { const result = requestResponse(url, options); if (result) return result; } if (url.endsWith('/updates/status')) return Response.json({policy:{checkEnabled:true,autoUpdate:false},isAdmin:true,server:{currentVersion:'0.1.1'},capabilities:{canCheck:true,canStage:true}}); if (url.endsWith('/updates/policy')) return Response.json({policy:JSON.parse(options.body),isAdmin:true,server:{currentVersion:'0.1.1'},capabilities:{canCheck:true,canStage:true}}); return url.includes('fast-config') && fastConfigResponse ? fastConfigResponse() : Response.json(url.includes('fast-config') ? {ok:true,data:JSON.parse(options.body)} : url.endsWith('/config') && options?.method === 'POST' ? {...payload,providers:JSON.parse(options.body).providers} : url === '/api/settings/save' ? {result:'ok'} : payload); };
     if(early) w.__tavernSprintPlan=Promise.resolve(payload);
-    const context={extensionSettings:{},eventTypes:{EXTENSION_SETTINGS_LOADED:'settled',...(appReady?{APP_READY:'ready'}:{})},eventSource:{once:(name,callback)=>listeners.set(name,callback)},getRequestHeaders:()=>({'Content-Type':'application/json','X-CSRF-Token':'test'}),saveSettingsDebounced:()=>{}};
+    const context={extensionSettings,eventTypes:{EXTENSION_SETTINGS_LOADED:'settled',...(appReady?{APP_READY:'ready'}:{})},eventSource:{once:(name,callback)=>listeners.set(name,callback)},getRequestHeaders:()=>({'Content-Type':'application/json','X-CSRF-Token':'test'}),saveSettingsDebounced:()=>{}};
     w.SillyTavern={getContext:()=>context};
     w.toastr = { success: message => toasts.push({ type: 'success', message }), error: message => toasts.push({ type: 'error', message }) };
     w.__native = nativeAvailable ? { tavernSprintSaveSettingsConfirmed: async signal => {
@@ -711,4 +711,31 @@ test('About clears the server version after a failed connection check', async t 
     assert.equal(doc.querySelector('.ts-about-server-version').textContent,'0.1.8');
     doc.querySelector('.ts-refresh-status').click(); await flush();
     assert.equal(doc.querySelector('.ts-about-server-version').textContent,'未连接');
+});
+
+
+test('MVU refresh choice persists with Save, retains drafts, and applies only on a new launch', async t => {
+    const env=await mount({providers:{mvuPreload:'tavern'},appReady:true});t.after(env.dispose);
+    const doc=env.w.document, control=()=>doc.querySelector('#ts-mvu-refresh-mode');
+    assert.ok(control());assert.equal(control().value,'auto');
+    control().value='reload';control().dispatchEvent(new env.w.Event('change',{bubbles:true}));
+    assert.equal(doc.querySelector('#ts-mvu-refresh-status').textContent,'尚未保存');
+    await env.listeners.get('settled')();assert.equal(control().value,'reload');
+    assert.equal(env.w[Symbol.for('tavern-sprint.runtime')].snapshot().mvu.refreshMode,'auto');
+    doc.querySelector('.ts-save').click();await flush();
+    assert.equal(env.context.extensionSettings.tavernSprint.mvuRefreshMode,'reload');
+    assert.equal(doc.querySelector('#ts-mvu-refresh-status').textContent,'已保存 · 待刷新');
+    const saved=env.calls.find(call=>call.url==='/api/settings/save');
+    assert.equal(JSON.parse(saved.options.body).extension_settings.tavernSprint.mvuRefreshMode,'reload');
+    const next=await mount({providers:{mvuPreload:'tavern'},appReady:true,extensionSettings:structuredClone(env.context.extensionSettings)});t.after(next.dispose);
+    assert.equal(next.w.document.querySelector('#ts-mvu-refresh-mode').value,'reload');
+    assert.equal(next.w[Symbol.for('tavern-sprint.runtime')].snapshot().mvu.refreshMode,'reload');
+    await next.listeners.get('settled')();
+    assert.equal(next.w[Symbol.for('tavern-sprint.runtime')].snapshot().mvu.refreshMode,'reload');
+    for (const locale of Object.keys(LANGUAGES)) {
+        await next.localization.setLanguage(locale);
+        const row=next.w.document.querySelector('#ts-mvu-refresh-mode').parentElement;
+        assert.equal(row.querySelector('select').value,'reload');
+        if(!locale.startsWith('zh'))assert.doesNotMatch(row.textContent,/[\u3400-\u9fff]/,locale);
+    }
 });
