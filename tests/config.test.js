@@ -75,7 +75,7 @@ test('external active owners are running and cache pending refresh is processing
 
 test('startup pipeline experiments require an explicit provider choice', async () => {
     const { FEATURES, defaultProviders } = await import('../shared/features.js');
-    for (const name of ['startupReadAhead', 'backgroundGalleryLazy', 'characterWorker', 'heavyTaskBudget', 'extensionInitTasks']) {
+    for (const name of ['chatDepth', 'startupReadAhead', 'backgroundGalleryLazy', 'characterWorker', 'heavyTaskBudget', 'extensionInitTasks']) {
         assert.equal(FEATURES[name]?.experimental, true, name);
         assert.equal(defaultProviders()[name], 'native', name);
         assert.equal(normalizeProviders({}, {})[name], 'native', name);

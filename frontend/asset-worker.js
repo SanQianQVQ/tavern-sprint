@@ -125,8 +125,22 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
     let epoch=0,activeNamespace,storageUnavailable=false,activeReads=0,activeExternalWrites=0,identityChanges=0;
     const readWaiters=[],missingPages=new Set(),missingBindings=new Map();
     let retirement;
-    const releaseRead=()=>{if(readWaiters.length)readWaiters.shift()();else activeReads--;};
-    async function acquireRead(generation){if(activeReads<4)activeReads++;else await new Promise(resolve=>readWaiters.push(resolve));if(generation!==epoch){releaseRead();throw new Error('Asset cache identity changed');}}
+    let lastReadWasCode=false;
+    function releaseRead() {
+        if(!readWaiters.length){activeReads--;return;}
+        // A manifest burst must not stop all script downloads. Alternate queued
+        // script/style reads with all other kinds, preserving FIFO within each.
+        const alternate=readWaiters.findIndex(waiter=>waiter.code!==lastReadWasCode);
+        const [next]=readWaiters.splice(alternate<0?0:alternate,1);
+        lastReadWasCode=next.code;
+        next.resolve();
+    }
+    async function acquireRead(generation,item) {
+        const code=item.kind==='script'||item.kind==='style';
+        if(activeReads<4){activeReads++;lastReadWasCode=code;}
+        else await new Promise(resolve=>readWaiters.push({code,resolve}));
+        if(generation!==epoch){releaseRead();throw new Error('Asset cache identity changed');}
+    }
     let storageWrites=Promise.resolve(), pinsReady;
     const clientPins=new Map(), namespacePins=new Map(), assetMaps=new WeakMap();
     const currentGeneration = generation => { if (generation !== epoch) throw new Error('Asset cache identity changed'); };
@@ -548,7 +562,7 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
         metrics.misses++;
         const jobKey=plan.namespace+'\0'+url+'\0'+bodyGeneration;
         const download=async()=>{
-            await acquireRead(generation);
+            await acquireRead(generation,item);
             try {
                 const search=new URLSearchParams({url:item.url,revision:item.revision,namespace:plan.namespace});
                 const response=await fetchImpl(`${origin}${API}/static-assets/read?${search}`,{cache:'no-store',credentials:'same-origin'});
