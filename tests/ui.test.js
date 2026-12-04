@@ -1,3 +1,4 @@
+import { createI18n, LANGUAGES } from '../frontend/i18n.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -10,9 +11,12 @@ import { cacheCapability } from '../frontend/cache-capabilities.js';
 import { createConnectionMonitor } from '../frontend/connection.js';
 import { applyStartupOwnership, reconcileCharacterOwnership, reconcileSettingsOwnership, settingsOwnershipTarget } from '../frontend/startup.js';
 
-async function mount({ compression, providers = {}, bridge, early = true, fastConfigResponse, requestResponse, nativeSave, nativeAvailable = true, legacyNative = false, appReady = false } = {}) {
+async function mount({ language = 'zh-CN', preference, compression, providers = {}, bridge, early = true, fastConfigResponse, requestResponse, nativeSave, nativeAvailable = true, legacyNative = false, appReady = false } = {}) {
     const dom = new JSDOM('<head></head><body><div id="extensions_settings2"></div><div id="chat"></div><div id="character_template"><img></div><div id="user_avatar_template"><img></div><div id="inline_avatar_template"><img></div></body>', {url:'http://localhost/',runScripts:'outside-only'});
     if (bridge && typeof bridge.settingsAccelerationEnabled === 'boolean' && !bridge.setSettingsAccelerationEnabled) bridge.setSettingsAccelerationEnabled = function (enabled) { this.settingsAccelerationEnabled = enabled; if (!enabled) this.lazyThemeLoadingEnabled = false; };
+    dom.window.localStorage.setItem('language', language);
+    if (preference) dom.window.localStorage.setItem('tavernSprint.language', preference);
+    const localization = createI18n({globals:dom.window,loadLocale:async code=>JSON.parse(await fs.readFile(new URL(`../frontend/locales/${code}.json`,import.meta.url),'utf8'))});
     const w = dom.window, calls = [], listeners = new Map(), toasts = [], idle = [];
     if (appReady) { w.requestIdleCallback = callback => { idle.push(callback); return idle.length; }; w.cancelIdleCallback = () => {}; }
     Object.assign(w,{Request,Response,Headers,structuredClone,CSS:{supports:()=>true},__baibaokuEarlyBridge:bridge});
@@ -33,12 +37,12 @@ async function mount({ compression, providers = {}, bridge, early = true, fastCo
         }
     } } : {};
     if (legacyNative) { w.__native.saveSettings = () => w.__nativeSave(); w.__nativeSave = w.__native.tavernSprintSaveSettingsConfirmed.bind(null, new AbortController().signal); delete w.__native.tavernSprintSaveSettingsConfirmed; }
-    w.__testDeps={cacheCapability:(name,capability)=>cacheCapability(name,capability,w),createConnectionMonitor,...features,...config,...runtime,...updates,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,settingsOwnershipTarget,installRuntime: options => runtime.installRuntime({...options,globals:w,document:w.document})};
+    w.__testDeps={getI18n:()=>localization,LANGUAGES,cacheCapability:(name,capability)=>cacheCapability(name,capability,w),createConnectionMonitor,...features,...config,...runtime,...updates,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,settingsOwnershipTarget,installRuntime: options => runtime.installRuntime({...options,globals:w,document:w.document})};
     w.__registry={findExtension:()=>null,getExtensionManifest:()=>null,extensionTypes:{'third-party/tavern-sprint':'local'}};
     let source=await fs.readFile(new URL('../frontend/index.js',import.meta.url),'utf8');
     source=source.replace(/^import .+;\n/gm,'').replace("await import('/scripts/extensions.js')",'globalThis.__registry').replace("await import('/script.js')", 'globalThis.__native').replaceAll('import.meta.url', '"http://localhost/scripts/extensions/third-party/tavern-sprint/frontend/index.js"');
-    await w.eval(`(async()=>{const {cacheCapability,createConnectionMonitor,FEATURES,defaultProviders,normalizeProviders,providerOptions,featureStatus,extensionUpdateTarget,createUpdateClient,waitForUpdateReadiness,detectCapabilities,installRuntime,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,settingsOwnershipTarget}=globalThis.__testDeps;\n${source}\n})()`);
-    return {w,calls,listeners,context,toasts,runIdle:()=>idle.shift()?.(),dispose:()=>dom.window.close()};
+    await w.eval(`(async()=>{const {getI18n,LANGUAGES,cacheCapability,createConnectionMonitor,FEATURES,defaultProviders,normalizeProviders,providerOptions,featureStatus,extensionUpdateTarget,createUpdateClient,waitForUpdateReadiness,detectCapabilities,installRuntime,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,settingsOwnershipTarget}=globalThis.__testDeps;\n${source}\nawait languageInitialization;\n})()`);
+    return {w,calls,listeners,context,toasts,localization,runIdle:()=>idle.shift()?.(),dispose:()=>dom.window.close()};
 }
 const flush = () => new Promise(resolve=>setImmediate(resolve));
 test('UI reuses early configuration without adding initialization requests',async()=>{
@@ -499,4 +503,56 @@ test('asynchronous worker failure disables only cache controls and retains unrel
     const select=w.document.querySelector('#ts-assetCache');select.value='tavern';w.document.querySelector('#ts-corePreload').value='native';
     w.__tavernSprintAssetCache.snapshot=()=>({supported:false,active:false,reason:'Other Service Worker'});w.dispatchEvent(new w.Event('tavern-sprint:asset-cache-status'));
     assert.equal(select.querySelector('option[value=tavern]').disabled,true);assert.equal(select.value,'native');assert.equal(w.document.querySelector('#ts-corePreload').value,'native');env.dispose();
+});
+
+
+test('plugin locale follows host and switching preserves unsaved controls and active tab', async t => {
+    const env=await mount({language:'en-US'}); t.after(env.dispose);
+    const doc=env.w.document;
+    assert.equal(doc.querySelector('.ts-save').textContent,'Save settings');
+    const provider=doc.querySelector('#ts-readCoalescing'); provider.value='native';
+    doc.querySelector('#ts-tab-cache').click();
+    await env.localization.setLanguage('zh-CN',{persist:true});
+    assert.equal(doc.querySelector('.ts-save').textContent,'保存设置');
+    assert.equal(doc.querySelector('#ts-readCoalescing'),provider);
+    assert.equal(provider.value,'native');
+    assert.equal(doc.querySelector('#ts-panel-cache').hidden,false);
+    assert.equal(doc.querySelector('#tavern-sprint-settings').lang,'zh-CN');
+    assert.equal(env.calls.filter(call=>call.options?.method==='POST').length,0);
+});
+
+test('all locales render and the language control persists independently of provider saves', async t => {
+    const env=await mount({language:'zh-CN'}); t.after(env.dispose);
+    const doc=env.w.document, select=doc.querySelector('#ts-language'), panel=doc.querySelector('#tavern-sprint-settings');
+    const provider=doc.querySelector('#ts-readCoalescing'); provider.value='native';
+    const cacheTab=doc.querySelector('#ts-tab-cache'); cacheTab.click();
+    for(const code of Object.keys(LANGUAGES)) {
+        select.value=code;
+        const changed=new Promise(resolve=>{const unsubscribe=env.localization.subscribe(()=>{unsubscribe();resolve();});});
+        select.dispatchEvent(new env.w.Event('change',{bubbles:true})); await changed;
+        assert.equal(panel.lang,code);
+        assert.equal(panel.dir,['ar','ur'].includes(code)?'rtl':'ltr');
+        assert.equal(provider.value,'native');
+        assert.equal(cacheTab.getAttribute('aria-selected'),'true');
+        assert.equal(env.w.localStorage.getItem('tavernSprint.language'),code);
+        assert.equal(env.w.localStorage.getItem('language'),'zh-CN');
+        assert.equal(env.calls.filter(call=>call.options?.method==='POST').length,0);
+        if (!code.startsWith('zh')) {
+            const translated=panel.cloneNode(true); translated.querySelector('#ts-language').remove();
+            const text=translated.textContent.replaceAll('小白X','').replaceAll('柏宝库','').replaceAll('柏宝箱','');
+            assert.doesNotMatch(text,/[\u3400-\u9fff]/u,code);
+        }
+    }
+    select.value='auto';
+    const changed=new Promise(resolve=>{const unsubscribe=env.localization.subscribe(()=>{unsubscribe();resolve();});});
+    select.dispatchEvent(new env.w.Event('change',{bubbles:true})); await changed;
+    assert.equal(panel.lang,'zh-CN');
+});
+
+test('successful server staging produces a string toast and retains restart instructions', async t => {
+    const env=await mount({language:'en',requestResponse:url=>url.endsWith('/updates/stage')?Response.json({policy:{checkEnabled:true,autoUpdate:false},isAdmin:true,server:{currentVersion:'0.1.5',state:'staged',requiresRestart:true},capabilities:{canCheck:true,canStage:true}}):undefined}); t.after(env.dispose);
+    env.w.document.querySelector('.ts-stage-update').click(); await flush();
+    assert.equal(typeof env.toasts.at(-1)?.message,'string');
+    assert.match(env.toasts.at(-1).message,/restart/i);
+    assert.equal(env.toasts.at(-1).type,'success');
 });

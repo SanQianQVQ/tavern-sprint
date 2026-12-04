@@ -36,7 +36,7 @@
 #tavern-sprint-settings .ts-note,
 #tavern-sprint-settings .ts-update-status,
 #tavern-sprint-settings .ts-restart { line-height: 1.6; font-size: .88em; margin: .5rem 0; overflow-wrap: anywhere; }
-#tavern-sprint-settings .ts-restart { border-left: 2px solid var(--ts-warning); padding-left: .7rem; }
+#tavern-sprint-settings .ts-restart { border-inline-start: 2px solid var(--ts-warning); padding-inline-start: .7rem; }
 #tavern-sprint-settings .ts-version { display: block; margin-top: .35rem; font-size: .8em; font-weight: 400; opacity: .75; font-variant-numeric: tabular-nums; }
 #tavern-sprint-settings .checkbox_label { gap: .6rem; padding: .35rem 0; }
 #tavern-sprint-settings .ts-metrics { max-height: 20rem; overflow: auto; white-space: pre-wrap; font-size: .82em; }
@@ -68,3 +68,8 @@
 #tavern-sprint-settings .ts-compression-levels { display: flex; flex-wrap: wrap; gap: .8rem; padding: .6rem .1rem; }
 #tavern-sprint-settings .ts-compression-levels label { flex: 1 1 9rem; display: flex; align-items: center; justify-content: space-between; gap: .6rem; }
 #tavern-sprint-settings .ts-compression-levels input { width: 4.5rem; min-height: 2.35rem; margin: 0; }
+
+#tavern-sprint-settings .ts-language-row { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; }
+#tavern-sprint-settings .ts-language-row select { flex: 1 1 13rem; width: auto; }
+#tavern-sprint-settings .ts-tabs button { overflow-wrap: anywhere; }
+#tavern-sprint-settings .ts-metrics { direction: ltr; text-align: start; }
