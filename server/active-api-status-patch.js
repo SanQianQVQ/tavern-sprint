@@ -14,12 +14,25 @@ async function tavernSprintBeginStatus(expectedApi, read) {
     const signal = abortStatusCheck.signal;
     const state = globalThis[Symbol.for('TavernSprint.activeApiStatus')] ??= {};
     const owner = {};
-    if (snapshot[0] === expectedApi) state.owner = owner;
+    if (snapshot[0] === expectedApi) {
+        state.owner = owner;
+        if (state.loading) state.loading.owner = owner;
+    }
     const plan = await planPromise.catch(() => null);
     if (plan?.providers?.activeApiStatus !== 'tavern' || plan?.capabilities?.activeApiStatus?.supported !== true) return null;
-    if (snapshot[0] !== expectedApi || signal.aborted || state.owner !== owner) return false;
-    const helper = await import('${helper}');
-    return helper.beginStatusCheck({ read, snapshot, signal, state, owner });
+    if (snapshot[0] !== expectedApi || signal.aborted || state.owner !== owner) {
+        state.loading?.release(owner);
+        return false;
+    }
+    try {
+        const helper = await import('${helper}');
+        const token = helper.beginStatusCheck({ read, snapshot, signal, state, owner });
+        if (token === false) state.loading?.release(owner);
+        return token;
+    } catch (error) {
+        state.loading?.release(owner);
+        throw error;
+    }
 }
 
 `;
@@ -61,7 +74,9 @@ function fenceAwaits(source) {
 }
 function wrap(original, name) {
     const [expected, context] = contexts[name];
-    let source = fenceAwaits(original);
+    let source = fenceAwaits(original)
+        .replaceAll('startStatusLoading();', 'startStatusLoading();\n        tavernSprintCheck?.claimLoading(stopStatusLoading);')
+        .replaceAll('return resultCheckStatus();', 'tavernSprintCheck?.completeLoading();\n        return resultCheckStatus();');
     if (name === 'openai.js' && original.startsWith('async function getStatusOpen')) {
         source = source.replace('await validateReverseProxy();', `await validateReverseProxy(tavernSprintCheck);\n        ${check}`);
         source = source.replace('    if (oai_settings.reverse_proxy && validateProxySources', `    if (tavernSprintCheck && !validateProxySources.includes(oai_settings.chat_completion_source)) {\n        delete data.reverse_proxy;\n        delete data.proxy_password;\n    }\n    if (oai_settings.reverse_proxy && validateProxySources`);
@@ -74,9 +89,22 @@ function wrap(original, name) {
     const start = source.indexOf('{') + 1, end = source.lastIndexOf('}');
     return source.slice(0, start) + `\n    // ${marker}\n    const tavernSprintCheck = globalThis.__tavernSprintPlan ? await tavernSprintBeginStatus('${expected}', () => ${context}) : null;\n    if (tavernSprintCheck === false) return;\n    try {` + source.slice(start, end) + `\n    } catch (error) {\n        ${check}\n        throw error;\n    } finally { tavernSprintCheck?.finish(); }\n` + source.slice(end);
 }
+function textgenTypeChange(original) {
+    // Editing an inactive backend is configuration work, not a connection switch.
+    // This handler must stay synchronous even while the early plan is pending.
+    return original.replace('        showSamplerControls(type);', `        showSamplerControls(type);
+        // ${marker}: inactive text-generation settings do not reset the active connection.
+        if (main_api !== 'textgenerationwebui' && globalThis.__tavernSprintActiveApiStatus === true) {
+            BIAS_CACHE.delete(BIAS_KEY);
+            saveSettingsDebounced();
+            return;
+        }`);
+}
+
 function proxy(original) {
     let source = original.replace('validateReverseProxy()', 'validateReverseProxy(tavernSprintCheck = null)');
     source = source.replace("const confirmation = skipConfirm || await Popup.show.confirm(t`Connecting To Proxy`, await renderTemplateAsync('proxyConnectionWarning', { proxyURL: DOMPurify.sanitize(oai_settings.reverse_proxy) }));", `let confirmation = skipConfirm;\n    if (!skipConfirm) {\n        const template = await renderTemplateAsync('proxyConnectionWarning', { proxyURL: DOMPurify.sanitize(oai_settings.reverse_proxy) });\n        ${check}\n        confirmation = await Popup.show.confirm(t\`Connecting To Proxy\`, template);\n        ${check}\n    }`);
+    source = source.replaceAll('        resultCheckStatus();', '        tavernSprintCheck?.completeLoading();\n        resultCheckStatus();');
     return source.replace('{\n', `{\n    // ${marker}: generation callers keep the original proxy confirmation.\n`);
 }
 function shared(original) {
@@ -87,9 +115,24 @@ function shared(original) {
 }
 const patches = Object.entries(native).map(([file, originals]) => {
     const name = file.split('/').at(-1);
-    const records = originals.map(original => ({ original, replacement: original.startsWith('async function validateReverseProxy') ? proxy(original)
+    const records = originals.map(original => ({ original, replacement: original.includes("$('#textgen_type').on('change'") ? textgenTypeChange(original)
+        : original.startsWith('async function validateReverseProxy') ? proxy(original)
         : /export async function (loadNovelSubscriptionData|checkHordeStatus)/.test(original) ? shared(original) : wrap(original, name) }));
+    if (name === 'textgen-settings.js') {
+        // The preset adapter owns this line and may surround it with an async barrier.
+        // Keep that complete owned region outside our records so either adapter can
+        // install/remove first; fence our continuation after the region in both cases.
+        const anchor = '        const autoSelected = autoSelectInstructPreset(online_status);';
+        const first = records.shift();
+        const original = first.original.split(anchor), replacement = first.replacement.split(anchor);
+        if (original.length !== 2 || replacement.length !== 2) throw new Error('Text status preset boundary changed');
+        records.unshift(
+            { original: original[0], replacement: replacement[0] },
+            { original: original[1], replacement: `\n        ${check}` + replacement[1] },
+        );
+    }
     records[0].replacement = loader + (name === 'openai.js' ? chatContext : '') + records[0].replacement;
+    if (name !== 'horde.js') records.push({ original: '    resultCheckStatus,', replacement: `    resultCheckStatus,\n    stopStatusLoading, // ${marker}` });
     if (name === 'nai-settings.js') records.push({ original: 'import {\n    abortStatusCheck,', replacement: `import {\n    main_api, // ${marker}\n    abortStatusCheck,` });
     if (name === 'horde.js') records.push({ original: 'import {\n    amount_gen,', replacement: `import {\n    abortStatusCheck, // ${marker}\n    amount_gen,` });
     return { file, records };

@@ -93,3 +93,26 @@ test('optional private cache download failure preserves the startup plan and dis
  const running=early.startPreloading(document,async()=>Response.json({core:[],providers:{worldCache:'tavern',presetCache:'tavern',extensionPreload:'native'},capabilities:{worldCache:{supported:true},presetCache:{supported:true},extensionPreload:{supported:true}}}),{globals:{indexedDB:{},console:{warn(){}}},importModule:async()=>{throw new TypeError('Module download failed');}});
  const plan=await running.plan;assert.equal(plan.providers.worldCache,'native');assert.equal(plan.providers.presetCache,'native');assert.equal(plan.capabilities.worldCache.supported,false);assert.equal(plan.capabilities.extensionPreload.supported,true);await running.preload;
 });
+
+for(const mode of ['enabled','native','unsupported'])test(`active API flag is published before plan consumers and remains native while unresolved: ${mode}`,async t=>{
+ const dom=new JSDOM('',{url:'http://localhost/'});t.after(()=>dom.window.close());
+ const {document}=dom.window;dom.window.DOMTokenList.prototype.supports=()=>true;
+ const globals={__tavernSprintActiveApiStatus:true};let respond;
+ const running=early.startPreloading(document,()=>new Promise(resolve=>{respond=resolve;}),{globals});
+ assert.equal(globals.__tavernSprintActiveApiStatus,false);
+ const consume=running.plan.then(plan=>{
+  assert.equal(globals.__tavernSprintActiveApiStatus,mode==='enabled');
+  return plan;
+ });
+ respond(Response.json({core:[],providers:{activeApiStatus:mode==='native'?'native':'tavern'},capabilities:{activeApiStatus:{supported:mode!=='unsupported'}}}));
+ await consume;await running.preload;
+});
+test('active API flag waits for final plan publication without delaying configuration controls',async t=>{
+ const dom=new JSDOM('',{url:'http://localhost/'});t.after(()=>dom.window.close());dom.window.DOMTokenList.prototype.supports=()=>true;
+ const globals={indexedDB:{}};let release,consumed=false;
+ const running=early.startPreloading(dom.window.document,async()=>Response.json({core:[],providers:{activeApiStatus:'tavern',worldCache:'tavern'},capabilities:{activeApiStatus:{supported:true},worldCache:{supported:true}}}),{globals,importModule:()=>new Promise(resolve=>{release=()=>resolve({installPrivateDataCache(){}});})});
+ const consumer=running.plan.then(()=>{consumed=true;assert.equal(globals.__tavernSprintActiveApiStatus,true);});
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(consumed,false);assert.equal(globals.__tavernSprintActiveApiStatus,false);
+ release();await consumer;await running.preload;
+});
