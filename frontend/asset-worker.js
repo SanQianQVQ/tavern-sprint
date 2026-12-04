@@ -201,6 +201,7 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
     let storageWrites=Promise.resolve(), pinsReady;
     const clientPins=new Map(), namespacePins=new Map(), assetMaps=new WeakMap();
     const currentGeneration = generation => { if (generation !== epoch) throw new Error('Asset cache identity changed'); };
+    const pendingSources = new Map();
     const inventorySession=`${now()}-${Math.random()}`;
     const bindingKey=id=>`${origin}${META}client/${encodeURIComponent(id)}`;
     const key=(plan,item)=>`${origin}${META}body?source=${encodeURIComponent(item.url)}&revision=${encodeURIComponent(item.revision)}&bytes=${item.bytes}`;
@@ -249,12 +250,72 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
         if (!data.state.deferred[target]) await data.cache.put(deferredKey(target), new Response(null));currentGeneration(data.epoch);
         data.state.deferred[target] = true;
     }
+    const provenanceKey = url => `${origin}${META}provenance?source=${encodeURIComponent(url)}`;
+    function mergeSources(previous = { sources: [] }, incoming) {
+        const sources = new Map(previous.sources.map(source => [`${source.kind}:${source.id}`, source]));
+        let truncated = previous.truncated === true;
+        for (const source of incoming) {
+            const key = `${source.kind}:${source.id}`;
+            if (sources.has(key) || sources.size < 8) sources.set(key, source);
+            else truncated = true;
+        }
+        return { sources: [...sources.values()], truncated };
+    }
+    const sourceKind = record => !record?.sources.length ? 'unknown' : record.truncated || record.sources.length > 1 ? 'shared' : record.sources[0].kind;
+    async function readSources(data, url) {
+        if (!data.provenance.has(url) && data.provenanceKeys.has(url)) {
+            const response = await data.cache.match(provenanceKey(url));currentGeneration(data.epoch);
+            if (response) { const record = await response.json();currentGeneration(data.epoch);data.provenance.set(url, record); }
+        }
+        return data.provenance.get(url);
+    }
+    async function saveSources(data, url, incoming) {
+        currentGeneration(data.epoch);
+        const previous = await readSources(data, url), next = mergeSources(previous, incoming.sources);
+        next.truncated ||= incoming.truncated === true;
+        if (JSON.stringify(previous) === JSON.stringify(next)) return;
+        await data.cache.put(provenanceKey(url), Response.json(next));currentGeneration(data.epoch);
+        data.provenance.set(url, next);data.provenanceKeys.add(url);data.state.inventory++;
+    }
+    async function recordSources(id, entries, generation) {
+        if (!Array.isArray(entries) || entries.length > 64) throw new Error('Invalid resource source report');
+        const normalized = entries.map(entry => {
+            const url = new URL(entry.url);
+            if (url.origin === origin || !['https:', 'http:'].includes(url.protocol) || url.username || url.password
+                || url.href.length > 8192 || [...url.searchParams.keys()].some(name => AUTH_QUERY.test(name))
+                ) return null;
+            if (!Array.isArray(entry.sources) || entry.sources.length > 8) throw new Error('Invalid resource source report');
+            url.hash = '';
+            const sources = entry.sources.map(source => {
+                if (!['character', 'page'].includes(source.kind) || typeof source.id !== 'string' || !source.id || source.id.length > 512
+                    || typeof source.label !== 'string' || source.label.length > 256 || (source.kind === 'page' && source.id !== 'page')) throw new Error('Invalid resource source report');
+                return { kind: source.kind, id: source.id, label: source.kind === 'page' ? '' : source.label };
+            });
+            return { url: url.href, sources, truncated: entry.truncated === true };
+        }).filter(Boolean);
+        const plan = await getBinding(id);currentGeneration(generation);
+        if (!plan?.enabled || (!plan.external && !plan.characterResources)) return;
+        const write = storageWrites.catch(() => {}).then(async () => {
+            currentGeneration(generation);const data = await inventory(plan, generation);
+            for (const entry of normalized) {
+                if (data.sources.has(entry.url)) await saveSources(data, entry.url, entry);
+                else {
+                    const pending = mergeSources(pendingSources.get(entry.url), entry.sources);pending.truncated ||= entry.truncated;
+                    pendingSources.set(entry.url, pending);
+                    if (pendingSources.size > 256) pendingSources.delete(pendingSources.keys().next().value);
+                }
+            }
+        });storageWrites = write;await write;
+    }
     async function removeEntry(data, target) {
         currentGeneration(data.epoch);
         await data.cache.delete(target);currentGeneration(data.epoch);
         data.bytes -= data.entries.get(target) || 0; data.entries.delete(target);
         const source=new URL(target).searchParams.get('source'),siblings=data.sources.get(source);
-        siblings?.delete(target);if(!siblings?.size)data.sources.delete(source);
+        siblings?.delete(target);if(!siblings?.size) {
+            data.sources.delete(source);data.provenance.delete(source);data.provenanceKeys.delete(source);pendingSources.delete(source);
+            await data.cache.delete(provenanceKey(source));currentGeneration(data.epoch);
+        }
         if (data.timestampKeys.has(target)) await data.cache.delete(data.timestampKeys.get(target));
         if (data.state.deferred[target]) await data.cache.delete(deferredKey(target));
         currentGeneration(data.epoch);data.timestampKeys.delete(target); delete data.state.storedAt[target]; delete data.state.deferred[target];
@@ -317,6 +378,10 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
             if (!row) { const policy = policyFor(data.state, item); row = { ...item, bytes: 0, pinnedBytes: 0, revisionCount: 0, storedAt: null, expiresAt: null,
                 storage: 'CacheStorage', behavior: policy.behavior, effectivePolicy: policy, requiresReload: false,
                 capabilities: { remove: { allowed: true }, refresh: { allowed: true }, policy: { allowed: true } } }; rows.set(item.id, row); }
+            if (item.categoryId === 'external') {
+                const record = await readSources(data, item.path);
+                row.sources = record?.sources || [];row.sourcesTruncated = record?.truncated === true;row.sourceKind = sourceKind(record);
+            }
             row.bytes += bytes; row.revisionCount++;
             if (pinned.has(target)) row.pinnedBytes += bytes;
             if (data.state.deferred[target]) row.requiresReload = true;
@@ -366,19 +431,22 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
         currentGeneration(generation);
         if (['remove', 'setPolicy', 'refresh'].includes(action)) validateTarget(target);
         if (action === 'summary' || action === 'list') {
-            await storageWrites.catch(() => {});
-            const { data, rows } = await rowsFor(plan,generation);
+            const read = storageWrites.catch(() => {}).then(() => rowsFor(plan,generation));
+            storageWrites = read;
+            const { data, rows } = await read;
             if (action === 'summary') return { entries: rows.length, bytes: rows.reduce((sum, row) => sum + row.bytes, 0), policies: data.state.policies,
-                categories: ['extensions', 'static', 'external'].map(id => ({ id, available: true, bytes: rows.filter(row => row.categoryId === id).reduce((sum, row) => sum + row.bytes, 0),
+                categories: ['extensions', 'static', 'external'].map(id => ({ id, available: true, sourceTracking: id === 'external', bytes: rows.filter(row => row.categoryId === id).reduce((sum, row) => sum + row.bytes, 0),
                     entries: rows.filter(row => row.categoryId === id).length, pinnedBytes: rows.filter(row => row.categoryId === id).reduce((sum, row) => sum + row.pinnedBytes, 0),
                     policy: data.state.policies[targetKey({ level: 'category', id })] || {}, effectivePolicy: policyFor(data.state, { categoryId: id }) })) };
             const limit = input.limit ?? 50;
             if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new Error('每页项目数必须在 1 到 200 之间');
+            const filter = input.sourceKind || 'all';
+            if (!['all', 'character', 'page', 'shared', 'unknown'].includes(filter) || (filter !== 'all' && input.categoryId !== 'external')) throw new Error('Invalid resource source filter');
             let after = '';
-            if (input.cursor) { const cursor = JSON.parse(input.cursor); if (cursor.session !== inventorySession || cursor.namespace !== plan.namespace || cursor.categoryId !== input.categoryId || cursor.inventory !== data.state.inventory) throw new Error('inventory-changed：缓存库存已变化，请重新加载'); after = cursor.after; }
-            const filtered = rows.filter(row => !input.categoryId || row.categoryId === input.categoryId), page = filtered.filter(row => row.id > after).slice(0, limit + 1);
+            if (input.cursor) { const cursor = JSON.parse(input.cursor); if (cursor.session !== inventorySession || cursor.namespace !== plan.namespace || cursor.categoryId !== input.categoryId || (cursor.sourceKind || 'all') !== filter || cursor.inventory !== data.state.inventory) throw new Error('inventory-changed：缓存库存已变化，请重新加载'); after = cursor.after; }
+            const filtered = rows.filter(row => (!input.categoryId || row.categoryId === input.categoryId) && (filter === 'all' || row.sourceKind === filter)), page = filtered.filter(row => row.id > after).slice(0, limit + 1);
             const more = page.length > limit; if (more) page.pop();
-            return { items: page, total: filtered.length, bytes: filtered.reduce((sum, row) => sum + row.bytes, 0), nextCursor: more ? JSON.stringify({ session: inventorySession, namespace: plan.namespace, categoryId: input.categoryId, inventory: data.state.inventory, after: page.at(-1).id }) : null };
+            return { sourceKind: filter, items: page, total: filtered.length, bytes: filtered.reduce((sum, row) => sum + row.bytes, 0), nextCursor: more ? JSON.stringify({ session: inventorySession, namespace: plan.namespace, categoryId: input.categoryId, sourceKind: filter, inventory: data.state.inventory, after: page.at(-1).id }) : null };
         }
         if (action === 'refresh') {
             const mutation=await fence(plan,generation);
@@ -545,7 +613,7 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
     async function inventory(plan, generation=epoch) {
         currentGeneration(generation);
         if(!inventories.has(plan.namespace))inventories.set(plan.namespace,(async()=>{
-            const cache=await cacheStorage.open(PREFIX+plan.namespace),entries=new Map(),timestampKeys=new Map(),sources=new Map();
+            const cache=await cacheStorage.open(PREFIX+plan.namespace),entries=new Map(),timestampKeys=new Map(),sources=new Map(),provenance=new Map(),provenanceKeys=new Set();
             const saved=await cache.match(controlKey), control=saved?await saved.json():{};
             const state={policies:{},storedAt:{},deferred:{},generation:control.generation||0,inventory:control.inventory||0};
             const policy=await (await cacheStorage.open(POLICIES)).match(policyAddress(plan));if(policy)state.policies=await policy.json();
@@ -557,7 +625,9 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
                 if (url.searchParams.get('revision') === 'external' && ['body', 'time', 'deferred'].some(part => url.pathname === META + part)) {
                     await cache.delete(request);currentGeneration(generation);continue;
                 }
-                if(url.pathname===`${META}time`) {
+                if(url.pathname===`${META}provenance`) {
+                    provenanceKeys.add(url.searchParams.get('source'));
+                } else if(url.pathname===`${META}time`) {
                     const time=Number(url.searchParams.get('storedAt')),target=request.url.replace(`${META}time?`,`${META}body?`).replace(/&storedAt=[^&]*$/,'');
                     if(Number.isFinite(time)&&time>=(state.storedAt[target]??-Infinity)){state.storedAt[target]=time;timestampKeys.set(target,request.url);}
                 } else if(url.pathname===`${META}deferred`) {
@@ -568,7 +638,7 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
                 }
             }
             currentGeneration(generation);
-            return {cache,entries,state,timestampKeys,sources,bytes,epoch:generation};
+            return {cache,entries,state,timestampKeys,sources,provenance,provenanceKeys,bytes,epoch:generation};
         })());
         const data=await inventories.get(plan.namespace);currentGeneration(generation);return data;
     }
@@ -599,6 +669,9 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
             await cache.put(target,response);currentGeneration(generation);data.bytes+=incoming-(entries.get(target)||0);entries.set(target,incoming);state.inventory++;
             if(!data.sources.has(item.url))data.sources.set(item.url,new Set());data.sources.get(item.url).add(target);
             await saveTimestamp(data,target,now());currentGeneration(generation);
+            if (pendingSources.has(item.url)) {
+                await saveSources(data, item.url, pendingSources.get(item.url));pendingSources.delete(item.url);
+            }
             for(const old of evictions)await removeEntry(data,old);
             await replaceRevisions(data,item,target,pinned);
             metrics.bytes=data.bytes;return true;
@@ -638,6 +711,7 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
         return (await reading.get(jobKey)).clone();
     }
     async function invalidate({purge=false,clientId}={}) {
+        pendingSources.clear();
         const recipients=[...bindings.keys()];
         void Promise.allSettled(recipients.map(async id=>(await validClient(id))?.postMessage({type:'tavern-sprint-assets-identity-changed'})));
         const owned=new Set([...bindings.values()].map(plan=>PREFIX+plan.namespace));if(activeNamespace)owned.add(PREFIX+activeNamespace);
@@ -654,7 +728,7 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
         // a different JavaScript/CSS revision on its next dynamic request.
         const clear=storageWrites.catch(()=>{}).then(async()=>{
             for(const name of await cacheStorage.keys())if(name.startsWith(PREFIX)&&name!==BINDINGS)await cacheStorage.delete(name);
-            inventories.clear();metrics.hits=0;metrics.misses=0;metrics.bytes=0;
+            inventories.clear();pendingSources.clear();metrics.hits=0;metrics.misses=0;metrics.bytes=0;
         });
         storageWrites=clear;await clear;
     }
@@ -923,6 +997,7 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
                 });storageWrites=job;await job;currentGeneration(generation);port?.postMessage({ok:true});return;
             }
             if(type==='tavern-sprint-assets-refresh'){const result=await refresh(id,generation);currentGeneration(generation);port?.postMessage({ok:true,...result});return;}
+            if(type==='tavern-sprint-assets-sources'){await recordSources(id,event.data.entries,generation);currentGeneration(generation);port?.postMessage({ok:true});return;}
             const plan=await getBinding(id);
             if(generation!==epoch)throw new Error('Asset cache identity changed');
             if(type==='tavern-sprint-assets-prepare' && plan?.enabled) {
@@ -932,7 +1007,7 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
             }
             const data=plan?await inventory(plan,generation):null;
             currentGeneration(generation);
-            port?.postMessage({ok:true,enabled:plan?.enabled,...metrics,bytes:data?[...data.entries.values()].reduce((sum,bytes)=>sum+bytes,0):0});
+            port?.postMessage({ok:true,sourceTracking:Boolean(plan?.external || plan?.characterResources),enabled:plan?.enabled,...metrics,bytes:data?[...data.entries.values()].reduce((sum,bytes)=>sum+bytes,0):0});
         }catch(error){port?.postMessage({ok:false,error:generation!==epoch?'用户身份已变化，请刷新页面后重试':error.message});}
     }
     return {handle,message,refresh,invalidate,metrics};

@@ -118,10 +118,11 @@ export function createCacheManager({ globals = globalThis, getHeaders = () => ({
                 defaultPolicyPartial: errors.some(error => error.storage === 'IndexedDB') || !assetPolicies || JSON.stringify(effectivePolicy(policies)) !== JSON.stringify(effectivePolicy(assetPolicies)),
                 defaultPolicies: { IndexedDB: policies.default || {}, CacheStorage: assetPolicies?.default ?? null } };
         },
-        async list({ categoryId, cursor = null, limit = 50, signal } = {}) {
+        async list({ categoryId, cursor = null, limit = 50, sourceKind = 'all', signal } = {}) {
             if (!CACHE_CATEGORIES.includes(categoryId)) throw new Error('无效的缓存分类');
             await identity(signal);
-            const page = ['worlds', 'presets'].includes(categoryId) ? decorate(await privateStore().list(scope, { categoryId, cursor, limit })) : await assets('list', { categoryId, cursor, limit, signal });
+            const page = ['worlds', 'presets'].includes(categoryId) ? decorate(await privateStore().list(scope, { categoryId, cursor, limit })) : await assets('list', { categoryId, cursor, limit, sourceKind, signal });
+            if (sourceKind !== 'all' && page.sourceKind !== sourceKind) throw new Error('资源缓存尚不支持来源筛选，请关闭本站所有页面后重新打开。');
             check(signal); return page;
         },
         setPolicy: options => mutate('setPolicy', options),
