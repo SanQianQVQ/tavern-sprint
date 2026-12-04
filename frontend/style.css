@@ -129,3 +129,5 @@
 #tavern-sprint-settings #ts-panel-about p { margin: 0; }
 #tavern-sprint-settings .ts-about-risks { padding-inline-start: 1.3rem; margin: 0; }
 #tavern-sprint-settings .ts-about-risks li + li { margin-block-start: .5rem; }
+
+#tavern-sprint-settings .ts-mvu-resources dt { overflow-wrap: anywhere; unicode-bidi: isolate; }

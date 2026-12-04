@@ -90,3 +90,14 @@ test('startup task status reflects observed work and registered extension tasks'
     assert.equal(featureStatus({...base,name:'extensionInitTasks',globals:{tavernSprintInit:{snapshot:()=>({enabled:true,settled:true,disposed:false,panels:[],tasks:[]})}}}).label, '已就绪 · 等待扩展注册');
     assert.equal(featureStatus({...base,name:'extensionInitTasks',globals:{tavernSprintInit:{snapshot:()=>({enabled:true,settled:true,disposed:false,panels:[{id:'sample',state:'waiting'}],tasks:[]})}}}).state, 'active');
 });
+
+test('MVU reports waiting, completed and failed warmup instead of a generic enabled badge', () => {
+    const input = {name:'mvuPreload',draft:'tavern',saved:'tavern',boot:'tavern',capability:{supported:true}};
+    const status = mvu => featureStatus({...input,runtime:{active:true,providers:{mvuPreload:'tavern'},mvu}});
+    assert.equal(status({phase:'waiting'}).state,'pending');
+    assert.equal(status({phase:'idle'}).state,'pending');
+    assert.equal(status({phase:'running'}).label,'正在预热 MVU');
+    assert.equal(status({phase:'complete',completed:9,failed:0}).label,'预热完成（不代表加速命中）');
+    assert.equal(status({phase:'complete',completed:8,failed:1}).state,'unavailable');
+    assert.equal(status({phase:'disposed'}).state,'inactive');
+});
