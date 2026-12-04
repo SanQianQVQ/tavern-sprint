@@ -31,7 +31,8 @@ console.log('READY:' + process.pid);
 setInterval(() => {}, 1000);
 `);
     await fs.writeFile(path.join(root, '.tavern-sprint-updates/runtime.json'), '{"version":2,"pid":1,"token":"previous-container"}');
-    const mounted = ['--network', 'none', '--mount', `type=bind,src=${root},dst=/app`, '-w', '/app'];
+    const identity = process.platform === 'linux' ? ['--user', `${process.getuid()}:${process.getgid()}`] : [];
+    const mounted = [...identity, '--network', 'none', '--mount', `type=bind,src=${root},dst=/app`, '-w', '/app'];
     async function ready(args) {
         const child = spawn('docker', args, {stdio:['ignore','pipe','pipe']});
         let output = '';

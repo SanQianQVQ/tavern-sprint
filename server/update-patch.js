@@ -49,7 +49,7 @@ export async function installUpdatePatches(root,{pluginRoot=packageRoot}={}) {
         await fs.mkdir(path.join(built,'server'),{recursive:true});
         for(const name of ['update-common.js','update-transaction.js'])await fs.copyFile(path.join(packageRoot,'server',name),path.join(built,'server',name));
         const lockSource=await fs.readFile(path.join(packageRoot,'server/update-lock.js'),'utf8');
-        await fs.writeFile(path.join(built,'server/update-lock.js'),lockSource.replace("'fs-native-extensions'",JSON.stringify(`../../${lockBundle}/node_modules/fs-native-extensions/index.js`)));
+        await fs.writeFile(path.join(built,'server/update-lock.js'),lockSource.replace("'fs-ext-extra-prebuilt'",JSON.stringify(`../../${lockBundle}/node_modules/fs-ext-extra-prebuilt/dist/fs-ext.js`)));
         const apply=await fs.readFile(path.join(packageRoot,'tools/apply-update.js'),'utf8');
         await fs.writeFile(path.join(built,'apply-update.js'),apply);
         await writeJson(path.join(built,'package.json'),{type:'module'});

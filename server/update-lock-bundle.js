@@ -28,12 +28,12 @@ export async function prepareLockDependencies(directory) {
         packages.set(name, {source, version:pkg.version});
         for (const dependency of Object.keys(pkg.dependencies || {})) await visit(dependency, path.join(source, 'package.json'));
     }
-    await visit('fs-native-extensions', import.meta.url);
+    await visit('fs-ext-extra-prebuilt', import.meta.url);
     const versions = Object.fromEntries([...packages].sort(([a], [b]) => a.localeCompare(b)).map(([name, pkg]) => [name, pkg.version]));
     const recordFile = path.join(directory, 'lock-dependencies.json');
     const previous = await readJson(recordFile, null);
     if (previous && /^lock-deps-[\w-]+$/.test(previous.directory) && JSON.stringify(previous.versions) === JSON.stringify(versions)) {
-        await fs.access(path.join(directory, previous.directory, 'node_modules/fs-native-extensions/index.js'));
+        await fs.access(path.join(directory, previous.directory, 'node_modules/fs-ext-extra-prebuilt/dist/fs-ext.js'));
         return previous.directory;
     }
     const bundle = `lock-deps-${randomUUID()}`;

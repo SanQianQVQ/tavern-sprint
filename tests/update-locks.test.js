@@ -220,7 +220,7 @@ test('direct CLI can replace its own plugin tree using the external native-lock 
     const commit = await git(stage, ['rev-parse','HEAD']);
     await put(f.directory, 'pending.json', JSON.stringify({version:1,pluginPath:'plugins/tavern-sprint',stage:path.basename(stage),previousCommit,commit}));
     const result = await exec(process.execPath, [path.join(f.pluginRoot,'tools/apply-update.js'),f.root]);
-    assert.match(result.stdout, /更新已应用/);
+    assert.match(result.stdout, /更新已应用/, result.stderr);
     assert.equal(await fs.readFile(path.join(f.root,'public/test.js'),'utf8'), 'new');
     assert.equal(await git(f.pluginRoot,['rev-parse','HEAD']), commit);
     await assert.rejects(fs.access(path.join(f.directory,'apply.json')), {code:'ENOENT'});
