@@ -12,8 +12,7 @@
     "uninstall": "node tools/uninstall.js"
   },
   "dependencies": {
-    "es-module-lexer": "^1.7.0",
-    "fs-ext-extra-prebuilt": "2.2.17"
+    "es-module-lexer": "^1.7.0"
   },
   "devDependencies": {
     "chevrotain": "11.2.0",
@@ -21,5 +20,8 @@
     "jsdom": "^26.1.0",
     "sortablejs": "1.14.0"
   },
-  "license": "AGPL-3.0-only"
+  "license": "AGPL-3.0-only",
+  "optionalDependencies": {
+    "fs-ext-extra-prebuilt": "2.2.17"
+  }
 }
