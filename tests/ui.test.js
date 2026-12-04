@@ -676,6 +676,9 @@ test('About shows real versions, attribution and official links without starting
     for(const link of about.querySelectorAll('a')) { assert.equal(link.target,'_blank'); assert.match(link.rel,/noopener/); }
     assert.match(about.textContent,/免费获取/); assert.match(about.textContent,/冒充/);
     assert.doesNotMatch(about.textContent,/禁止商用/);
+    assert.match(about.textContent,/使用本插件的风险由用户自行承担/);
+    assert.match(about.textContent,/在适用法律允许的范围内，作者不对因使用或无法使用本插件造成的损失承担责任/);
+    assert.match(about.textContent,/若适用法律不允许完全免责，作者仅在法律强制要求的最低范围内承担责任/);
     assert.equal(env.calls.length,0);
     about.querySelector('.ts-about-updates').click(); await flush();
     assert.equal(doc.querySelector('#ts-tab-maintenance').getAttribute('aria-selected'),'true');
