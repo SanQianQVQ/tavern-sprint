@@ -1,0 +1,26 @@
+#!/usr/bin/env node
+import path from 'node:path';
+import { installMacroTextPatch } from '../server/macro-text-patch.js';
+import { installStartupPatches } from '../server/startup-patch.js';
+import { installChatIndexPatch } from '../server/chat-index-patch.js';
+import { installCharacterCatalogPatch } from '../server/character-catalog-patch.js';
+import { installWorldNamesPatch } from '../server/world-names.js';
+import { installCharacterBehaviorPatches } from '../server/character-behavior-patch.js';
+import { installPresetCatalogPatches } from '../server/preset-catalog-patch.js';
+import { installQuickReplyCatalogPatch } from '../server/quick-reply-catalog-patch.js';
+const root=process.argv[2];
+if(!root) {
+    console.error('Usage: node tools/prepare-startup.js /absolute/path/to/SillyTavern\nStop SillyTavern before preparing source adapters, then start it normally with the TavernSprint server plugin enabled.');
+    process.exitCode=1;
+} else {
+    const outcomes=await installStartupPatches(path.resolve(root));
+    outcomes.macroText=await installMacroTextPatch(path.resolve(root));
+    outcomes.characterCatalog=await installCharacterCatalogPatch(path.resolve(root));
+    outcomes.characterBehavior=await installCharacterBehaviorPatches(path.resolve(root));
+    outcomes.chatIndex=await installChatIndexPatch(path.resolve(root));
+    outcomes.worldNames=await installWorldNamesPatch(path.resolve(root));
+    outcomes.presetLazy=await installPresetCatalogPatches(path.resolve(root));
+    outcomes.quickReplyLazy=await installQuickReplyCatalogPatch(path.resolve(root));
+    console.log(JSON.stringify(outcomes,null,2));
+    if(Object.values(outcomes).some(value=>!value.supported))process.exitCode=1;
+}

@@ -1,0 +1,317 @@
+import { installMacroTextPatch, macroTextPatchStatus, MACRO_TEXT_PATCH_FILES } from './macro-text-patch.js';
+import { settingsSavePatchStatus } from './settings-save-patch.js';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { FEATURES, defaultProviders } from '../shared/features.js';
+import { PATCH, installPatch, installQuickReplyPatch, removePatch, atomicWrite } from './patch.js';
+import { QR_PATCHED, quickReplyAdapter, readQuickReplies } from './quick-replies.js';
+import { installStartupPatches, loadStartupAdapters, startupCapabilities, settingsStartupCapability, QR_STREAM_PATCHED, CHARACTER_FRESH_EXPORT } from './startup-patch.js';
+import { characterFrames, quickReplyFrames, writeFrames, FRAME_CONTENT_TYPE } from './startup.js';
+import { readWorldNames, installWorldNamesPatch, worldNamesPatchStatus } from './world-names.js';
+import { settingsFrames } from './settings-reader.js';
+import { loadCharacterSearchAdapter, createCharacterSearchCoordinator } from './character-search.js';
+import { installCharacterBehaviorPatches, characterBehaviorPatchStatus } from './character-behavior-patch.js';
+import { characterSummaryRevision } from './character-summary-revision.js';
+import { CapabilityCache } from './capability-cache.js';
+import { CharacterCatalog } from './character-catalog.js';
+import { loadEntityProjectionAdapter } from './entity-projection.js';
+import { installPresetCatalogPatches, presetCatalogPatchStatus, PRESET_CATALOG_PATCH_FILES } from './preset-catalog-patch.js';
+import { installQuickReplyCatalogPatch, quickReplyCatalogPatchStatus, QUICK_REPLY_PATCH_FILES } from './quick-reply-catalog-patch.js';
+import { EntityCatalogRegistry, ENTITY_COLLECTIONS } from './entity-catalog.js';
+import { installCharacterCatalogPatch, characterCatalogPatchStatus } from './character-catalog-patch.js';
+import { installChatIndexPatch, chatIndexCapability, createChatIndexRegistry } from './chat-index-patch.js';
+import { ModuleAnalysis, safeFile, extensionEntries, buildGraph } from './graph.js';
+
+export { installPatch, removePatch };
+export const info = {id:'tavern-sprint', name:'TavernSprint', description:'酒馆性能优化'};
+let activeService;
+const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const assetNames = ['frontend/early.js','frontend/runtime.js','frontend/transport.js','frontend/config.js','frontend/startup.js','frontend/character-catalog.js','frontend/character-search.js','frontend/entity-catalog.js','frontend/preset-catalog.js','frontend/quick-reply-catalog.js','frontend/baibai-sortable-cleanup.js','shared/features.js'];
+function badRequest(message) { return Object.assign(new Error(message), {status:400}); }
+function validateConfig(input) {
+    if (!input || typeof input !== 'object' || Array.isArray(input) || !input.providers || typeof input.providers !== 'object' || Array.isArray(input.providers)) throw badRequest('providers must be an object');
+    const result = defaultProviders();
+    for (const [key, value] of Object.entries(input.providers)) {
+        if (!Object.hasOwn(FEATURES,key)) throw badRequest('Unknown feature');
+        if (!FEATURES[key].providers.includes(value)) throw badRequest('Unknown provider');
+        result[key] = value;
+    }
+    return result;
+}
+async function readUserJson(user, name, fallback) {
+    const file = await safeFile(user.directories.root, name);
+    if (!file) {
+        // A symlink outside the user root must not be treated as an absent config.
+        try { await fs.lstat(path.join(user.directories.root,name)); }
+        catch (error) { if (error.code === 'ENOENT') return fallback; throw error; }
+        throw new Error('User data path is outside its directory');
+    }
+    return JSON.parse(await fs.readFile(file,'utf8'));
+}
+export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? path.join(root, 'data')} = {}) {
+    root = path.resolve(root);
+    const cacheRoot = path.resolve(dataRoot, '_cache', 'tavern-sprint');
+    const caches = Object.fromEntries(['entities', 'characters', 'chat-lines'].map(name => [name, path.join(cacheRoot, name)]));
+    const cacheIssues = {};
+    await Promise.all(Object.entries(caches).map(async ([name, directory]) => {
+        try {
+            await fs.mkdir(directory, {recursive:true, mode:0o700});
+            const stat = await fs.lstat(directory);
+            if (!stat.isDirectory() || stat.isSymbolicLink()) throw Object.assign(new Error('Unsafe index cache'), {code:'UNSAFE_INDEX_CACHE'});
+        } catch (error) {
+            cacheIssues[name] = {supported:false, reason:`服务索引缓存不可用 (${error.code || error.name})；修复数据目录权限后重启酒馆`};
+        }
+    }));
+    const installed = await installPatch(root);
+    const qrInstalled = await installQuickReplyPatch(root);
+    const startupInstalled = await installStartupPatches(root);
+    const catalogInstalled = await installCharacterCatalogPatch(root);
+    await installCharacterBehaviorPatches(root);
+    await installWorldNamesPatch(root);
+    await installMacroTextPatch(root);
+    await installPresetCatalogPatches(root);
+    await installQuickReplyCatalogPatch(root);
+    const startupAdapters = await loadStartupAdapters(root);
+    const entityProjection = await loadEntityProjectionAdapter(root);
+    const chatInstalled = await installChatIndexPatch(root);
+    const chatRegistry = createChatIndexRegistry({cacheRoot:caches['chat-lines']});
+    const entityRegistry = new EntityCatalogRegistry({cacheRoot:caches.entities, qrSaveId:entityProjection.qrSaveId, projectionRevision:entityProjection.revision});
+    const catalogs = new Map();
+    const searchCoordinator = createCharacterSearchCoordinator();
+    let disposed = false;
+    const unavailable = () => Object.assign(new Error('TavernSprint service is closed'), {status:503,code:'SERVICE_CLOSED'});
+    async function catalog(user) {
+        if (disposed) throw unavailable();
+        const key = await fs.realpath(user.directories.root);
+        if (disposed) throw unavailable();
+        if (!catalogs.has(key)) {
+            const pending = (async () => {
+                const adapterRevision = await characterSummaryRevision(root);
+                if (disposed) throw unavailable();
+                return new CharacterCatalog({directories:user.directories,cacheRoot:caches.characters,
+                    readCharacter:startupAdapters.charactersModule?.tavernSprintReadCharacterFresh,
+                    adapterRevision});
+            })();
+            catalogs.set(key,pending);
+            pending.catch(() => { if (catalogs.get(key) === pending) catalogs.delete(key); });
+        }
+        return catalogs.get(key);
+    }
+    let searchAdapter={supported:false,reason:'角色搜索尚未适配'};
+    const analysis = new ModuleAnalysis();
+    const writes = new Map();
+    async function evaluateStatus() {
+        const [html, loader, pkg] = await Promise.all([
+            fs.readFile(path.join(root,'public/index.html'),'utf8'),
+            fs.readFile(path.join(root,'public/scripts/extensions.js'),'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; }),
+            fs.readFile(path.join(root,'package.json'),'utf8'),
+        ]);
+        const core = html.includes(PATCH) && Boolean(await safeFile(path.join(root,'public'),'script.js')) && html.includes('src="script.js"');
+        const extensions = core && loader.includes('`/scripts/extensions/${name}/${manifest.js}`') && loader.includes('extension_settings.disabledExtensions.includes(name)');
+        const qr = await quickReplyAdapter(root).catch(error => ({supported:false,consumer:'',reason:`无法检查 Quick Reply 读取接口 (${error.code || error.name})`}));
+        const quickReplyRead = qr.supported && (qr.consumer.includes(QR_PATCHED) || qr.consumer.includes(QR_STREAM_PATCHED));
+        const catalogConsumer = await characterCatalogPatchStatus(root);
+        const freshReader = typeof startupAdapters.charactersModule?.tavernSprintReadCharacterFresh === 'function' && startupAdapters.charactersModule?.tavernSprintCharacterFreshVersion===2;
+        const characterSource = await fs.readFile(path.join(root,'src/endpoints/characters.js'),'utf8').catch(error=>{if(error.code==='ENOENT')return '';throw error;});
+        const freshInstalled = characterSource.includes(CHARACTER_FRESH_EXPORT);
+        const catalogRestart = catalogConsumer.supported && freshInstalled && !freshReader && !startupAdapters.charactersError;
+        const catalogCore = await fs.readFile(path.join(root,'public/script.js'),'utf8');
+        const singleCard = ['export async function getOneCharacter(avatarUrl)', "fetch('/api/characters/get'", 'characters[indexOf] = getData;', 'export async function unshallowCharacter(characterId)', 'if (!character.shallow)', 'await getOneCharacter(avatar)'].every(anchor=>catalogCore.includes(anchor));
+        const behavior=await characterBehaviorPatchStatus(root);
+        searchAdapter=await loadCharacterSearchAdapter(root,{readCharacter:startupAdapters.charactersModule?.tavernSprintProcessCharacter,coordinator:searchCoordinator});
+        if (!searchAdapter.supported) searchCoordinator.invalidate();
+        const catalogSupported = catalogConsumer.supported && freshReader && singleCard && behavior.supported && searchAdapter.supported;
+        let catalogReason='';
+        if(!catalogConsumer.supported)catalogReason=catalogConsumer.reason || catalogInstalled.reason;
+        else if(!freshReader)catalogReason=catalogRestart?'角色索引适配已安装；需要重启酒馆服务器':startupAdapters.charactersError || '原生角色缓存读取结构不兼容，无法安装新鲜读取适配';
+        else if(!singleCard)catalogReason='原生单角色读取或 unshallow 消费者结构不兼容';
+        else if(!behavior.supported)catalogReason=behavior.reason;
+        else if(!searchAdapter.supported)catalogReason=searchAdapter.reason;
+        const chatCapability = await chatIndexCapability(root,chatInstalled).catch(error=>({supported:false,reason:`聊天索引模块无法载入 (${error.code || error.name})`}));
+        const [presetConsumer, qrConsumer, settingsReader, projection] = await Promise.all([
+            presetCatalogPatchStatus(root), quickReplyCatalogPatchStatus(root),
+            settingsStartupCapability(root, startupAdapters, startupInstalled), loadEntityProjectionAdapter(root),
+        ]);
+        for (const file of projection.files) if (!capabilityCache.files.includes(file)) capabilityCache.files.push(file);
+        const projectionStatus = !projection.supported ? projection : projection.revision !== entityProjection.revision
+            ? {supported:false, requiresRestart:true, reason:'快速回复目录投影规则已变更；需要重启酒馆服务器'} : projection;
+        const presetCapability = cacheIssues.entities || (!presetConsumer.supported ? presetConsumer : settingsReader);
+        const qrCapability = cacheIssues.entities || (!qrConsumer.supported ? qrConsumer : projectionStatus);
+        return {version:'0.1.1' , baseline:JSON.parse(pkg).version, settingsSave:await settingsSavePatchStatus(root), macroText:await macroTextPatchStatus(root), capabilities:{
+            ...await startupCapabilities(root,startupAdapters,startupInstalled),
+            presetLazy:presetCapability,
+            quickReplyLazy:{supported:qrCapability.supported, reason:qrCapability.reason, requiresRestart:Boolean(qrCapability.requiresRestart)},
+            characterCatalog:cacheIssues.characters || {supported:catalogSupported,requiresRestart:catalogRestart || Boolean(searchAdapter.requiresRestart),
+                reason:catalogReason},
+            chatIndex:cacheIssues['chat-lines'] || chatCapability,
+            worldNames:await worldNamesPatchStatus(root),
+            quickReplyRead:{supported:quickReplyRead, reason:quickReplyRead ? '' : qr.reason || qrInstalled.reason || 'Quick Reply 读取接口或 consumer 补丁结构不兼容'},
+            corePreload:{supported:core, reason:core ? '' : installed.reason || '早期入口或 script.js 模块入口已变更'},
+            extensionPreload:{supported:extensions, reason:extensions ? '' : '早期入口或扩展加载器结构不兼容'},
+        }};
+    }
+    const capabilityCache = new CapabilityCache([
+        'public/index.html','public/script.js','public/scripts/extensions.js',
+        'public/scripts/extensions/quick-reply/index.js','public/scripts/world-info.js',
+        'src/endpoints/settings.js','src/endpoints/characters.js','src/endpoints/chats.js','package.json',
+        'public/lib.js','public/scripts/power-user.js','public/scripts/group-chats.js',
+        'public/scripts/slash-commands.js','public/scripts/personas.js','public/scripts/filters.js',
+        'node_modules/fuse.js/package.json', ...PRESET_CATALOG_PATCH_FILES, ...QUICK_REPLY_PATCH_FILES, ...MACRO_TEXT_PATCH_FILES,
+    ].map(file=>path.join(root,file)).concat(entityProjection.files),evaluateStatus);
+    capabilityCache.files = [...new Set(capabilityCache.files)];
+    const status = () => capabilityCache.get();
+    function serialize(user, action) {
+        const key = path.resolve(user.directories.root);
+        const task = (writes.get(key) || Promise.resolve()).catch(() => {}).then(action);
+        writes.set(key,task);
+        task.finally(() => { if (writes.get(key) === task) writes.delete(key); }).catch(() => {});
+        return task;
+    }
+    async function configUnlocked(user, input) {
+        const previous = await readUserJson(user, 'tavern-sprint.json', {providers:defaultProviders()});
+        const providers = validateConfig(input || previous);
+        const current = await status();
+        const {capabilities} = current;
+        const reasons = {};
+        for (const [key, capability] of Object.entries(capabilities)) {
+            if (!capability.supported && providers[key] === 'tavern') { providers[key] = 'native'; reasons[key] = capability.reason; }
+        }
+        if (input || JSON.stringify(previous.providers) !== JSON.stringify(providers)) {
+            await atomicWrite(path.join(user.directories.root,'tavern-sprint.json'), JSON.stringify({providers},null,2));
+        }
+        chatRegistry.configure(user,providers.chatIndex==='tavern' && capabilities.chatIndex.supported);
+        return {providers, reasons, ...current};
+    }
+    const getConfig = user => serialize(user, () => configUnlocked(user));
+    const saveConfig = (user, input) => serialize(user, () => {
+        validateConfig(input);
+        return configUnlocked(user,input);
+    });
+    async function plan(user, phase = 'all') {
+        if (!['all', 'core', 'extensions'].includes(phase)) throw badRequest('Unknown preload phase');
+        const current = await getConfig(user);
+        const {providers} = current;
+        const core = phase !== 'extensions' && providers.corePreload === 'tavern' && current.capabilities.corePreload.supported
+            ? await buildGraph({root,user,entries:['/script.js'],allowed:new Set(),analysis}) : [];
+        let extensions = [];
+        if (phase !== 'core' && providers.extensionPreload === 'tavern' && current.capabilities.extensionPreload.supported) {
+            const settings = await readUserJson(user,'settings.json',{});
+            const {entries,allowed} = await extensionEntries(root,user,settings,current.baseline);
+            extensions = await buildGraph({root,user,entries,allowed,analysis,extensionOnly:true});
+        }
+        const coreSet = new Set(core);
+        return {...current, core, extensions:extensions.filter(url => !coreSet.has(url))};
+    }
+    async function dispose() {
+        disposed = true;
+        await searchCoordinator.dispose();
+        await entityRegistry.dispose();
+        await Promise.all([...catalogs.values()].map(async pending => {
+            let value; try { value = await pending; } catch { return; }
+            await value.dispose();
+        }));
+        chatRegistry.dispose();catalogs.clear();
+    }
+    const search=(catalog,input,options)=>{
+        if(disposed || !searchAdapter.supported) return Promise.reject(unavailable());
+        return searchAdapter.search(catalog,input,options);
+    };
+    return {status, getConfig, saveConfig, plan, analysis, quickReplies:readQuickReplies, startupAdapters, catalog, chatRegistry,
+        entityCatalog:(user,collection)=>entityRegistry.forUser(user,collection), dispose, search};
+}
+export async function init(router) {
+    const service = await createService(process.cwd());
+    service.chatRegistry.attach();
+    activeService=service;
+    // ST mounts plugins after authentication and CSRF. Also require the authenticated
+    // directory context here so no route can accidentally run with a shared user.
+    router.use((req,res,next) => {
+        res.set('Cache-Control','private, no-store');
+        res.set('X-Content-Type-Options','nosniff');
+        if (!req.user?.directories?.root || !req.user?.directories?.extensions) return res.sendStatus(401);
+        next();
+    });
+    const route = handler => async (req,res) => {
+        try { await handler(req,res); }
+        catch (error) { if(res.destroyed)return; if(res.headersSent) {res.destroy(error);return;} res.status(error.status || 500).json({error:error.status === 400 ? error.message : 'TavernSprint request failed', ...(error.code?{code:error.code}:{})}); }
+    };
+    router.get('/status',route(async (_req,res) => res.json(await service.status())));
+    router.get('/config',route(async (req,res) => res.json(await service.getConfig(req.user))));
+    router.post('/config',route(async (req,res) => res.json(await service.saveConfig(req.user,req.body))));
+    router.get('/plan',route(async (req,res) => res.json(await service.plan(req.user))));
+    for (const phase of ['core', 'extensions']) router.get(`/plan/${phase}`,route(async (req,res) => res.json(await service.plan(req.user,phase))));
+    router.post('/world-names',route(async(req,res)=>{
+        const config=await service.getConfig(req.user);
+        if(config.providers.worldNames!=='tavern' || !config.capabilities.worldNames.supported) return res.redirect(307,'/api/settings/get');
+        return res.json(await readWorldNames(req.user));
+    }));
+    router.post('/quick-replies',route(async (req,res) => {
+        const {providers} = await service.getConfig(req.user);
+        if (providers.quickReplyRead !== 'tavern') return res.redirect(307,'/api/settings/get');
+        return res.json(await service.quickReplies(req.user));
+    }));
+    for(const kind of ['settings','characters','quick-replies']) router.post(`/startup/${kind}`,route(async(req,res)=>{
+        const config=await service.getConfig(req.user);
+        const feature=kind==='characters'?'characterStreaming':'settingsStreaming';
+        if(config.providers[feature]!=='tavern' || !config.capabilities[feature]?.supported || (kind==='quick-replies' && config.providers.quickReplyRead!=='tavern')) return res.redirect(307,kind==='characters'?'/api/characters/all':'/api/settings/get');
+        res.type(FRAME_CONTENT_TYPE);
+        if(kind==='settings')return writeFrames(res,settingsFrames(req.user,service.startupAdapters.settingsFlags));
+        return writeFrames(res,kind==='characters'?characterFrames(req,service.startupAdapters.charactersModule):quickReplyFrames(req.user));
+    }));
+    router.post('/startup/settings-lazy',route(async(req,res)=>{
+        const config = await service.getConfig(req.user);
+        if (config.providers.presetLazy !== 'tavern' || !config.capabilities.presetLazy.supported) return res.status(503).json({code:'PRESET_LAZY_DISABLED'});
+        res.type(FRAME_CONTENT_TYPE);
+        return writeFrames(res, settingsFrames(req.user, service.startupAdapters.settingsFlags, {omitPresetCollections:true}));
+    }));
+    for (const collection of Object.keys(ENTITY_COLLECTIONS)) {
+        const feature = collection === 'quickreplies' ? 'quickReplyLazy' : 'presetLazy';
+        const entityRoute = action => route(async(req,res)=>{
+            const config = await service.getConfig(req.user);
+            if (config.providers[feature] !== 'tavern' || !config.capabilities[feature].supported) return res.status(503).json({code:'ENTITY_CATALOG_DISABLED'});
+            return action(await service.entityCatalog(req.user, collection), req, res);
+        });
+        router.get(`/catalog/entities/${collection}/status`,entityRoute(async(catalog,_req,res)=>res.json(await catalog.status())));
+        router.post(`/catalog/entities/${collection}/query`,entityRoute(async(catalog,req,res)=>{
+            const result = await catalog.query(req.body);
+            return res.status(result.status).json(result.body);
+        }));
+        router.post(`/catalog/entities/${collection}/get`,entityRoute(async(catalog,req,res)=>{
+            const controller = new AbortController();
+            const onClose = () => { if (!res.writableEnded) controller.abort(); };
+            const onAbort = () => controller.abort();
+            res.once('close', onClose);
+            req.once?.('aborted', onAbort);
+            try {
+                if (req.aborted || res.destroyed) controller.abort();
+                const payload = await catalog.get(req.body, {signal:controller.signal});
+                if (!res.destroyed) return res.json(payload);
+            } finally { res.off('close', onClose); req.off?.('aborted', onAbort); }
+        }));
+    }
+    const catalogRoute = action => route(async(req,res)=>{
+        const config=await service.getConfig(req.user);
+        if(config.providers.characterCatalog!=='tavern' || !config.capabilities.characterCatalog.supported) return res.status(503).json({code:'CATALOG_DISABLED'});
+        return action(await service.catalog(req.user),req,res);
+    });
+    router.get('/catalog/characters/status',catalogRoute(async(catalog,_req,res)=>res.json(await catalog.status())));
+    router.post('/catalog/characters/query',catalogRoute(async(catalog,req,res)=>{
+        const result=await catalog.query(req.body);return res.status(result.status).json(result.body);
+    }));
+    router.post('/catalog/characters/search',catalogRoute(async(catalog,req,res)=>{
+        const controller=new AbortController();
+        const onClose=()=>{if(!res.writableEnded)controller.abort();};
+        res.once('close',onClose);
+        try{
+            if(req.aborted || res.destroyed)controller.abort();
+            const result=await service.search(catalog,req.body,{signal:controller.signal});
+            if(!res.destroyed)return res.status(result.status).json(result.body);
+        }finally{res.off('close',onClose);}
+    }));
+    router.post('/catalog/characters/get',catalogRoute(async(catalog,req,res)=>res.json(await catalog.get(req.body?.id))));
+    router.get('/bootstrap.js',(_req,res) => res.type('application/javascript').send('import("/api/plugins/tavern-sprint/assets/frontend/early.js").catch(error => console.warn("TavernSprint early start failed", error));'));
+    for (const asset of assetNames) router.get(`/assets/${asset}`,(_req,res) => res.sendFile(path.join(packageRoot,asset)));
+}
+
+export async function exit() { await activeService?.dispose();activeService=null; }

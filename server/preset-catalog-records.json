@@ -1,0 +1,436 @@
+[
+  {
+    "file": "public/scripts/kai-settings.js",
+    "name": "decode-koboldai",
+    "original": "koboldai_settings[i] = JSON.parse(item);",
+    "replacement": "/* TavernSprint preset catalog decode-koboldai begin */\nkoboldai_settings[i] = data.tavernSprintLazyPresets ? item : JSON.parse(item);\n/* TavernSprint preset catalog decode-koboldai end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/nai-settings.js",
+    "name": "decode-novelai",
+    "original": "novelai_settings[i] = JSON.parse(item);",
+    "replacement": "/* TavernSprint preset catalog decode-novelai begin */\nnovelai_settings[i] = data.tavernSprintLazyPresets ? item : JSON.parse(item);\n/* TavernSprint preset catalog decode-novelai end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/openai.js",
+    "name": "decode-openai",
+    "original": "openai_settings[i] = JSON.parse(item);",
+    "replacement": "/* TavernSprint preset catalog decode-openai begin */\nopenai_settings[i] = data.tavernSprintLazyPresets ? item : JSON.parse(item);\n/* TavernSprint preset catalog decode-openai end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/textgen-settings.js",
+    "name": "decode-textgen",
+    "original": "textgenerationwebui_presets = convertPresets(data.textgenerationwebui_presets);",
+    "replacement": "/* TavernSprint preset catalog decode-textgen begin */\ntextgenerationwebui_presets = data.tavernSprintLazyPresets ? data.textgenerationwebui_presets : convertPresets(data.textgenerationwebui_presets);\n/* TavernSprint preset catalog decode-textgen end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/kai-settings.js",
+    "name": "select-koboldai",
+    "original": "$('#settings_preset').on('change', async function () {\n        if ($('#settings_preset').find(':selected').val() != 'gui') {\n            kai_settings.preset_settings = $('#settings_preset').find(':selected').text();\n            const preset = koboldai_settings[koboldai_setting_names[kai_settings.preset_settings]];\n            loadKoboldSettingsFromPreset(preset);\n            setGenerationParamsFromPreset(preset);\n            $('#kobold_api-settings').find('input').prop('disabled', false);\n            $('#kobold_api-settings').css('opacity', 1.0);\n            $('#kobold_order')\n                .css('opacity', 1)\n                .sortable('enable');\n        } else {\n            kai_settings.preset_settings = 'gui';\n\n            $('#kobold_api-settings').find('input').prop('disabled', true);\n            $('#kobold_api-settings').css('opacity', 0.5);\n\n            $('#kobold_order')\n                .css('opacity', 0.5)\n                .sortable('disable');\n        }\n        saveSettingsDebounced();\n        await eventSource.emit(event_types.PRESET_CHANGED, { apiId: 'kobold', name: kai_settings.preset_settings });\n    });",
+    "replacement": "/* TavernSprint preset catalog select-koboldai begin */\n$('#settings_preset').on('change', function () {\n        const apply = async (_body, applied) => {\n        const token = catalog?.token('koboldai');\n        if ($('#settings_preset').find(':selected').val() != 'gui') {\n            kai_settings.preset_settings = $('#settings_preset').find(':selected').text();\n            const preset = koboldai_settings[koboldai_setting_names[kai_settings.preset_settings]];\n            loadKoboldSettingsFromPreset(preset);\n            setGenerationParamsFromPreset(preset);\n            $('#kobold_api-settings').find('input').prop('disabled', false);\n            $('#kobold_api-settings').css('opacity', 1.0);\n            $('#kobold_order')\n                .css('opacity', 1)\n                .sortable('enable');\n        } else {\n            kai_settings.preset_settings = 'gui';\n\n            $('#kobold_api-settings').find('input').prop('disabled', true);\n            $('#kobold_api-settings').css('opacity', 0.5);\n\n            $('#kobold_order')\n                .css('opacity', 0.5)\n                .sortable('disable');\n        }\n        saveSettingsDebounced();\n        if (catalog && !catalog.isCurrent('koboldai', token)) return;\n        applied?.();\n        await eventSource.emit(event_types.PRESET_CHANGED, { apiId: 'kobold', name: kai_settings.preset_settings });\n        };\n        const catalog = globalThis.__tavernSprintPresetCatalog;\n        return catalog ? catalog.select('koboldai', koboldai_settings[koboldai_setting_names[$('#settings_preset').find(':selected').text()]], koboldai_settings, apply) : apply();\n    });\n/* TavernSprint preset catalog select-koboldai end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/nai-settings.js",
+    "name": "select-novelai",
+    "original": "$('#settings_preset_novel').on('change', async function () {\n        nai_settings.preset_settings_novel = $('#settings_preset_novel').find(':selected').text();\n        const preset = novelai_settings[novelai_setting_names[nai_settings.preset_settings_novel]];\n        loadNovelPreset(preset);\n        saveSettingsDebounced();\n        await eventSource.emit(event_types.PRESET_CHANGED, { apiId: 'novel', name: nai_settings.preset_settings_novel });\n    });",
+    "replacement": "/* TavernSprint preset catalog select-novelai begin */\n$('#settings_preset_novel').on('change', function () {\n        const apply = async (_body, applied) => {\n        const token = catalog?.token('novelai');\n        nai_settings.preset_settings_novel = $('#settings_preset_novel').find(':selected').text();\n        const preset = novelai_settings[novelai_setting_names[nai_settings.preset_settings_novel]];\n        loadNovelPreset(preset);\n        saveSettingsDebounced();\n        if (catalog && !catalog.isCurrent('novelai', token)) return;\n        applied?.();\n        await eventSource.emit(event_types.PRESET_CHANGED, { apiId: 'novel', name: nai_settings.preset_settings_novel });\n        };\n        const catalog = globalThis.__tavernSprintPresetCatalog;\n        return catalog ? catalog.select('novelai', novelai_settings[novelai_setting_names[$('#settings_preset_novel').find(':selected').text()]], novelai_settings, apply) : apply();\n    });\n/* TavernSprint preset catalog select-novelai end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/instruct-mode.js",
+    "name": "select-instruct",
+    "original": "$('#instruct_presets').on('change', function () {\n        const name = String($(this).find(':selected').val());\n        const preset = instruct_presets.find(x => x.name === name);\n\n        if (!preset) {\n            return;\n        }\n\n        migrateInstructModeSettings(preset);\n\n        power_user.instruct.preset = String(name);\n        controls.forEach(control => {\n            if (preset[control.property] !== undefined) {\n                power_user.instruct[control.property] = preset[control.property];\n                const $element = $(`#${control.id}`);\n\n                if (control.isCheckbox) {\n                    $element.prop('checked', power_user.instruct[control.property]).trigger('input');\n                } else if ($element.is('select')) {\n                    const value = power_user.instruct[control.property];\n                    $element.val(value);\n                    $element.filter(`[value=\"${value}\"]`).prop('checked', true).trigger('input');\n                } else {\n                    $element.val(power_user.instruct[control.property]);\n                    $element.trigger('input');\n                }\n            }\n        });\n\n        if (power_user.instruct.bind_to_context) {\n            // Select matching context template\n            selectMatchingContextTemplate(name);\n        }\n\n        updateBindModelTemplatesState();\n    });",
+    "replacement": "/* TavernSprint preset catalog select-instruct begin */\n$('#instruct_presets').on('change', function () {\n        const apply = async (_body, applied) => {\n        const name = String($(this).find(':selected').val());\n        const preset = instruct_presets.find(x => x.name === name);\n\n        if (!preset) {\n            return;\n        }\n\n        migrateInstructModeSettings(preset);\n\n        power_user.instruct.preset = String(name);\n        controls.forEach(control => {\n            if (preset[control.property] !== undefined) {\n                power_user.instruct[control.property] = preset[control.property];\n                const $element = $(`#${control.id}`);\n\n                if (control.isCheckbox) {\n                    $element.prop('checked', power_user.instruct[control.property]).trigger('input');\n                } else if ($element.is('select')) {\n                    const value = power_user.instruct[control.property];\n                    $element.val(value);\n                    $element.filter(`[value=\"${value}\"]`).prop('checked', true).trigger('input');\n                } else {\n                    $element.val(power_user.instruct[control.property]);\n                    $element.trigger('input');\n                }\n            }\n        });\n\n        if (power_user.instruct.bind_to_context) {\n            // Select matching context template\n            selectMatchingContextTemplate(name);\n        }\n\n        updateBindModelTemplatesState();\n        };\n        const catalog = globalThis.__tavernSprintPresetCatalog;\n        return catalog ? catalog.select('instruct', instruct_presets.find(x => x.name === String($(this).find(':selected').val())), instruct_presets, apply) : apply();\n    });\n/* TavernSprint preset catalog select-instruct end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/power-user.js",
+    "name": "select-context",
+    "original": "$('#context_presets').on('change', function () {\n        const name = String($(this).find(':selected').text());\n        const preset = context_presets.find(x => x.name === name);\n\n        if (!preset) {\n            return;\n        }\n\n        // Migrate story string to add missing fields\n        autoFixStoryString(preset);\n\n        power_user.context.preset = name;\n\n        contextControls.forEach(control => {\n            const presetValue = preset[control.property] ?? control.defaultValue;\n\n            if (presetValue !== undefined) {\n                if (control.isGlobalSetting) {\n                    power_user[control.property] = presetValue;\n                } else {\n                    power_user.context[control.property] = presetValue;\n                }\n\n                const $element = $(`#${control.id}`);\n\n                if (control.isCheckbox) {\n                    $element\n                        .prop('checked', control.isGlobalSetting ? power_user[control.property] : power_user.context[control.property])\n                        .trigger('input');\n                } else {\n                    $element.val(control.isGlobalSetting ? power_user[control.property] : power_user.context[control.property]);\n                    $element.trigger('input');\n                }\n            }\n        });\n\n        if (power_user.instruct.bind_to_context) {\n            // Select matching instruct preset\n            for (const instruct_preset of instruct_presets) {\n                // If instruct preset matches the context template\n                if (instruct_preset.name === name) {\n                    selectInstructPreset(instruct_preset.name, { isAuto: true });\n                    break;\n                }\n            }\n        }\n\n        updateBindModelTemplatesState();\n\n        saveSettingsDebounced();\n    });",
+    "replacement": "/* TavernSprint preset catalog select-context begin */\n$('#context_presets').on('change', function () {\n        const apply = async (_body, applied) => {\n        const name = String($(this).find(':selected').text());\n        const preset = context_presets.find(x => x.name === name);\n\n        if (!preset) {\n            return;\n        }\n\n        // Migrate story string to add missing fields\n        autoFixStoryString(preset);\n\n        power_user.context.preset = name;\n\n        contextControls.forEach(control => {\n            const presetValue = preset[control.property] ?? control.defaultValue;\n\n            if (presetValue !== undefined) {\n                if (control.isGlobalSetting) {\n                    power_user[control.property] = presetValue;\n                } else {\n                    power_user.context[control.property] = presetValue;\n                }\n\n                const $element = $(`#${control.id}`);\n\n                if (control.isCheckbox) {\n                    $element\n                        .prop('checked', control.isGlobalSetting ? power_user[control.property] : power_user.context[control.property])\n                        .trigger('input');\n                } else {\n                    $element.val(control.isGlobalSetting ? power_user[control.property] : power_user.context[control.property]);\n                    $element.trigger('input');\n                }\n            }\n        });\n\n        if (power_user.instruct.bind_to_context) {\n            // Select matching instruct preset\n            for (const instruct_preset of instruct_presets) {\n                // If instruct preset matches the context template\n                if (instruct_preset.name === name) {\n                    selectInstructPreset(instruct_preset.name, { isAuto: true });\n                    break;\n                }\n            }\n        }\n\n        updateBindModelTemplatesState();\n\n        saveSettingsDebounced();\n        };\n        const catalog = globalThis.__tavernSprintPresetCatalog;\n        return catalog ? catalog.select('context', context_presets.find(x => x.name === String($(this).find(':selected').text())), context_presets, apply) : apply();\n    });\n/* TavernSprint preset catalog select-context end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/sysprompt.js",
+    "name": "select-sysprompt",
+    "original": "$select.on('change', async function () {\n        if (!power_user.sysprompt.enabled) {\n            $enabled.prop('checked', true).trigger('input');\n        }\n\n        const name = String($(this).val());\n        const prompt = system_prompts.find(p => p.name === name);\n        if (prompt) {\n            $content.val(prompt.content || '');\n            $postHistory.val(prompt.post_history || '');\n\n            if (!CSS.supports('field-sizing', 'content')) {\n                await resetScrollHeight($content);\n                await resetScrollHeight($postHistory);\n            }\n\n            power_user.sysprompt.name = name;\n            power_user.sysprompt.content = prompt.content || '';\n            power_user.sysprompt.post_history = prompt.post_history || '';\n        }\n        saveSettingsDebounced();\n    });",
+    "replacement": "/* TavernSprint preset catalog select-sysprompt begin */\n$select.on('change', function () {\n        const apply = async (_body, applied) => {\n        const token = catalog?.token('sysprompt');\n        if (!power_user.sysprompt.enabled) {\n            $enabled.prop('checked', true).trigger('input');\n        }\n\n        const name = String($(this).val());\n        const prompt = system_prompts.find(p => p.name === name);\n        if (prompt) {\n            $content.val(prompt.content || '');\n            $postHistory.val(prompt.post_history || '');\n\n            if (!CSS.supports('field-sizing', 'content')) {\n                await resetScrollHeight($content);\n                if (catalog && !catalog.isCurrent('sysprompt', token)) return;\n                await resetScrollHeight($postHistory);\n                if (catalog && !catalog.isCurrent('sysprompt', token)) return;\n            }\n\n            power_user.sysprompt.name = name;\n            power_user.sysprompt.content = prompt.content || '';\n            power_user.sysprompt.post_history = prompt.post_history || '';\n        }\n        saveSettingsDebounced();\n        };\n        const catalog = globalThis.__tavernSprintPresetCatalog;\n        return catalog ? catalog.select('sysprompt', system_prompts.find(x => x.name === String($(this).val())), system_prompts, apply) : apply();\n    });\n/* TavernSprint preset catalog select-sysprompt end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/reasoning.js",
+    "name": "select-reasoning",
+    "original": "UI.$select.on('change', async function () {\n        const name = String($(this).val());\n        const template = reasoning_templates.find(p => p.name === name);\n        if (!template) {\n            return;\n        }\n\n        UI.$prefix.val(template.prefix);\n        UI.$suffix.val(template.suffix);\n        UI.$separator.val(template.separator);\n\n        power_user.reasoning.name = name;\n        power_user.reasoning.prefix = template.prefix;\n        power_user.reasoning.suffix = template.suffix;\n        power_user.reasoning.separator = template.separator;\n\n        saveSettingsDebounced();\n    });",
+    "replacement": "/* TavernSprint preset catalog select-reasoning begin */\nUI.$select.on('change', function () {\n        const apply = async (_body, applied) => {\n        const name = String($(this).val());\n        const template = reasoning_templates.find(p => p.name === name);\n        if (!template) {\n            return;\n        }\n\n        UI.$prefix.val(template.prefix);\n        UI.$suffix.val(template.suffix);\n        UI.$separator.val(template.separator);\n\n        power_user.reasoning.name = name;\n        power_user.reasoning.prefix = template.prefix;\n        power_user.reasoning.suffix = template.suffix;\n        power_user.reasoning.separator = template.separator;\n\n        saveSettingsDebounced();\n        };\n        const catalog = globalThis.__tavernSprintPresetCatalog;\n        return catalog ? catalog.select('reasoning', reasoning_templates.find(x => x.name === String($(this).val())), reasoning_templates, apply) : apply();\n    });\n/* TavernSprint preset catalog select-reasoning end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/textgen-settings.js",
+    "name": "select-textgen",
+    "original": "$('#settings_preset_textgenerationwebui').on('change', async function () {\n        const presetName = $(this).val();\n        await selectPreset(presetName);\n        await eventSource.emit(event_types.PRESET_CHANGED, { apiId: 'textgenerationwebui', name: presetName });\n    });",
+    "replacement": "/* TavernSprint preset catalog select-textgen begin */\n$('#settings_preset_textgenerationwebui').on('change', function () {\n        const apply = async (_body, applied) => {\n        const token = catalog?.token('textgen');\n        const presetName = $(this).val();\n        await selectPreset(presetName);\n        if (catalog && !catalog.isCurrent('textgen', token)) return;\n        applied?.();\n        await eventSource.emit(event_types.PRESET_CHANGED, { apiId: 'textgenerationwebui', name: presetName });\n        };\n        const catalog = globalThis.__tavernSprintPresetCatalog;\n        return catalog ? catalog.select('textgen', textgenerationwebui_presets[textgenerationwebui_preset_names.indexOf(String($(this).val()))], textgenerationwebui_presets, apply) : apply();\n    });\n/* TavernSprint preset catalog select-textgen end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/openai.js",
+    "name": "select-openai",
+    "original": "function onSettingsPresetChange() {\n    const presetNameBefore = oai_settings.preset_settings_openai;\n\n    const presetName = $('#settings_preset_openai').find(':selected').text();\n    oai_settings.preset_settings_openai = presetName;\n\n    const preset = structuredClone(openai_settings[openai_setting_names[oai_settings.preset_settings_openai]]);\n\n    migrateChatCompletionSettings(preset);\n\n    const updateInput = (selector, value) => $(selector).val(value).trigger('input', { source: 'preset' });\n    const updateCheckbox = (selector, value) => $(selector).prop('checked', value).trigger('input', { source: 'preset' });\n\n    // Allow subscribers to alter the preset before applying deltas\n    presetApplicationPromise = eventSource.emit(event_types.OAI_PRESET_CHANGED_BEFORE, {\n        preset: preset,\n        presetName: presetName,\n        settingsToUpdate: settingsToUpdate,\n        settings: oai_settings,\n        savePreset: saveOpenAIPreset,\n        presetNameBefore: presetNameBefore,\n    }).finally(async () => {\n        if (oai_settings.bind_preset_to_connection) {\n            $('.model_custom_select').empty();\n        }\n\n        for (const [key, [selector, setting, isCheckbox, isConnection]] of Object.entries(settingsToUpdate)) {\n            if (isConnection && !oai_settings.bind_preset_to_connection) {\n                continue;\n            }\n\n            // Extensions don't need UI updates and shouldn't fallback to current settings\n            if (key === 'extensions') {\n                oai_settings.extensions = preset.extensions || {};\n                continue;\n            }\n\n            if (preset[key] !== undefined) {\n                if (isCheckbox) {\n                    updateCheckbox(selector, preset[key]);\n                } else {\n                    updateInput(selector, preset[key]);\n                }\n                oai_settings[setting] = preset[key];\n            }\n        }\n\n        // These cannot be changed via preset if unbound to connection\n        if (oai_settings.bind_preset_to_connection) {\n            $('#chat_completion_source').trigger('change');\n            $('#openrouter_providers_chat').trigger('change');\n            $('#openrouter_quantizations_chat').trigger('change');\n            $('#nanogpt_provider').trigger('change');\n        }\n\n        $('#openai_logit_bias_preset').trigger('change');\n\n        saveSettingsDebounced();\n        await eventSource.emit(event_types.OAI_PRESET_CHANGED_AFTER);\n        await eventSource.emit(event_types.PRESET_CHANGED, { apiId: 'openai', name: presetName });\n    });\n}",
+    "replacement": "/* TavernSprint preset catalog select-openai begin */\nfunction onSettingsPresetChange() {\n    const catalog = globalThis.__tavernSprintPresetCatalog;\n    if (!catalog) return tavernSprintApplyOpenaiPreset();\n    const name = $('#settings_preset_openai').find(':selected').text();\n    presetApplicationPromise = catalog.select('openai', openai_settings[openai_setting_names[name]], openai_settings, (_body, applied) => {\n        tavernSprintApplyOpenaiPreset(applied);\n        return presetApplicationPromise;\n    });\n    return presetApplicationPromise;\n}\nfunction tavernSprintApplyOpenaiPreset(applied) {\n    const catalog = globalThis.__tavernSprintPresetCatalog;\n    const token = catalog?.token('openai');\n    const presetNameBefore = oai_settings.preset_settings_openai;\n\n    const presetName = $('#settings_preset_openai').find(':selected').text();\n    oai_settings.preset_settings_openai = presetName;\n\n    const preset = structuredClone(openai_settings[openai_setting_names[oai_settings.preset_settings_openai]]);\n\n    migrateChatCompletionSettings(preset);\n\n    const updateInput = (selector, value) => $(selector).val(value).trigger('input', { source: 'preset' });\n    const updateCheckbox = (selector, value) => $(selector).prop('checked', value).trigger('input', { source: 'preset' });\n\n    // Allow subscribers to alter the preset before applying deltas\n    presetApplicationPromise = eventSource.emit(event_types.OAI_PRESET_CHANGED_BEFORE, {\n        preset: preset,\n        presetName: presetName,\n        settingsToUpdate: settingsToUpdate,\n        settings: oai_settings,\n        savePreset: saveOpenAIPreset,\n        presetNameBefore: presetNameBefore,\n    }).finally(async () => {\n        if (catalog && !catalog.isCurrent('openai', token)) return;\n        if (oai_settings.bind_preset_to_connection) {\n            $('.model_custom_select').empty();\n        }\n\n        for (const [key, [selector, setting, isCheckbox, isConnection]] of Object.entries(settingsToUpdate)) {\n            if (isConnection && !oai_settings.bind_preset_to_connection) {\n                continue;\n            }\n\n            // Extensions don't need UI updates and shouldn't fallback to current settings\n            if (key === 'extensions') {\n                oai_settings.extensions = preset.extensions || {};\n                continue;\n            }\n\n            if (preset[key] !== undefined) {\n                if (isCheckbox) {\n                    updateCheckbox(selector, preset[key]);\n                } else {\n                    updateInput(selector, preset[key]);\n                }\n                oai_settings[setting] = preset[key];\n            }\n        }\n\n        // These cannot be changed via preset if unbound to connection\n        if (oai_settings.bind_preset_to_connection) {\n            $('#chat_completion_source').trigger('change');\n            $('#openrouter_providers_chat').trigger('change');\n            $('#openrouter_quantizations_chat').trigger('change');\n            $('#nanogpt_provider').trigger('change');\n        }\n\n        $('#openai_logit_bias_preset').trigger('change');\n\n        saveSettingsDebounced();\n        applied?.();\n        await eventSource.emit(event_types.OAI_PRESET_CHANGED_AFTER);\n        if (catalog && !catalog.isCurrent('openai', token)) return;\n        await eventSource.emit(event_types.PRESET_CHANGED, { apiId: 'openai', name: presetName });\n    });\n}\n/* TavernSprint preset catalog select-openai end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/preset-manager.js",
+    "name": "manager-async",
+    "original": "    getCompletionPresetByName(name) {",
+    "replacement": "/* TavernSprint preset catalog manager-async begin */\n    async getCompletionPresetByNameAsync(name) {\n        const catalog = globalThis.__tavernSprintPresetCatalog;\n        catalog?.assertActive();\n        const preset = catalog ? await catalog.byName(this, name) : this.getCompletionPresetByName(name);\n        catalog?.assertActive();\n        return preset;\n    }\n\n    getCompletionPresetByName(name) {\n/* TavernSprint preset catalog manager-async end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/preset-manager.js",
+    "name": "manager-sync",
+    "original": "        // if the preset isn't found, returns undefined\n        return preset;",
+    "replacement": "/* TavernSprint preset catalog manager-sync begin */\n        if (globalThis.__tavernSprintPresetCatalog?.isDeclaration(preset)) {\n            throw new Error('This preset is unloaded; use getCompletionPresetByNameAsync in on-demand mode.');\n        }\n        // if the preset isn't found, returns undefined\n        return preset;\n/* TavernSprint preset catalog manager-sync end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/preset-manager.js",
+    "name": "manager-wait",
+    "original": "        $(this.select).val(value).trigger('change');\n        if (this.apiId === 'openai') {",
+    "replacement": "/* TavernSprint preset catalog manager-wait begin */\n        $(this.select).val(value).trigger('change');\n        const tavernSprintManagerWaitCatalog = globalThis.__tavernSprintPresetCatalog;\n        if (tavernSprintManagerWaitCatalog) {\n            tavernSprintManagerWaitCatalog.assertActive();\n            await tavernSprintManagerWaitCatalog.wait(this.apiId);\n            tavernSprintManagerWaitCatalog.assertActive();\n        }\n        if (this.apiId === 'openai') {\n/* TavernSprint preset catalog manager-wait end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/preset-manager.js",
+    "name": "extension-async",
+    "original": "    readPresetExtensionField({ name, path }) {",
+    "replacement": "/* TavernSprint preset catalog extension-async begin */\n    async readPresetExtensionFieldAsync({ name, path }) {\n        const catalog = globalThis.__tavernSprintPresetCatalog;\n        catalog?.assertActive();\n        if (!catalog || !name || name === this.getSelectedPresetName()) return this.readPresetExtensionField({ name, path });\n        const preset = await this.getCompletionPresetByNameAsync(name);\n        catalog?.assertActive();\n        if (!preset) return null;\n        const extensions = ensurePlainObject(preset.extensions || {});\n        return path ? lodash.get(extensions, path, null) : extensions;\n    }\n\n    readPresetExtensionField({ name, path }) {\n/* TavernSprint preset catalog extension-async end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/preset-manager.js",
+    "name": "extension-edit",
+    "original": "    async writePresetExtensionField({ name, path, value }) {",
+    "replacement": "/* TavernSprint preset catalog extension-edit begin */\n    async writePresetExtensionField(options) {\n        const catalog = globalThis.__tavernSprintPresetCatalog;\n        if (!catalog) return this.tavernSprintWritePresetExtensionField(options);\n        const name = options.name || this.getSelectedPresetName();\n        return catalog.edit(this, name, () => this.tavernSprintWritePresetExtensionField(options));\n    }\n\n    async tavernSprintWritePresetExtensionField({ name, path, value }) {\n        const catalog = globalThis.__tavernSprintPresetCatalog;\n        catalog?.assertActive();\n/* TavernSprint preset catalog extension-edit end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/preset-manager.js",
+    "name": "extension-write",
+    "original": "        // Also update the preset by name\n        const preset = this.getCompletionPresetByName(presetName);",
+    "replacement": "/* TavernSprint preset catalog extension-write begin */\n        catalog?.assertActive();\n        // Also update the preset by name\n        const preset = await this.getCompletionPresetByNameAsync(presetName);\n        catalog?.assertActive();\n/* TavernSprint preset catalog extension-write end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/preset-manager.js",
+    "name": "manager-track",
+    "original": "    updateList(name, preset) {\n        const { presets, preset_names } = this.getPresetList();",
+    "replacement": "/* TavernSprint preset catalog manager-track begin */\n    updateList(name, preset) {\n        const { presets, preset_names } = this.getPresetList();\n        globalThis.__tavernSprintPresetCatalog?.track(preset, presets, this.apiId, name);\n/* TavernSprint preset catalog manager-track end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/preset-manager.js",
+    "name": "manager-saved",
+    "original": "        const data = await response.json();\n        name = data.name;",
+    "replacement": "/* TavernSprint preset catalog manager-saved begin */\n        const data = await response.json();\n        name = data.name;\n        globalThis.__tavernSprintPresetCatalog?.recordSaved({ apiId: this.apiId, name, preset });\n/* TavernSprint preset catalog manager-saved end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/custom-request.js",
+    "name": "custom-21",
+    "original": "instructPreset = instructPresetManager?.getCompletionPresetByName(instructName);",
+    "replacement": "/* TavernSprint preset catalog custom-21 begin */\ninstructPreset = await instructPresetManager?.getCompletionPresetByNameAsync(instructName);\n/* TavernSprint preset catalog custom-21 end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/custom-request.js",
+    "name": "custom-22",
+    "original": "const preset = presetManager.getCompletionPresetByName(presetName);",
+    "replacement": "/* TavernSprint preset catalog custom-22 begin */\nconst preset = await presetManager.getCompletionPresetByNameAsync(presetName);\n/* TavernSprint preset catalog custom-22 end */",
+    "count": 2
+  },
+  {
+    "file": "public/scripts/custom-request.js",
+    "name": "construct-prompt-async",
+    "original": "    static constructPrompt(prompt, instructPreset, instructSettings) {",
+    "replacement": "/* TavernSprint preset catalog construct-prompt-async begin */\n    static async constructPromptAsync(prompt, instructPreset, instructSettings) {\n        const catalog = globalThis.__tavernSprintPresetCatalog;\n        catalog?.assertActive();\n        if (typeof instructPreset === 'string') {\n            const manager = getPresetManager('instruct');\n            instructPreset = await manager?.getCompletionPresetByNameAsync(instructPreset);\n            catalog?.assertActive();\n        }\n        return this.constructPrompt(prompt, instructPreset, instructSettings);\n    }\n\n    static constructPrompt(prompt, instructPreset, instructSettings) {\n/* TavernSprint preset catalog construct-prompt-async end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/extensions/shared.js",
+    "name": "connection-construct-prompt-async",
+    "original": "    static constructPrompt(prompt, profileId, instructSettings = null) {",
+    "replacement": "/* TavernSprint preset catalog connection-construct-prompt-async begin */\n    static async constructPromptAsync(prompt, profileId, instructSettings = null) {\n        const catalog = globalThis.__tavernSprintPresetCatalog;\n        catalog?.assertActive();\n        const context = SillyTavern.getContext();\n        const profile = this.getProfile(profileId);\n        const selectedApiMap = this.validateProfile(profile);\n        if (selectedApiMap.selected === 'textgenerationwebui') {\n            if (!selectedApiMap.type) throw new Error(`API type ${selectedApiMap.selected} does not support text completions`);\n            const result = await context.TextCompletionService.constructPromptAsync(prompt, profile.instruct, instructSettings);\n            catalog?.assertActive();\n            return result;\n        }\n        return this.constructPrompt(prompt, profileId, instructSettings);\n    }\n\n    static constructPrompt(prompt, profileId, instructSettings = null) {\n/* TavernSprint preset catalog connection-construct-prompt-async end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/custom-request.js",
+    "name": "request-lifetime-text",
+    "original": "    static async processRequest(requestData, options = {}, extractData = true, signal = null) {",
+    "replacement": "/* TavernSprint preset catalog request-lifetime-text begin */\n    static async processRequest(requestData, options = {}, extractData = true, signal = null) {\n        const catalog = globalThis.__tavernSprintPresetCatalog;\n        catalog?.assertActive();\n/* TavernSprint preset catalog request-lifetime-text end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/custom-request.js",
+    "name": "request-lifetime-chat",
+    "original": "    static async processRequest(requestData, options, extractData = true, signal = null) {",
+    "replacement": "/* TavernSprint preset catalog request-lifetime-chat begin */\n    static async processRequest(requestData, options, extractData = true, signal = null) {\n        const catalog = globalThis.__tavernSprintPresetCatalog;\n        catalog?.assertActive();\n/* TavernSprint preset catalog request-lifetime-chat end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/custom-request.js",
+    "name": "request-instruct-active",
+    "original": "                if (instructPreset) {",
+    "replacement": "/* TavernSprint preset catalog request-instruct-active begin */\n                catalog?.assertActive();\n                if (instructPreset) {\n/* TavernSprint preset catalog request-instruct-active end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/custom-request.js",
+    "name": "request-preset-active",
+    "original": "                if (preset) {",
+    "replacement": "/* TavernSprint preset catalog request-preset-active begin */\n                catalog?.assertActive();\n                if (preset) {\n/* TavernSprint preset catalog request-preset-active end */",
+    "count": 2
+  },
+  {
+    "file": "public/scripts/custom-request.js",
+    "name": "request-text-send-active",
+    "original": "        const response = await this.sendRequest(requestData, extractData, signal);",
+    "replacement": "/* TavernSprint preset catalog request-text-send-active begin */\n        catalog?.assertActive();\n        const response = await this.sendRequest(requestData, extractData, signal);\n        catalog?.assertActive();\n/* TavernSprint preset catalog request-text-send-active end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/custom-request.js",
+    "name": "request-chat-send-active",
+    "original": "        return await this.sendRequest(requestData, extractData, signal);",
+    "replacement": "/* TavernSprint preset catalog request-chat-send-active begin */\n        catalog?.assertActive();\n        const response = await this.sendRequest(requestData, extractData, signal);\n        catalog?.assertActive();\n        return response;\n/* TavernSprint preset catalog request-chat-send-active end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/openai.js",
+    "name": "export-openai",
+    "original": "async function onExportPresetClick() {",
+    "replacement": "/* TavernSprint preset catalog export-openai begin */\nasync function onExportPresetClick() {\n    const tavernSprintExportOpenaiCatalog = tavernSprintCatalog;\n    if (tavernSprintExportOpenaiCatalog) {\n        tavernSprintExportOpenaiCatalog.assertActive();\n        await tavernSprintExportOpenaiCatalog.wait('openai');\n        tavernSprintExportOpenaiCatalog.assertActive();\n    }\n    if (tavernSprintExportOpenaiCatalog) {\n        tavernSprintExportOpenaiCatalog.assertActive();\n        await tavernSprintExportOpenaiCatalog.hydrate(openai_settings[openai_setting_names[oai_settings.preset_settings_openai]], openai_settings);\n        tavernSprintExportOpenaiCatalog.assertActive();\n    }\n/* TavernSprint preset catalog export-openai end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/openai.js",
+    "name": "save-openai",
+    "original": "            Object.assign(openai_settings[value], presetBody);",
+    "replacement": "/* TavernSprint preset catalog save-openai begin */\n            const tavernSprintSaveOpenaiCatalog = tavernSprintCatalog;\n            if (tavernSprintSaveOpenaiCatalog) {\n                tavernSprintSaveOpenaiCatalog.assertActive();\n                await tavernSprintSaveOpenaiCatalog.hydrate(openai_settings[value], openai_settings);\n                tavernSprintSaveOpenaiCatalog.assertActive();\n            }\n            Object.assign(openai_settings[value], presetBody);\n            globalThis.__tavernSprintPresetCatalog?.recordSaved({ apiId: 'openai', name: data.name, preset: presetBody });\n/* TavernSprint preset catalog save-openai end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/openai.js",
+    "name": "import-openai",
+    "original": "\n        Object.assign(openai_settings[value], presetBody);",
+    "replacement": "/* TavernSprint preset catalog import-openai begin */\n\n        const tavernSprintImportOpenaiCatalog = tavernSprintCatalog;\n        if (tavernSprintImportOpenaiCatalog) {\n            tavernSprintImportOpenaiCatalog.assertActive();\n            await tavernSprintImportOpenaiCatalog.hydrate(openai_settings[value], openai_settings);\n            tavernSprintImportOpenaiCatalog.assertActive();\n        }\n        Object.assign(openai_settings[value], presetBody);\n        globalThis.__tavernSprintPresetCatalog?.recordSaved({ apiId: 'openai', name: data.name, preset: presetBody });\n/* TavernSprint preset catalog import-openai end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/openai.js",
+    "name": "new-openai",
+    "original": "openai_settings.push(presetBody);",
+    "replacement": "/* TavernSprint preset catalog new-openai begin */\nopenai_settings.push(presetBody);\n            globalThis.__tavernSprintPresetCatalog?.track(presetBody, openai_settings, 'openai', data.name);\n/* TavernSprint preset catalog new-openai end */",
+    "count": 2
+  },
+  {
+    "file": "public/scripts/sysprompt.js",
+    "name": "migrate-sysprompt",
+    "original": "        const prompt = String(power_user.instruct.system_prompt);\n        delete power_user.instruct.system_prompt;\n        power_user.sysprompt.enabled = power_user.instruct.enabled;\n        power_user.sysprompt.content = prompt;\n        power_user.sysprompt.post_history = '';\n\n        const existingPromptName = system_prompts.find(x => x.content === prompt)?.name;",
+    "replacement": "/* TavernSprint preset catalog migrate-sysprompt begin */\n        const prompt = String(power_user.instruct.system_prompt);\n        const catalog = globalThis.__tavernSprintPresetCatalog;\n        catalog?.assertActive();\n        const existingPromptName = catalog ? await catalog.findContent(system_prompts, prompt) : system_prompts.find(x => x.content === prompt)?.name;\n        catalog?.assertActive();\n        delete power_user.instruct.system_prompt;\n        power_user.sysprompt.enabled = power_user.instruct.enabled;\n        power_user.sysprompt.content = prompt;\n        power_user.sysprompt.post_history = '';\n/* TavernSprint preset catalog migrate-sysprompt end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/sysprompt.js",
+    "name": "migrate-instruct-prompt",
+    "original": "const existingName = system_prompts.find(x => x.content === template.system_prompt)?.name;",
+    "replacement": "/* TavernSprint preset catalog migrate-instruct-prompt begin */\nconst catalog = globalThis.__tavernSprintPresetCatalog;\n        catalog?.assertActive();\n        const existingName = catalog ? await catalog.findContent(system_prompts, template.system_prompt) : system_prompts.find(x => x.content === template.system_prompt)?.name;\n        catalog?.assertActive();\n/* TavernSprint preset catalog migrate-instruct-prompt end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/reasoning.js",
+    "name": "migrate-reasoning",
+    "original": "        const defaultTemplate = reasoning_templates.find(p => p.name === DEFAULT_REASONING_TEMPLATE);",
+    "replacement": "/* TavernSprint preset catalog migrate-reasoning begin */\n        const declaration = reasoning_templates.find(p => p.name === DEFAULT_REASONING_TEMPLATE);\n        const catalog = globalThis.__tavernSprintPresetCatalog;\n        catalog?.assertActive();\n        const defaultTemplate = catalog ? await catalog.read(declaration, reasoning_templates) : declaration;\n        catalog?.assertActive();\n/* TavernSprint preset catalog migrate-reasoning end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/reasoning.js",
+    "name": "reasoning-async",
+    "original": "export function getReasoningTemplateByName(name) {",
+    "replacement": "/* TavernSprint preset catalog reasoning-async begin */\nexport async function getReasoningTemplateByNameAsync(name) {\n    const catalog = globalThis.__tavernSprintPresetCatalog;\n    catalog?.assertActive();\n    const value = reasoning_templates.find(p => p.name === name);\n    if (!value) throw new Error(`Unknown reasoning template name: \"${name}\"`);\n    const preset = catalog ? await catalog.read(value, reasoning_templates) : value;\n    catalog?.assertActive();\n    return preset;\n}\n\nexport function getReasoningTemplateByName(name) {\n/* TavernSprint preset catalog reasoning-async end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/reasoning.js",
+    "name": "reasoning-sync",
+    "original": "    if (!template) throw new Error(`Unknown reasoning template name: \"${name}\"`);",
+    "replacement": "/* TavernSprint preset catalog reasoning-sync begin */\n    if (!template) throw new Error(`Unknown reasoning template name: \"${name}\"`);\n    if (globalThis.__tavernSprintPresetCatalog?.isDeclaration(template)) throw new Error('Use getReasoningTemplateByNameAsync for unloaded templates.');\n/* TavernSprint preset catalog reasoning-sync end */",
+    "count": 1
+  },
+  {
+    "file": "public/script.js",
+    "name": "generate-barrier",
+    "original": "export async function Generate(type, { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, jsonSchema = null, depth = 0 } = {}, dryRun = false) {",
+    "replacement": "/* TavernSprint preset catalog generate-barrier begin */\nexport async function Generate(type, { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, jsonSchema = null, depth = 0 } = {}, dryRun = false) {\n    const tavernSprintGenerateBarrierCatalog = globalThis.__tavernSprintPresetCatalog;\n    if (tavernSprintGenerateBarrierCatalog) {\n        tavernSprintGenerateBarrierCatalog.assertActive();\n        await tavernSprintGenerateBarrierCatalog.barrier();\n        tavernSprintGenerateBarrierCatalog.assertActive();\n    }\n/* TavernSprint preset catalog generate-barrier end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/slash-commands/SlashCommandClosure.js",
+    "name": "slash-barrier",
+    "original": "                    this.scope.pipe = await executor.command.callback(args, value ?? '');",
+    "replacement": "/* TavernSprint preset catalog slash-barrier begin */\n                    const tavernSprintSlashBarrierCatalog = globalThis.__tavernSprintPresetCatalog;\n                    if (tavernSprintSlashBarrierCatalog) {\n                        tavernSprintSlashBarrierCatalog.assertActive();\n                        await tavernSprintSlashBarrierCatalog.barrier();\n                        tavernSprintSlashBarrierCatalog.assertActive();\n                    }\n                    const tavernSprintCommandResult = await executor.command.callback(args, value ?? '');\n                    tavernSprintSlashBarrierCatalog?.assertActive();\n                    this.scope.pipe = tavernSprintCommandResult;\n                    if (tavernSprintSlashBarrierCatalog) {\n                        tavernSprintSlashBarrierCatalog.assertActive();\n                        await tavernSprintSlashBarrierCatalog.barrier();\n                        tavernSprintSlashBarrierCatalog.assertActive();\n                    }\n/* TavernSprint preset catalog slash-barrier end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/textgen-settings.js",
+    "name": "model-barrier",
+    "original": "        const autoSelected = autoSelectInstructPreset(online_status);",
+    "replacement": "/* TavernSprint preset catalog model-barrier begin */\n        const autoSelected = autoSelectInstructPreset(online_status);\n        const tavernSprintModelBarrierCatalog = globalThis.__tavernSprintPresetCatalog;\n        if (tavernSprintModelBarrierCatalog) {\n            tavernSprintModelBarrierCatalog.assertActive();\n            await tavernSprintModelBarrierCatalog.barrier();\n            tavernSprintModelBarrierCatalog.assertActive();\n        }\n/* TavernSprint preset catalog model-barrier end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/preset-manager.js",
+    "name": "save-lifetime",
+    "original": "    async savePreset(name, settings, { skipUpdate = false } = {}) {",
+    "replacement": "/* TavernSprint preset catalog save-lifetime begin */\n    async savePreset(name, settings, { skipUpdate = false } = {}) {\n        const tavernSprintCatalog = globalThis.__tavernSprintPresetCatalog;\n        tavernSprintCatalog?.assertActive();\n/* TavernSprint preset catalog save-lifetime end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/preset-manager.js",
+    "name": "save-before-request",
+    "original": "        const response = await fetch('/api/presets/save', {",
+    "replacement": "/* TavernSprint preset catalog save-before-request begin */\n        tavernSprintCatalog?.assertActive();\n        const response = await fetch('/api/presets/save', {\n/* TavernSprint preset catalog save-before-request end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/preset-manager.js",
+    "name": "save-response-lifetime",
+    "original": "        name = data.name;",
+    "replacement": "/* TavernSprint preset catalog save-response-lifetime begin */\n        tavernSprintCatalog?.assertActive();\n        name = data.name;\n/* TavernSprint preset catalog save-response-lifetime end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/preset-manager.js",
+    "name": "update-wait",
+    "original": "    async updatePreset(option = { skipUpdate: false }) {",
+    "replacement": "/* TavernSprint preset catalog update-wait begin */\n    async updatePreset(option = { skipUpdate: false }) {\n        const tavernSprintUpdateWaitCatalog = globalThis.__tavernSprintPresetCatalog;\n        if (tavernSprintUpdateWaitCatalog) {\n            tavernSprintUpdateWaitCatalog.assertActive();\n            await tavernSprintUpdateWaitCatalog.wait(this.apiId);\n            tavernSprintUpdateWaitCatalog.assertActive();\n        }\n/* TavernSprint preset catalog update-wait end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/preset-manager.js",
+    "name": "save-as-wait",
+    "original": "    async savePresetAs() {",
+    "replacement": "/* TavernSprint preset catalog save-as-wait begin */\n    async savePresetAs() {\n        const tavernSprintSaveAsWaitCatalog = globalThis.__tavernSprintPresetCatalog;\n        if (tavernSprintSaveAsWaitCatalog) {\n            tavernSprintSaveAsWaitCatalog.assertActive();\n            await tavernSprintSaveAsWaitCatalog.wait(this.apiId);\n            tavernSprintSaveAsWaitCatalog.assertActive();\n        }\n/* TavernSprint preset catalog save-as-wait end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/preset-manager.js",
+    "name": "delete-wait",
+    "original": "    async deletePreset(name) {",
+    "replacement": "/* TavernSprint preset catalog delete-wait begin */\n    async deletePreset(name) {\n        const tavernSprintDeleteWaitCatalog = globalThis.__tavernSprintPresetCatalog;\n        if (tavernSprintDeleteWaitCatalog) {\n            tavernSprintDeleteWaitCatalog.assertActive();\n            await tavernSprintDeleteWaitCatalog.wait(this.apiId);\n            tavernSprintDeleteWaitCatalog.assertActive();\n        }\n/* TavernSprint preset catalog delete-wait end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/preset-manager.js",
+    "name": "export-current-wait",
+    "original": "    $(document).on('click', '[data-preset-manager-export]', async function () {",
+    "replacement": "/* TavernSprint preset catalog export-current-wait begin */\n    $(document).on('click', '[data-preset-manager-export]', async function () {\n        const tavernSprintExportCurrentWaitCatalog = globalThis.__tavernSprintPresetCatalog;\n        if (tavernSprintExportCurrentWaitCatalog) {\n            tavernSprintExportCurrentWaitCatalog.assertActive();\n            await tavernSprintExportCurrentWaitCatalog.barrier();\n            tavernSprintExportCurrentWaitCatalog.assertActive();\n        }\n/* TavernSprint preset catalog export-current-wait end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/openai.js",
+    "name": "save-lifetime",
+    "original": "async function saveOpenAIPreset(name, settings, triggerUi = true) {",
+    "replacement": "/* TavernSprint preset catalog save-lifetime begin */\nasync function saveOpenAIPreset(name, settings, triggerUi = true) {\n    const tavernSprintCatalog = globalThis.__tavernSprintPresetCatalog;\n    tavernSprintCatalog?.assertActive();\n/* TavernSprint preset catalog save-lifetime end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/openai.js",
+    "name": "import-lifetime",
+    "original": "async function onPresetImportFileChange(e) {",
+    "replacement": "/* TavernSprint preset catalog import-lifetime begin */\nasync function onPresetImportFileChange(e) {\n    const tavernSprintCatalog = globalThis.__tavernSprintPresetCatalog;\n    tavernSprintCatalog?.assertActive();\n/* TavernSprint preset catalog import-lifetime end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/openai.js",
+    "name": "export-lifetime",
+    "original": "async function onExportPresetClick() {",
+    "replacement": "/* TavernSprint preset catalog export-lifetime begin */\nasync function onExportPresetClick() {\n    const tavernSprintCatalog = globalThis.__tavernSprintPresetCatalog;\n    tavernSprintCatalog?.assertActive();\n/* TavernSprint preset catalog export-lifetime end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/openai.js",
+    "name": "delete-lifetime",
+    "original": "async function onDeletePresetClick() {",
+    "replacement": "/* TavernSprint preset catalog delete-lifetime begin */\nasync function onDeletePresetClick() {\n    const tavernSprintCatalog = globalThis.__tavernSprintPresetCatalog;\n    tavernSprintCatalog?.assertActive();\n/* TavernSprint preset catalog delete-lifetime end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/openai.js",
+    "name": "openai-before-save",
+    "original": "    const savePresetSettings = await fetch('/api/presets/save', {",
+    "replacement": "/* TavernSprint preset catalog openai-before-save begin */\n    tavernSprintCatalog?.assertActive();\n    const savePresetSettings = await fetch('/api/presets/save', {\n/* TavernSprint preset catalog openai-before-save end */",
+    "count": 2
+  },
+  {
+    "file": "public/scripts/openai.js",
+    "name": "openai-save-response",
+    "original": "const data = await savePresetSettings.json();",
+    "replacement": "/* TavernSprint preset catalog openai-save-response begin */\nconst data = await savePresetSettings.json();\n    tavernSprintCatalog?.assertActive();\n/* TavernSprint preset catalog openai-save-response end */",
+    "count": 2
+  },
+  {
+    "file": "public/scripts/openai.js",
+    "name": "openai-export-ready",
+    "original": "    const presetJsonString = JSON.stringify(preset, null, 4);",
+    "replacement": "/* TavernSprint preset catalog openai-export-ready begin */\n    tavernSprintCatalog?.assertActive();\n    const presetJsonString = JSON.stringify(preset, null, 4);\n/* TavernSprint preset catalog openai-export-ready end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/openai.js",
+    "name": "openai-delete-confirm",
+    "original": "    const nameToDelete = oai_settings.preset_settings_openai;",
+    "replacement": "/* TavernSprint preset catalog openai-delete-confirm begin */\n    if (tavernSprintCatalog) await tavernSprintCatalog.wait('openai');\n    tavernSprintCatalog?.assertActive();\n    const nameToDelete = oai_settings.preset_settings_openai;\n/* TavernSprint preset catalog openai-delete-confirm end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/openai.js",
+    "name": "openai-delete-save",
+    "original": "    if (!response.ok) {\n        toastr.warning(t`Preset was not deleted from server`);",
+    "replacement": "/* TavernSprint preset catalog openai-delete-save begin */\n    tavernSprintCatalog?.assertActive();\n    if (!response.ok) {\n        toastr.warning(t`Preset was not deleted from server`);\n/* TavernSprint preset catalog openai-delete-save end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/openai.js",
+    "name": "openai-new-wait",
+    "original": "async function onNewPresetClick() {",
+    "replacement": "/* TavernSprint preset catalog openai-new-wait begin */\nasync function onNewPresetClick() {\n    const tavernSprintOpenaiNewWaitCatalog = globalThis.__tavernSprintPresetCatalog;\n    if (tavernSprintOpenaiNewWaitCatalog) {\n        tavernSprintOpenaiNewWaitCatalog.assertActive();\n        await tavernSprintOpenaiNewWaitCatalog.wait('openai');\n        tavernSprintOpenaiNewWaitCatalog.assertActive();\n    }\n/* TavernSprint preset catalog openai-new-wait end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/openai.js",
+    "name": "openai-update-wait",
+    "original": "    $('#update_oai_preset').on('click', async function () {",
+    "replacement": "/* TavernSprint preset catalog openai-update-wait begin */\n    $('#update_oai_preset').on('click', async function () {\n        const tavernSprintOpenaiUpdateWaitCatalog = globalThis.__tavernSprintPresetCatalog;\n        if (tavernSprintOpenaiUpdateWaitCatalog) {\n            tavernSprintOpenaiUpdateWaitCatalog.assertActive();\n            await tavernSprintOpenaiUpdateWaitCatalog.wait('openai');\n            tavernSprintOpenaiUpdateWaitCatalog.assertActive();\n        }\n/* TavernSprint preset catalog openai-update-wait end */",
+    "count": 1
+  },
+  {
+    "file": "public/scripts/preset-manager.js",
+    "name": "chat-auto-wait",
+    "original": "        presetManager.selectPreset(preset);",
+    "replacement": "/* TavernSprint preset catalog chat-auto-wait begin */\n        if (globalThis.__tavernSprintPresetCatalog) return presetManager.selectPreset(preset);\n        presetManager.selectPreset(preset);\n/* TavernSprint preset catalog chat-auto-wait end */",
+    "count": 1
+  },
+  {
+    "file": "public/script.js",
+    "name": "effective-current-pin",
+    "original": "        await loadPowerUserSettings(settings, data);",
+    "replacement": "/* TavernSprint preset catalog effective-current-pin begin */\n        await loadPowerUserSettings(settings, data);\n        const tavernSprintEffectiveCurrentPinCatalog = globalThis.__tavernSprintPresetCatalog;\n        if (tavernSprintEffectiveCurrentPinCatalog) {\n            tavernSprintEffectiveCurrentPinCatalog.assertActive();\n            await tavernSprintEffectiveCurrentPinCatalog.pinCurrent(getPresetManager);\n            tavernSprintEffectiveCurrentPinCatalog.assertActive();\n        }\n/* TavernSprint preset catalog effective-current-pin end */",
+    "count": 1
+  }
+]

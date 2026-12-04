@@ -1,0 +1,24 @@
+{
+  "name": "tavern-sprint",
+  "version": "0.1.1",
+  "description": "酒馆性能优化 · TavernSprint",
+  "type": "module",
+  "main": "server/index.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "uninstall": "node tools/uninstall.js"
+  },
+  "dependencies": {
+    "es-module-lexer": "^1.7.0"
+  },
+  "devDependencies": {
+    "chevrotain": "11.2.0",
+    "fuse.js": "7.1.0",
+    "jsdom": "^26.1.0",
+    "sortablejs": "1.14.0"
+  },
+  "license": "AGPL-3.0-only"
+}
