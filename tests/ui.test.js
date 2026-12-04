@@ -6,6 +6,9 @@ import * as features from '../shared/features.js';
 import * as config from '../frontend/config.js';
 import * as runtime from '../frontend/runtime.js';
 import * as updates from '../frontend/updates.js';
+import { createCachePanel } from '../frontend/cache-panel.js';
+import { createCdnPanel } from '../frontend/cdn-panel.js';
+import { createDiagnostics } from '../frontend/diagnostics.js';
 import { cacheCapability } from '../frontend/cache-capabilities.js';
 import { createConnectionMonitor } from '../frontend/connection.js';
 import { applyStartupOwnership, reconcileCharacterOwnership, reconcileSettingsOwnership, settingsOwnershipTarget } from '../frontend/startup.js';
@@ -33,11 +36,11 @@ async function mount({ compression, providers = {}, bridge, early = true, fastCo
         }
     } } : {};
     if (legacyNative) { w.__native.saveSettings = () => w.__nativeSave(); w.__nativeSave = w.__native.tavernSprintSaveSettingsConfirmed.bind(null, new AbortController().signal); delete w.__native.tavernSprintSaveSettingsConfirmed; }
-    w.__testDeps={cacheCapability:(name,capability)=>cacheCapability(name,capability,w),createConnectionMonitor,...features,...config,...runtime,...updates,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,settingsOwnershipTarget,installRuntime: options => runtime.installRuntime({...options,globals:w,document:w.document})};
+    w.__testDeps={createCachePanel,createCdnPanel,createCacheManager:()=>({summary:async()=>({categories:[],entries:0,bytes:0}),dispose(){}}),createDiagnostics: options => createDiagnostics({...options,globals:w}),cacheCapability:(name,capability)=>cacheCapability(name,capability,w),createConnectionMonitor,...features,...config,...runtime,...updates,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,settingsOwnershipTarget,installRuntime: options => runtime.installRuntime({...options,globals:w,document:w.document})};
     w.__registry={findExtension:()=>null,getExtensionManifest:()=>null,extensionTypes:{'third-party/tavern-sprint':'local'}};
     let source=await fs.readFile(new URL('../frontend/index.js',import.meta.url),'utf8');
     source=source.replace(/^import .+;\n/gm,'').replace("await import('/scripts/extensions.js')",'globalThis.__registry').replace("await import('/script.js')", 'globalThis.__native').replaceAll('import.meta.url', '"http://localhost/scripts/extensions/third-party/tavern-sprint/frontend/index.js"');
-    await w.eval(`(async()=>{const {cacheCapability,createConnectionMonitor,FEATURES,defaultProviders,normalizeProviders,providerOptions,featureStatus,extensionUpdateTarget,createUpdateClient,waitForUpdateReadiness,detectCapabilities,installRuntime,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,settingsOwnershipTarget}=globalThis.__testDeps;\n${source}\n})()`);
+    await w.eval(`(async()=>{const {createCachePanel,createCdnPanel,createCacheManager,createDiagnostics,statusTone,cacheCapability,createConnectionMonitor,FEATURES,defaultProviders,normalizeProviders,providerOptions,featureStatus,extensionUpdateTarget,createUpdateClient,waitForUpdateReadiness,detectCapabilities,installRuntime,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,settingsOwnershipTarget}=globalThis.__testDeps;\n${source}\n})()`);
     return {w,calls,listeners,context,toasts,runIdle:()=>idle.shift()?.(),dispose:()=>dom.window.close()};
 }
 const flush = () => new Promise(resolve=>setImmediate(resolve));
@@ -447,8 +450,8 @@ test('a missing Git error discovered during manual checking refreshes availabili
 
 test('section navigation preserves unsaved provider choices and supports keyboard focus', async t => {
     const env = await mount(); t.after(env.dispose);
-    const tabs = [...env.w.document.querySelectorAll('[role="tab"]')];
-    assert.equal(tabs.length, 3);
+    const tabs = [...env.w.document.querySelectorAll('.ts-tabs [role="tab"]')];
+    assert.equal(tabs.length, 4);
     const select = env.w.document.querySelector('#ts-readCoalescing'); select.value = 'native';
     tabs[1].click();
     assert.equal(env.w.document.querySelector('#ts-panel-cache').hidden, false);
@@ -499,4 +502,54 @@ test('asynchronous worker failure disables only cache controls and retains unrel
     const select=w.document.querySelector('#ts-assetCache');select.value='tavern';w.document.querySelector('#ts-corePreload').value='native';
     w.__tavernSprintAssetCache.snapshot=()=>({supported:false,active:false,reason:'Other Service Worker'});w.dispatchEvent(new w.Event('tavern-sprint:asset-cache-status'));
     assert.equal(select.querySelector('option[value=tavern]').disabled,true);assert.equal(select.value,'native');assert.equal(w.document.querySelector('#ts-corePreload').value,'native');env.dispose();
+});
+
+test('runtime details have a fourth tab and a separate raw JSON view', async () => {
+    const env = await mount();
+    const doc = env.w.document;
+    assert.equal(doc.querySelector('#ts-tab-cache').textContent.trim(),'缓存管理');
+    assert.ok(doc.querySelector('#ts-tab-runtime'));
+    doc.querySelector('.ts-diagnostics').click(); await flush();
+    assert.equal(doc.querySelector('#ts-panel-runtime').hidden,false);
+    assert.ok(doc.querySelector('.ts-diagnostic-overview dl'));
+    assert.equal(doc.querySelector('.ts-diagnostic-json').hidden,true);
+    doc.querySelector('[data-diagnostic-view="json"]').click();
+    assert.equal(doc.querySelector('.ts-diagnostic-json').hidden,false);
+    env.dispose();
+});
+
+test('draft changes do not replace the current runtime state', async () => {
+    const env = await mount();
+    const select = env.w.document.querySelector('#ts-readCoalescing');
+    select.value = 'native'; select.dispatchEvent(new env.w.Event('change',{bubbles:true}));
+    assert.match(select.parentElement.querySelector('.ts-feature-draft').textContent,/尚未保存/);
+    assert.doesNotMatch(select.parentElement.querySelector('.ts-feature-status').textContent,/尚未保存/);
+    env.dispose();
+});
+
+test('cache inventory precedes one collapsed cache-feature disclosure',async t=>{
+    const env=await mount();t.after(env.dispose);const doc=env.w.document;
+    const area=doc.querySelector('#ts-panel-cache'),disclosure=area.querySelector('details.ts-cache-switches');
+    assert.ok(disclosure);assert.equal(disclosure.open,false);assert.equal(disclosure.querySelector('summary').textContent,'缓存功能开关');
+    assert.ok(disclosure.querySelector('.ts-cache-features'));
+    const inventory=area.querySelector('.ts-cache-inventory');assert.ok(inventory.compareDocumentPosition(disclosure)&env.w.Node.DOCUMENT_POSITION_FOLLOWING);
+    assert.ok(disclosure.compareDocumentPosition(area.querySelector('.ts-cdn'))&env.w.Node.DOCUMENT_POSITION_FOLLOWING);
+    doc.querySelector('#ts-tab-cache').click();await flush();assert.ok(inventory.querySelector('.ts-cache-inventory-summary'));
+});
+
+test('late helper capability enables the saved MVU choice without resetting another unsaved choice', async t => {
+    const env = await mount({providers:{mvuPreload:'tavern'},appReady:true});
+    t.after(env.dispose);
+    await env.listeners.get('settled')();
+    const doc = env.w.document;
+    const mvu = doc.querySelector('select[data-feature=mvuPreload]');
+    assert.equal(mvu.disabled, true);
+    const other = doc.querySelector('select[data-feature=readCoalescing]');
+    other.value = 'native';
+    env.w.TavernHelper = {getScriptTrees:()=>[]};
+    env.listeners.get('ready')();
+    assert.equal(mvu.disabled, false);
+    assert.equal(mvu.querySelector('option[value=tavern]').disabled, false);
+    assert.equal(mvu.value, 'tavern');
+    assert.equal(other.value, 'native');
 });

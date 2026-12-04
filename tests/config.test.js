@@ -40,7 +40,7 @@ test('server support alone does not claim that startup consumers actually ran', 
  const base={name:'presetLazy',draft:'tavern',saved:'tavern',boot:'tavern',capability:{supported:true},runtime:{active:true},globals:{}};
  assert.equal(featureStatus(base).state,'ready');
  assert.equal(featureStatus({...base,globals:{__tavernSprintPresetCatalog:{assertActive(){}}}}).state,'active');
- assert.equal(featureStatus({...base,capability:{supported:true,providerAvailability:{baibaoku:{active:true}}}}).label,'柏宝库处理中');
+ assert.equal(featureStatus({...base,capability:{supported:true,providerAvailability:{baibaoku:{active:true}}}}).label,'柏宝库运行中');
 });
 
 test('character status uses its completed runtime even when resource timing entries are absent', async () => {
@@ -65,4 +65,10 @@ test('character background status distinguishes partial usability, completion an
     assert.deepEqual(status({phase:'interactive',complete:false,progress:{done:20,total:1004}}), {state:'pending',label:'后台索引 20/1004 · 完整目录依赖稍后启用'});
     assert.deepEqual(status({phase:'complete',complete:true}), {state:'active',label:'角色目录已完整加载 · 正文按需读取'});
     assert.deepEqual(status({phase:'error',error:'磁盘读取失败'}), {state:'unavailable',label:'磁盘读取失败'});
+});
+
+test('external active owners are running and cache pending refresh is processing', () => {
+    const input = {name:'assetCache', draft:'tavern', saved:'tavern', boot:'tavern', capability:{supported:true}};
+    assert.deepEqual(featureStatus({...input,globals:{__tavernSprintAssetCache:{snapshot:()=>({active:true,pendingReload:true})}}}),{state:'reload',label:'缓存已更新 · 待刷新'});
+    assert.equal(featureStatus({...input,capability:{providerAvailability:{baibaoku:{active:true}}}}).label,'柏宝库运行中');
 });

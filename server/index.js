@@ -1,4 +1,6 @@
 import { createCompressionService } from './compression.js';
+import { createCdnService, mountCdnRoutes } from './cdn.js';
+import { installCdnPatch, CDN_PATCH_FILES } from './cdn-patch.js';
 import { installCompressionPatch, COMPRESSION_PATCH_FILES } from './compression-patch.js';
 import { createStaticAssetService, staticAssetCapability } from './static-assets.js';
 import { createAssetWorkerSource } from './asset-worker-source.js';
@@ -38,9 +40,9 @@ export { installPatch, removePatch };
 export const info = {id:'tavern-sprint', name:'TavernSprint', description:'酒馆性能优化'};
 let activeService;
 let activeUpdates;
-const PLUGIN_VERSION = '0.1.5';
+const PLUGIN_VERSION = '0.1.6';
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const assetNames = ['frontend/cache-capabilities.js','frontend/asset-cache.js','frontend/private-data.js','frontend/private-store.js','frontend/early.js','frontend/startup-parallel.js','frontend/runtime.js','frontend/transport.js','frontend/config.js','frontend/startup.js','frontend/character-catalog.js','frontend/character-background.js','frontend/character-search.js','frontend/entity-catalog.js','frontend/preset-catalog.js','frontend/quick-reply-catalog.js','frontend/baibai-sortable-cleanup.js','shared/features.js'];
+const assetNames = ['frontend/cache-panel.js','frontend/cdn-panel.js','frontend/diagnostics.js','frontend/cache-manager.js','frontend/cache-policy.js','frontend/mvu-preload.js','shared/cdn.js','frontend/cache-capabilities.js','frontend/asset-cache.js','frontend/private-data.js','frontend/private-store.js','frontend/early.js','frontend/startup-parallel.js','frontend/runtime.js','frontend/transport.js','frontend/config.js','frontend/startup.js','frontend/character-catalog.js','frontend/character-background.js','frontend/character-search.js','frontend/entity-catalog.js','frontend/preset-catalog.js','frontend/quick-reply-catalog.js','frontend/baibai-sortable-cleanup.js','shared/features.js'];
 function badRequest(message) { return Object.assign(new Error(message), {status:400}); }
 function validateConfig(input) {
     if (!input || typeof input !== 'object' || Array.isArray(input) || !input.providers || typeof input.providers !== 'object' || Array.isArray(input.providers)) throw badRequest('providers must be an object');
@@ -78,6 +80,8 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
     }));
     await installCompressionPatch(root);
     const compression = await createCompressionService(root,{dataRoot});
+    await installCdnPatch(root);
+    const cdn = await createCdnService(root,{dataRoot});
     const staticRouting = await staticAssetCapability(root);
     let extensionsGuard;
     if (staticRouting.supported) {
@@ -218,7 +222,7 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
     const capabilityCache = new CapabilityCache([
         'public/index.html','public/script.js','public/scripts/extensions.js',
         'public/scripts/extensions/quick-reply/index.js','public/scripts/world-info.js',
-        'src/endpoints/worldinfo.js',...COMPRESSION_PATCH_FILES,'src/endpoints/settings.js','src/endpoints/characters.js','src/endpoints/chats.js','package.json',
+        'src/endpoints/worldinfo.js',...COMPRESSION_PATCH_FILES,...CDN_PATCH_FILES,'src/endpoints/settings.js','src/endpoints/characters.js','src/endpoints/chats.js','package.json',
         'public/lib.js','public/scripts/power-user.js','public/scripts/group-chats.js',
         'public/scripts/slash-commands.js','public/scripts/personas.js','public/scripts/filters.js',
         'node_modules/fuse.js/package.json','src/character-card-parser.js','src/util.js','src/endpoints/worldinfo.js',
@@ -276,6 +280,7 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
         staticAssets.dispose();
         await privateData.dispose();
         await compression.dispose();
+        await cdn.dispose();
         await searchCoordinator.dispose();
         await entityRegistry.dispose();
         const activeCatalogs = await Promise.all([...catalogs.values()].map(pending=>pending.catch(()=>null)));
@@ -289,7 +294,7 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
         if(disposed || !searchAdapter.supported) return Promise.reject(unavailable());
         return searchAdapter.search(catalog,input,options);
     };
-    return {status, getConfig, saveConfig, plan, analysis, compression, staticAssets, privateData, quickReplies:readQuickReplies, startupAdapters, catalog, chatRegistry, pngRegistry,
+    return {status, getConfig, saveConfig, plan, analysis, compression, cdn, staticAssets, privateData, quickReplies:readQuickReplies, startupAdapters, catalog, chatRegistry, pngRegistry,
         entityCatalog:(user,collection)=>entityRegistry.forUser(user,collection), dispose, search};
 }
 export async function init(router) {
@@ -301,6 +306,7 @@ export async function init(router) {
     // directory context here so no route can accidentally run with a shared user.
     router.use((req,res,next) => {
         res.set('Cache-Control','private, no-store');
+        res.set('CDN-Cache-Control','no-store');
         res.set('X-Content-Type-Options','nosniff');
         if (!req.user?.directories?.root || !req.user?.directories?.extensions) return res.sendStatus(401);
         next();
@@ -311,6 +317,7 @@ export async function init(router) {
     };
     activeUpdates = await createUpdateService(process.cwd());
     mountUpdateRoutes(router, activeUpdates);
+    mountCdnRoutes(router, service.cdn);
     activeUpdates.start();
     mountPrivateDataRoutes(router,{service:service.privateData,getConfig:service.getConfig});
     router.get('/compression',route(async(req,res)=>res.json(service.compression.status(req.user))));

@@ -27,7 +27,11 @@ async function environment(t) {
         const body = options.body ? JSON.parse(options.body) : input instanceof Request ? await input.clone().json() : {};
         calls.push({ pathname, body }); await before(pathname, body, options.signal);
         if (pathname === '/api/users/logout' || pathname === '/api/users/login') return Response.json({ ok: true });
-        if (pathname === '/api/worldinfo/edit') {
+        if (pathname === '/api/worldinfo/delete') {
+            await fs.rm(path.join(user.directories.worlds, `${body.name}.json`));
+            await after(pathname, body); return Response.json({ ok: true });
+        }
+        if (pathname === '/api/worldinfo/edit' || pathname === '/api/worldinfo/import') {
             await fs.writeFile(path.join(user.directories.worlds, `${body.name}.json`), JSON.stringify(body.data));
             await after(pathname, body); return Response.json({ ok: true });
         }
@@ -157,10 +161,13 @@ test('successful writes invalidate other tabs before generation while unsaved dr
     }
     const a = env.install({ BroadcastChannel: Channel }), b = env.install({ BroadcastChannel: Channel });
     await env.write('world', { entries: { value: 'initial' } });
-    const cache = new Map([['world', await (await read(b.globals, 'world')).json()]]);
+    await env.write('untouched', { entries: { value: 'retained' } });
+    const cache = new Map([['world', await (await read(b.globals, 'world')).json()], ['untouched', await (await read(b.globals, 'untouched')).json()]]);
     await b.runtime.beforeWorldPhase(cache, {});
     await a.globals.fetch('/api/worldinfo/edit', { method: 'POST', body: JSON.stringify({ name: 'world', data: { entries: { value: 'other tab' } } }) });
     assert.equal(cache.has('world'), false);
+    assert.equal(cache.get('untouched').entries.value, 'retained');
+    const hits = b.runtime.snapshot().persistentHits; await read(b.globals, 'untouched'); assert.equal(b.runtime.snapshot().persistentHits, hits + 1);
     assert.equal((await (await read(b.globals, 'world')).json()).entries.value, 'other tab');
     b.runtime.markWorldDraft('world'); cache.set('world', { entries: { value: 'local draft' } });
     await a.globals.fetch('/api/worldinfo/edit', { method: 'POST', body: JSON.stringify({ name: 'world', data: { entries: { value: 'second edit' } } }) });
@@ -173,7 +180,7 @@ test('successful writes invalidate other tabs before generation while unsaved dr
 test('storage failure preserves network reads and does not skip logout purging', async t => {
     const env = await environment(t); await env.write('world', { entries: { value: 'fresh' } });
     let cleared = 0;
-    const store = { get: async () => { throw new Error('QuotaExceededError'); }, put: async () => {}, clear: async () => { cleared++; }, close: async () => {} };
+    const store = { inspect: async () => { throw new Error('QuotaExceededError'); }, put: async () => {}, clear: async () => { cleared++; }, close: async () => {} };
     const globals = { location: { origin: 'https://tavern.test' }, fetch: env.install().globals.fetch };
     const runtime = installPrivateDataCache({ globals, store, plan: { providers: { worldCache: 'tavern' }, capabilities: { worldCache: { supported: true } }, privateData: { scope: env.scope } }, onNotice: message => env.notices.push(message) });
     t.after(() => runtime.dispose());
@@ -246,4 +253,67 @@ test('preset persistence is unavailable without the corresponding supported lazy
         const runtime=installPrivateDataCache({globals:{},plan:{providers:{presetCache:'tavern',presetLazy},capabilities:{presetCache:{supported:true},presetLazy:{supported:false}},privateData:{scope:'a'}}});
         assert.equal(runtime,null);
     }
+});
+
+test('management removal prevents an in-flight private response from repopulating storage without failing its consumer', async t => {
+    const env = await environment(t), { globals, runtime } = env.install(); await env.write('a', { entries: { value: 'valid' } });
+    let release, entered; const paused = new Promise(resolve => { entered = resolve; });
+    env.after(async pathname => { if (pathname.endsWith('/world')) { entered(); await new Promise(resolve => { release = resolve; }); } });
+    const readJob = read(globals, 'a'); await paused;
+    const management = createPrivateStore({ indexedDB: env.indexedDB });
+    await management.remove(env.scope, 'world:a'); release();
+    assert.equal((await (await readJob).json()).entries.value, 'valid'); await tick();
+    assert.equal((await management.stats(env.scope)).entries, 0); await management.close();
+    assert.equal(typeof runtime.refreshItem, 'function');
+});
+
+test('manual refresh verifies and writes new private bytes but leaves unsaved world objects untouched', async t => {
+    const env = await environment(t), { globals, runtime } = env.install(); await env.write('a', { entries: { value: 'old' } });
+    await read(globals, 'a');
+    const cache = new Map([['a', { entries: { value: 'draft' } }]]); await runtime.beforeWorldPhase(cache, {}); runtime.markWorldDraft('a');
+    await env.write('a', { entries: { value: 'new' } });
+    assert.equal(typeof runtime.refreshItem, 'function');
+    const result = await runtime.refreshItem(JSON.stringify(['world', 'a']), { 'Content-Type': 'application/json' });
+    assert.equal(result.updatedEntries, 1); assert.equal(cache.get('a').entries.value, 'draft');
+    const management = createPrivateStore({ indexedDB: env.indexedDB });
+    assert.equal(JSON.parse((await management.get(env.scope, 'world:a')).text).entries.value, 'new'); await management.close();
+});
+
+test('management refresh cannot certify an older resident world as the freshly downloaded revision', async t => {
+    const env = await environment(t), { globals, runtime } = env.install(); await env.write('a', { entries: { value: 'old' } });
+    const cache = new Map([['a', await (await read(globals, 'a')).json()]]); await runtime.beforeWorldPhase(cache, {});
+    await env.write('a', { entries: { value: 'new' } });
+    await runtime.refreshItem(JSON.stringify(['world', 'a']), { 'Content-Type': 'application/json' });
+    assert.equal(cache.get('a').entries.value, 'old');
+    await runtime.beforeWorldPhase(cache, {}); assert.equal(cache.has('a'), false);
+});
+
+test('editing one world preserves another world body, revision, TTL timestamp and persistent hit', async t => {
+    const env = await environment(t), { globals, runtime } = env.install();
+    await env.write('a', { entries: { value: 'old' } }); await env.write('b', { entries: { value: 'unchanged' } });
+    await read(globals, 'a'); await read(globals, 'b');
+    const store = createPrivateStore({ indexedDB: env.indexedDB }); t.after(() => store.close());
+    await store.setPolicy(env.scope, { level: 'category', id: 'worlds' }, { ttlMs: 2592000000 });
+    const previous = await store.get(env.scope, 'world:b'), item = (await store.list(env.scope, { categoryId: 'worlds' })).items.find(item => item.label === 'b');
+    await globals.fetch('/api/worldinfo/edit', { method: 'POST', body: JSON.stringify({ name: 'a', data: { entries: { value: 'new' } } }) });
+    assert.deepEqual(await store.get(env.scope, 'world:b'), previous);
+    assert.equal((await store.list(env.scope, { categoryId: 'worlds' })).items.find(item => item.label === 'b').storedAt, item.storedAt);
+    const before = runtime.snapshot(); await read(globals, 'b');
+    assert.equal(runtime.snapshot().downloadedBodies, before.downloadedBodies);
+    assert.equal(runtime.snapshot().persistentHits, before.persistentHits + 1);
+    assert.equal((await (await read(globals, 'a')).json()).entries.value, 'new');
+});
+
+
+test('named deletion invalidates one world, while an import invalidates every cached world', async t => {
+    const env = await environment(t), { globals } = env.install();
+    await env.write('a', { entries: { value: 'a' } }); await env.write('b', { entries: { value: 'b' } });
+    await read(globals, 'a'); await read(globals, 'b');
+    const store = createPrivateStore({ indexedDB: env.indexedDB }); t.after(() => store.close());
+    const kept = await store.get(env.scope, 'world:b');
+    await globals.fetch('/api/worldinfo/delete', { method: 'POST', body: JSON.stringify({ name: 'a' }) });
+    assert.equal(await store.get(env.scope, 'world:a'), null); assert.deepEqual(await store.get(env.scope, 'world:b'), kept);
+    await globals.fetch('/api/worldinfo/import', { method: 'POST', body: JSON.stringify({ name: 'a', data: { entries: { value: 'imported' } } }) });
+    assert.equal(await store.get(env.scope, 'world:b'), null);
+    assert.equal((await (await read(globals, 'a')).json()).entries.value, 'imported');
 });

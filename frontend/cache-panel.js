@@ -1,0 +1,188 @@
+const CATEGORY_LABELS = { worlds:'世界书', presets:'预设', extensions:'扩展资源', static:'静态资源', external:'外部资源' };
+const PROVIDERS = {none:'不标记',cloudflare:'Cloudflare',aliyun:'Aliyun',edgeone:'EdgeOne',custom:'自定义'};
+const SOURCE_LABELS = {default:'默认策略',category:'分类策略',item:'单项覆盖'};
+export function formatCacheBytes(bytes) {
+    if (!Number.isFinite(bytes)) return '尚未统计';
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1048576) return `${(bytes / 1024).toFixed(1)} KiB`;
+    return `${(bytes / 1048576).toFixed(1)} MiB`;
+}
+
+export function createCachePanel({ container, manager, toastr, signal }) {
+    const document = container.ownerDocument;
+    let epoch = 0, visible = false, reading;
+    const reloadCategories = new Map();
+    container.innerHTML = `<div class="ts-cache-inventory-toolbar"><span class="ts-cache-inventory-summary" role="status"></span><button type="button" class="menu_button ts-cache-reload">刷新目录</button></div><p class="ts-note">当前浏览器的缓存正文大小，不含存储开销。CDN 标记仅用于整理，不代表缓存命中或公开共享。私人正文不参与公共 CDN 缓存。</p><div class="ts-cache-default"></div><div class="ts-cache-categories"></div><p class="ts-cache-inventory-status ts-note" role="status" aria-live="polite"></p>`;
+    const status = container.querySelector('.ts-cache-inventory-status');
+    const categories = container.querySelector('.ts-cache-categories');
+    function applyCounts(result) {
+        container.querySelector('.ts-cache-inventory-summary').textContent=`${result.entries ?? '—'} 项 · ${formatCacheBytes(result.bytes)}`;
+        for (const category of result.categories) {
+            const row = [...categories.children].find(node => node.dataset.categoryId === category.id);
+            const size = row?.querySelector(':scope > summary .ts-cache-size');
+            if (size) size.textContent=`${category.entries ?? '—'} 项 · ${formatCacheBytes(category.bytes)}`;
+        }
+        const warning = container.querySelector('.ts-cache-default-warning');
+        if (warning) { warning.hidden=!result.defaultPolicyPartial; warning.textContent='两个存储的默认策略未同步；下方显示正文缓存默认值，保存时分别报告结果。'; }
+    }
+    async function refreshCounts(token) {
+        try { const result=await manager.summary({signal:reading?.signal}); if(current(token))applyCounts(result); }
+        catch(failure) { if(current(token)&&failure.name!=='AbortError')report(status,`目录统计更新失败：${failure.message}`,'error'); }
+    }
+    const report = (node,message,tone='off') => { node.textContent=message;node.dataset.tone=tone; };
+    function element(tag,className,text) { const node=document.createElement(tag);if(className)node.className=className;if(text!==undefined)node.textContent=text;return node; }
+    function button(text,className,action) { const node=element('button',`menu_button ${className}`,text);node.type='button';node.addEventListener('click',action);return node; }
+    function error(node,error) { if (error.name==='AbortError') return;report(node,error.message,'error');toastr?.error(error.message,'TavernSprint',{escapeHtml:true}); }
+    function current(token) { return visible && token===epoch && !signal?.aborted; }
+    async function operation({area,target,action,patch,onSuccess}) {
+        const controls=[...area.querySelectorAll('button,input,select')].map(control=>[control,control.disabled]);
+        for (const [control] of controls) control.disabled=true;
+        let feedback=area.querySelector(':scope > .ts-cache-operation-status');
+        report(feedback,'处理中…','processing');
+        const token=epoch;
+        try {
+            const onProgress=action==='refresh' ? ({completed,total})=>{
+                if(current(token))report(feedback,`正在更新 ${completed}/${total} 项…`,'processing');
+            } : undefined;
+            const result=await manager[action]({target,...(patch?{patch}:{}),signal,onProgress});
+            if (!current(token)) return;
+            const parts=[];
+            if (result.removedEntries) parts.push(`已删除 ${result.removedEntries} 项 · ${formatCacheBytes(result.removedBytes)}`);
+            if (result.updatedEntries) parts.push(`已更新 ${result.updatedEntries} 项`);
+            if (result.deferredEntries) parts.push(`${result.deferredEntries} 项由当前页面使用，刷新后删除`);
+            if (result.requiresReload) parts.push('刷新后使用新的资源');
+            await refreshCounts(token);
+            if (result.removedEntries || result.updatedEntries || result.deferredEntries || result.policy || result.effectivePolicy) {
+                const categoryId=target.level==='category' ? target.id : area.closest('.ts-cache-category')?.dataset.categoryId;
+                await Promise.all([...reloadCategories].filter(([id])=>target.level==='default' || id===categoryId).map(([,reload])=>reload()));
+                if (!area.isConnected) {
+                    const row=[...categories.querySelectorAll('.ts-cache-item')].find(item=>item.dataset.itemId===target.id);
+                    feedback=row?.querySelector(':scope > .ts-cache-operation-status') || status;
+                }
+            }
+            if (result.failures?.length && (result.removedEntries || result.updatedEntries)) await onSuccess?.(result);
+            if (result.failures?.length) throw new Error([...parts,...result.failures.map(item=>item.message)].join('；'));
+            const confirmed=action==='setPolicy' ? Boolean(result.policy || result.effectivePolicy) : action==='remove' ? result.removedEntries>0 && !result.deferredEntries : result.updatedEntries>0;
+            if (action==='setPolicy' && confirmed) parts.unshift('策略已保存');
+            const message=parts.join('；') || '没有需要处理的缓存';
+            report(feedback,message,result.deferredEntries || result.requiresReload ? 'processing' : confirmed ? 'running' : 'off');
+            if (confirmed) toastr?.success(message,'TavernSprint',{escapeHtml:true});
+            if (confirmed) await onSuccess?.(result);
+        } catch (failure) { if(current(token))error(feedback,failure); }
+        finally { for(const [control,disabled] of controls)if(!control.closest('.ts-cache-pagination'))control.disabled=disabled; }
+    }
+    function policyForm(target,value,onSaved) {
+        const form=element('details','ts-cache-policy');
+        form.append(element('summary','',target.level==='default'?'默认缓存策略':'缓存策略与 CDN 标记'));
+        const fields=element('div','ts-cache-policy-fields');form.append(fields);
+        const effective=value.effectivePolicy || {}, own=value.policy || {};
+        const isDefault=target.level==='default';
+        function selectField(label,name,options) {
+            const wrap=element('label','',label);const select=element('select','text_pole');select.name=name;
+            for(const [key,text] of options) { const option=element('option','',text);option.value=key;select.append(option); }
+            const source=effective.source?.[name];
+            select.value=own[name] ?? (source===target.level || isDefault ? effective[name] : '') ?? '';
+            wrap.append(select);fields.append(wrap);return select;
+        }
+        const inheritance=isDefault?[]:[['','继承上级']];
+        const behavior=selectField('读取行为','behavior',[...inheritance,['cache','使用缓存'],['network-only','仅网络读取']]);
+        const ttlLabel=element('label','','有效期（秒）');const ttl=element('input','text_pole');ttl.type='number';ttl.min='60';ttl.max='2592000';ttl.step='1';ttl.name='ttlSeconds';ttl.placeholder=isDefault?'86400':'留空继承';
+        const ownTtl=own.ttlMs ?? (effective.source?.ttlMs===target.level || isDefault ? effective.ttlMs : undefined);
+        ttl.value=ownTtl===undefined?'':String(ownTtl/1000);ttl.required=isDefault;ttlLabel.append(ttl);fields.append(ttlLabel);
+        const cdn=selectField('CDN 标记','cdnProvider',[...inheritance,...Object.entries(PROVIDERS)]);
+        const customLabel=element('label','','自定义名称');const custom=element('input','text_pole');custom.name='customLabel';custom.maxLength=80;custom.value=own.customLabel ?? (effective.source?.customLabel===target.level || isDefault ? effective.customLabel : '') ?? '';custom.placeholder=isDefault?'可选':'留空继承';customLabel.append(custom);fields.append(customLabel);
+        const syncCustom=()=>{customLabel.hidden=cdn.value!=='custom';};cdn.addEventListener('change',syncCustom);syncCustom();
+        const hint=element('p','ts-note',`有效期 1 分钟至 30 天。当前：${effective.behavior==='network-only'?'仅网络读取':'使用缓存'}，${effective.ttlMs===undefined?'尚未读取':`${effective.ttlMs/1000} 秒`}（${SOURCE_LABELS[effective.source?.ttlMs] || '默认策略'}）。`);form.append(hint);
+        const feedback=element('p','ts-cache-operation-status ts-note');feedback.setAttribute('role','status');
+        const save=button('保存策略','ts-cache-policy-save',async()=>{
+            if(!ttl.checkValidity()) { ttl.reportValidity(); return; }
+            const patch={ttlMs:ttl.value===''?null:Number(ttl.value)*1000,behavior:behavior.value||null,cdnProvider:cdn.value||null,customLabel:custom.value.trim()||null};
+            await operation({area:form,target,action:'setPolicy',patch,onSuccess:result=>{
+                const resolved=result.effectivePolicy;
+                if(resolved) hint.textContent=`当前：${resolved.behavior==='network-only'?'仅网络读取':'使用缓存'}，${resolved.ttlMs/1000} 秒（${SOURCE_LABELS[resolved.source?.ttlMs] || '默认策略'}）。有效期 1 分钟至 30 天。`;
+                return onSaved?.();
+            }});
+        });
+        const allowed=value.capabilities?.policy;
+        if(allowed?.allowed===false) {save.disabled=true;form.append(element('p','ts-note',allowed.reason));}
+        form.append(save,feedback);return form;
+    }
+    function itemRow(item) {
+        const row=element('details','ts-cache-item');row.dataset.itemId=item.id;
+        const summary=element('summary','ts-cache-item-summary');summary.append(element('span','ts-cache-name',item.label || item.path || item.id),element('span','ts-cache-size',formatCacheBytes(item.bytes)));row.append(summary);
+        const meta=element('dl','ts-cache-item-meta');
+        const values=[['路径',item.path],['存储',item.storage],['保留版本',item.revisionCount],['有效期',item.expiresAt?new Date(item.expiresAt).toLocaleString():'尚未统计'],['CDN 标记',PROVIDERS[item.effectivePolicy?.cdnProvider] || '不标记']];
+        if(item.pinnedBytes)values.push(['当前页面使用',formatCacheBytes(item.pinnedBytes)]);
+        for(const [label,value] of values)if(value!==undefined)meta.append(element('dt','',label),element('dd','',value));
+        row.append(meta);
+        if(['worlds','presets'].includes(item.categoryId))row.append(element('p','ts-note','私人正文不参与公共 CDN 缓存。'));
+        const actions=element('div','ts-cache-item-actions');
+        for(const [action,label] of [['refresh','更新'],['remove','删除']]){
+            const capability=item.capabilities?.[action];
+            const control=button(label,`ts-cache-${action}`,()=>operation({area:row,target:{level:'item',id:item.id},action}));
+            control.disabled=capability?.allowed!==true;control.title=capability?.reason || '';actions.append(control);
+            if(capability?.allowed===false && capability.reason)actions.append(element('span','ts-note',`${label}：${capability.reason}`));
+        }
+        const feedback=element('p','ts-cache-operation-status ts-note');feedback.setAttribute('role','status');
+        row.append(actions,feedback,policyForm({level:'item',id:item.id},item));return row;
+    }
+    function categoryRow(category) {
+        const section=element('details','ts-cache-category');section.dataset.categoryId=category.id;
+        const summary=element('summary','ts-cache-category-summary');summary.append(element('span','ts-cache-name',CATEGORY_LABELS[category.id] || category.id),element('span','ts-cache-size',`${category.entries ?? '—'} 项 · ${formatCacheBytes(category.bytes)}`));section.append(summary);
+        if(category.available===false) {section.append(element('p','ts-note',category.reason || '当前不可用'));return section;}
+        section.append(policyForm({level:'category',id:category.id},category));
+        const actions=element('div','ts-cache-item-actions');
+        const feedback=element('p','ts-cache-operation-status ts-note');feedback.setAttribute('role','status');
+        const rows=element('div','ts-cache-items');const navigation=element('div','ts-cache-pagination');
+        const cursors=[null];let page=0,nextCursor=null,loaded=false,request=0;
+        const previous=button('上一页','ts-cache-previous',()=>void load(page-1));
+        const next=button('下一页','ts-cache-next',()=>{cursors[page+1]=nextCursor;void load(page+1);});
+        const pageLabel=element('span','ts-note');navigation.append(previous,pageLabel,next);
+        async function load(requestedPage=page) {
+            const token=epoch,turn=++request;
+            previous.disabled=next.disabled=true;report(feedback,'正在读取缓存目录…','processing');
+            try {
+                const result=await manager.list({categoryId:category.id,cursor:cursors[requestedPage],limit:50,signal:reading?.signal});
+                if(!current(token)||turn!==request||!section.open)return;
+                page=requestedPage;
+                rows.replaceChildren(...result.items.map(item=>itemRow(item)));
+                if(!result.items.length)rows.append(element('p','ts-note','此分类暂无缓存，使用相关内容后会出现在这里。'));
+                nextCursor=result.nextCursor;loaded=true;previous.disabled=page===0;next.disabled=!nextCursor;
+                pageLabel.textContent=`第 ${page+1} 页 · 共 ${result.total ?? category.entries ?? '未知'} 项`;
+                report(feedback,'');
+            } catch(failure) {
+                if(!current(token)||turn!==request)return;
+                if(requestedPage>0 && failure.message.includes('inventory-changed')) return reset();
+                loaded=false;previous.disabled=page===0;next.disabled=!nextCursor;error(feedback,failure);
+            }
+        }
+        function reset() {
+            cursors.splice(0,cursors.length,null);page=0;nextCursor=null;loaded=false;
+            previous.disabled=next.disabled=true;
+            return section.open ? load(0) : undefined;
+        }
+        reloadCategories.set(category.id,reset);
+        for(const [action,label] of [['refresh','更新此分类'],['remove','删除此分类']])actions.append(button(label,`ts-cache-category-${action}`,()=>operation({area:section,target:{level:'category',id:category.id},action})));
+        section.append(actions,feedback,rows,navigation);
+        section.addEventListener('toggle',()=>{if(section.open&&!loaded)void load();if(!section.open)request++;});
+        return section;
+    }
+    async function open() {
+        if(signal?.aborted)return;
+        visible=true;const token=++epoch;reading?.abort();reading=new AbortController();
+        report(status,'正在读取缓存目录…','processing');
+        try {
+            const result=await manager.summary({signal:reading.signal});if(!current(token))return;
+            const warning=element('p','ts-cache-default-warning ts-note');warning.dataset.tone='processing';
+            container.querySelector('.ts-cache-default').replaceChildren(warning,policyForm({level:'default'},result));
+            reloadCategories.clear();
+            categories.replaceChildren(...result.categories.map(categoryRow));
+            applyCounts(result);
+            report(status,(result.errors || []).map(item=>item.message || String(item)).join('；'),result.errors?.length?'error':'off');
+        } catch(failure) {if(current(token))error(status,failure);}
+    }
+    function close() {visible=false;epoch++;reading?.abort();}
+    container.querySelector('.ts-cache-reload').addEventListener('click',()=>void open());
+    signal?.addEventListener('abort',close,{once:true});
+    return {open,close};
+}

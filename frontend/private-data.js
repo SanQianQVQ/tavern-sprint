@@ -1,4 +1,5 @@
 import { createPrivateStore } from './private-store.js';
+import { emptyOperation, privateKey } from './cache-policy.js';
 
 const API = '/api/plugins/tavern-sprint/private-data';
 const INSTANCE = '__tavernSprintPrivateData';
@@ -30,12 +31,13 @@ export function installPrivateDataCache({ globals = globalThis, plan, fetchImpl 
         if (storageError) return fallback;
         try { return await action(); } catch (error) { storageFailure(error); return fallback; }
     }
-    function persist(key, value, observedEpoch) {
+    function persist(key, value, observedEpoch, token) {
         const job = Promise.resolve().then(async () => {
             check(); if (observedEpoch !== null && epoch !== observedEpoch) return;
-            await local(() => store.put(scope, key, value));
+            return local(() => store.put(scope, key, value, { token }), false);
         });
         storageWrites.add(job); job.then(() => storageWrites.delete(job), () => storageWrites.delete(job));
+        return job;
     }
     function invalidate(name, broadcast = false) {
         epoch++; metrics.invalidations++;
@@ -66,7 +68,8 @@ export function installPrivateDataCache({ globals = globalThis, plan, fetchImpl 
         await Promise.allSettled([...writes]); current();
         const observedEpoch = epoch;
         const key = kind === 'world' ? `world:${body.name}` : `preset:${body.collection}:${body.id}`;
-        const cached = await local(() => store.get(scope, key), null); current();
+        const inspection = await local(() => store.inspect(scope, key), { cached: null, token: -1 }); current();
+        const cached = options.refresh ? null : inspection.cached;
         const response = await fetchImpl(`${API}/${kind}`, { method: 'POST', headers: options.headers,
             credentials: options.credentials, cache: 'no-store', signal,
             body: JSON.stringify({ ...body, scope, ...(cached ? { cachedRevision: cached.revision } : {}) }) });
@@ -101,10 +104,16 @@ export function installPrivateDataCache({ globals = globalThis, plan, fetchImpl 
             if (attempt >= 2) throw new Error('世界书在读取期间持续变化，请完成编辑后重试');
             return readBody(kind, body, options, signal, attempt + 1);
         }
-        if (kind === 'world') revisions.set(body.name, revision);
-        if (revision && response.status !== 204) persist(key, { text, revision }, kind === 'world' ? observedEpoch : null);
+        // Management refresh updates disk only; the resident object still carries its
+        // previous revision until the native loader replaces it.
+        if (kind === 'world' && !options.refresh) revisions.set(body.name, revision);
+        let stored = false;
+        if (revision && response.status !== 204) {
+            const writing = persist(key, { text, revision }, observedEpoch, inspection.token);
+            if (options.refresh) stored = await writing;
+        }
         if (!revision) await local(() => store.remove(scope, key));
-        return { text };
+        return { text, stored };
     }
     function consume(job, signal) {
         return new Promise((resolve, reject) => {
@@ -142,12 +151,18 @@ export function installPrivateDataCache({ globals = globalThis, plan, fetchImpl 
         let releaseWrite, writeGate;
         if (!kind) {
             writeGate = new Promise(resolve => { releaseWrite = resolve; });
-            writes.add(writeGate); invalidate();
+            // Fence in-flight reads immediately, even while a streamed Request body
+            // is still decoding. Do not evict unrelated worlds before its name is known.
+            writes.add(writeGate); epoch++;
         }
         let body;
         try { body = JSON.parse(typeof init?.body === 'string' ? init.body : request ? await request.clone().text() : ''); } catch {}
         if (!kind) {
-            const name = body?.name, draft = drafts.get(name);
+            const name = url.pathname !== '/api/worldinfo/import' && typeof body?.name === 'string' ? body.name : undefined;
+            const draft = drafts.get(name);
+            // remove/clear also advance the persistent store generation, so an older
+            // response from another tab cannot write the invalidated body back.
+            invalidate(name);
             const job = Promise.resolve().then(() => fetchImpl(input, init));
             try {
                 const response = await job;
@@ -209,9 +224,21 @@ export function installPrivateDataCache({ globals = globalThis, plan, fetchImpl 
             })();
             try { await phase; } finally { phase = null; }
         },
-        async clear() { await Promise.allSettled([...pending.values()].map(job => job.promise)); await Promise.allSettled([...storageWrites]); await store.clear(scope); },
+        async refreshItem(id, headers) {
+            check();
+            const key = privateKey(id), item = JSON.parse(id);
+            if ((item[0] === 'world' && !worldEnabled) || (item[0] === 'preset' && !presetEnabled)) throw new Error('该类正文缓存未启用');
+            await store.fence(scope);
+            const result = emptyOperation();
+            const kind = item[0] === 'world' ? 'world' : 'entity';
+            const body = kind === 'world' ? { name: item[1] } : { collection: item[1], id: item[2] };
+            const read = await readBody(kind, body, { headers, refresh: true }, lifetime.signal);
+            if (!read.stored) throw new Error(storageError || '正文已读取但未保存：策略禁止缓存、超出容量或操作期间缓存已变化');
+            result.updatedEntries = 1; return result;
+        },
+        async clear() { check(); return store.clear(scope); },
         async stats() { return { ...await local(() => store.stats(scope), { entries: 0, bytes: 0 }), ...metrics, storageError }; },
-        snapshot: () => ({ active, worldEnabled, presetEnabled, storageError, ...metrics }),
+        snapshot: () => ({ active, scope, worldEnabled, presetEnabled, storageError, ...metrics }),
         dispose({ purge = false } = {}) {
             if (disposed) return disposed;
             active = false; lifetime.abort(aborted());
