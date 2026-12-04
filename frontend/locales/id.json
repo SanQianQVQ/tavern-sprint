@@ -1,4 +1,13 @@
 {
+  "全部来源": "Semua sumber",
+  "角色卡引用": "Referensi karakter",
+  "普通页面资源": "Sumber daya halaman",
+  "共用资源": "Sumber daya bersama",
+  "来源未知": "Sumber tidak diketahui",
+  "已观察来源": "Sumber yang teramati",
+  "；还有其他来源": "; sumber lainnya",
+  "按已加载的角色消息引用和可访问内嵌前端追踪；多角色或页面共用时标记为共用。未能追踪的请求及旧缓存显示来源未知，不代表完整调用链。": "Melacak referensi yang dimuat dalam pesan karakter dan frontend tertanam yang dapat diakses. Sumber daya yang dipakai beberapa karakter atau juga oleh halaman ditandai sebagai bersama. Permintaan yang tidak terlacak dan cache lama memiliki sumber tidak diketahui; ini bukan jejak lengkap pemicu permintaan.",
+  "资源缓存尚不支持来源筛选，请关闭本站所有页面后重新打开。": "Cache sumber daya ini belum mendukung filter sumber. Tutup semua tab situs ini, lalu buka kembali.",
   "关于": "Tentang",
   "作者": "Penulis",
   "前端版本": "Versi frontend",

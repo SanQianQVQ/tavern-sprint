@@ -90,3 +90,19 @@ test('batch progress stays processing until the final successful response', asyn
     await waitFor(() => toasts.length === 1);
     assert.equal(toasts[0][0], 'success');
 });
+
+test('external source filters reset pagination, show actual card names, and keep category-wide actions out of filtered views',async t=>{
+ const calls=[],manager={summary:async()=>({categories:[{id:'external',available:true,sourceTracking:true,entries:3,bytes:30}]}),list:async args=>{
+  calls.push(args);return {items:[{id:'x',categoryId:'external',label:'image.png',sourceKind:'character',sources:[{kind:'character',id:'alice.png',label:'Alice <img>'}],capabilities:{}}],total:args.sourceKind==='character'?1:3,nextCursor:args.sourceKind==='all'&&!args.cursor?'next':null};
+ }};
+ const {dom,panel}=mount(manager);t.after(()=>{panel.close();dom.window.close();});await panel.open();
+ const category=dom.window.document.querySelector('[data-category-id=external]');category.open=true;await waitFor(()=>calls.length);
+ const filter=category.querySelector('.ts-cache-source-filter');assert.ok(filter);
+ category.querySelector('.ts-cache-next').click();await waitFor(()=>calls.length===2);
+ filter.value='character';filter.dispatchEvent(new dom.window.Event('change'));await waitFor(()=>calls.length===3);
+ assert.equal(calls.at(-1).sourceKind,'character');assert.equal(calls.at(-1).cursor,null);
+ assert.match(category.textContent,/Alice <img>/);assert.equal(category.querySelector('img'),null);
+ assert.equal(category.querySelector('.ts-cache-category-remove').parentElement.hidden,true);
+ filter.value='all';filter.dispatchEvent(new dom.window.Event('change'));await waitFor(()=>calls.length===4);
+ assert.equal(category.querySelector('.ts-cache-category-remove').parentElement.hidden,false);
+});
