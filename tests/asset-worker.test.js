@@ -351,6 +351,7 @@ test('more than four simultaneous pinned resources queue instead of failing star
  let completed=false;pending.then(()=>completed=true);
  while(!completed){await new Promise(resolve=>setImmediate(resolve));for(const release of releases.splice(0))release();}
  const responses=await pending;assert.equal(peak,4);assert.ok(responses.every(response=>response.status===200));assert.equal(f.calls.filter(call=>call.url?.includes('/static-assets/read')).length,12);
+ assert.deepEqual(f.calls.filter(call=>call.url?.includes('/static-assets/read')).map(call=>new URL(call.url).searchParams.get('url')),f.plan.assets.map(item=>item.url));
 });
 test('worker restart with an existing page binding cannot fall back to a new original version when identity plan fails',async()=>{
  for(const status of [500,503]){
@@ -714,4 +715,57 @@ test('final MessageChannel confirmation cannot reveal the old account paths whil
  await worker.handle({ clientId: 'one', request: new Request('https://st.test/api/users/logout', { method: 'POST' }), waitUntil: job => cleanup.push(job) }); await Promise.all(cleanup);
  releaseRead(new Response('private')); await task; const result = await reply;
  assert.equal(result.ok, false); assert.match(result.error, /身份/); assert.equal('failures' in result, false); assert.doesNotMatch(JSON.stringify(result), /alice-private-config/);
+});
+
+test('a metadata burst cannot starve later scripts or styles and each class remains FIFO', async () => {
+ let active=0,peak=0;const releases=[];
+ const f=fixture({fetchAsset:()=>new Promise(resolve=>{
+  peak=Math.max(peak,++active);releases.push(()=>{active--;resolve(new Response('0123456789'));});
+ })});
+ const asset=(name,kind)=>({url:`/scripts/${name}`,kind,revision:'v1',bytes:10});
+ const initial=Array.from({length:4},(_,i)=>asset(`initial${i}.js`,'script'));
+ const metadata=[...Array.from({length:6},(_,i)=>asset(`manifest${i}.json`,'data')),
+  asset('view.html','document'),asset('audio.m4a','media'),asset('font.woff2','font'),asset('image.png','image')];
+ const code=[asset('later.js','script'),asset('later.css','style')];
+ f.plan.assets=[...initial,...metadata,...code];
+ const read=item=>f.worker.handle({clientId:'one',request:new Request('https://st.test'+item.url)});
+ const pendingReads=initial.map(read);
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(releases.length,4);
+ // Arrival order is explicit: non-code cache lookups can otherwise finish first.
+ for(const item of [...metadata,...code]){pendingReads.push(read(item));await new Promise(resolve=>setImmediate(resolve));}
+ const pending=Promise.all(pendingReads);
+ let completed=false;pending.then(()=>completed=true);
+ while(!completed){await new Promise(resolve=>setImmediate(resolve));releases.shift()?.();}
+ const order=f.calls.filter(call=>call.url?.includes('/static-assets/read')).map(call=>new URL(call.url).searchParams.get('url'));
+ assert.deepEqual(order,[...initial,metadata[0],code[0],metadata[1],code[1],...metadata.slice(2)].map(item=>item.url));
+ assert.equal(peak,4);assert.ok((await pending).every(response=>response.status===200));
+});
+
+test('failed reads release fair-queue slots so all waiting resources can finish', async () => {
+ let active=0,peak=0;const releases=[];
+ const f=fixture({fetchAsset:()=>new Promise((resolve,reject)=>{
+  peak=Math.max(peak,++active);releases.push(()=>{active--;reject(new Error('read offline'));});
+ })});
+ f.plan.assets=Array.from({length:10},(_,i)=>({url:`/scripts/resource${i}.js`,kind:i%2?'data':'script',revision:'v1',bytes:10}));
+ const pending=Promise.all(f.plan.assets.map(item=>f.worker.handle({clientId:'one',request:new Request('https://st.test'+item.url)})));
+ let completed=false;pending.then(()=>completed=true);
+ while(!completed){await new Promise(resolve=>setImmediate(resolve));releases.shift()?.();}
+ assert.equal(peak,4);assert.equal(f.calls.filter(call=>call.url?.includes('/static-assets/read')).length,10);
+ assert.ok((await pending).every(response=>response.status===503));
+});
+
+test('identity invalidation drains both queued classes without downloading old-account resources', async () => {
+ let hold=true;const releases=[];
+ const f=fixture({fetchAsset:()=>hold?new Promise(resolve=>releases.push(()=>resolve(new Response('0123456789')))):new Response('0123456789')});
+ f.plan.assets=Array.from({length:12},(_,i)=>({url:`/scripts/resource${i}.js`,kind:i%2?'data':'script',revision:'v1',bytes:10}));
+ const read=item=>f.worker.handle({clientId:'one',request:new Request('https://st.test'+item.url)});
+ const pending=Promise.all(f.plan.assets.map(read));
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(releases.length,4);
+ await f.worker.invalidate({purge:true,clientId:'one'});
+ for(const release of releases)release();
+ assert.ok((await pending).every(response=>response.status===503));
+ assert.equal(f.calls.filter(call=>call.url?.includes('/static-assets/read')).length,4);
+ hold=false;f.plan.namespace='user-b';
+ assert.ok((await Promise.all(f.plan.assets.slice(0,4).map(read))).every(response=>response.status===200));
+ assert.equal(f.calls.filter(call=>call.url?.includes('/static-assets/read')).length,8);
 });

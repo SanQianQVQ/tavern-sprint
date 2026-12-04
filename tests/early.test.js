@@ -125,3 +125,16 @@ test('active API flag waits for final plan publication without delaying configur
  assert.equal(consumed,false);assert.equal(globals.__tavernSprintActiveApiStatus,false);
  release();await consumer;await running.preload;
 });
+
+for(const mode of ['enabled','native','unsupported'])test(`chat depth flag is independent and published before plan consumers: ${mode}`,async t=>{
+ const dom=new JSDOM('',{url:'http://localhost/'});t.after(()=>dom.window.close());dom.window.DOMTokenList.prototype.supports=()=>true;
+ const globals={__tavernSprintChatDepth:true};let respond;
+ const running=early.startPreloading(dom.window.document,()=>new Promise(resolve=>{respond=resolve;}),{globals});
+ assert.equal(globals.__tavernSprintChatDepth,false);
+ const consumer=running.plan.then(()=>{
+  assert.equal(globals.__tavernSprintChatDepth,mode==='enabled');
+  assert.equal(globals.__tavernSprintActiveApiStatus,false);
+ });
+ respond(Response.json({core:[],providers:{chatDepth:mode==='native'?'native':'tavern',activeApiStatus:'native'},capabilities:{chatDepth:{supported:mode!=='unsupported'},activeApiStatus:{supported:true}}}));
+ await consumer;await running.preload;
+});
