@@ -6,6 +6,70 @@ const META = '/__tavern_sprint_assets__/';
 const IDENTITY = new Set(['/api/users/login','/api/users/logout']);
 const MAX_FILE = 32*1024*1024;
 const MAX_BYTES = 256*1024*1024;
+const MAX_CLIENTS = 64;
+const MAX_EXTERNAL_WRITES = 4;
+const EXTERNAL_REVISION = /^external-v2:(immutable|character):(omit|same-origin):([a-z]+):(\d+)$/;
+const LEGACY_EXTERNAL_PATH = /\.(?:m?js|css|woff2?|ttf|m4a|mp3|ogg|wav|webm|png|jpe?g|webp|svg|gif)$/i;
+const AUTH_QUERY = /^(?:authorization|(?:access[_-]?|auth[_-]?)?token|api[_-]?key|jwt|signature|sig|(?:x-amz|x-goog|x-oss)-(?:signature|credential|security-token))$/i;
+const NATIVE_EXTERNAL_HEADERS = new Set(['accept', 'accept-language', 'accept-encoding', 'origin', 'referer', 'priority', 'user-agent', 'dnt']);
+const CHARACTER_KINDS = new Set(['image', 'script', 'style', 'font', 'html']);
+
+function externalCandidate(request) {
+    // Keep no-store and application-specific request headers entirely native.
+    // An explicit revalidation still uses the original request, then drops the stale copy.
+    const control = request.headers.get('cache-control') || '';
+    const pragma = request.headers.get('pragma') || '';
+    const revalidate = request.cache === 'reload' || request.cache === 'no-cache'
+        || /(?:^|,)\s*(?:no-cache|max-age\s*=\s*0)\s*(?:,|$)/i.test(control) || /^no-cache$/i.test(pragma);
+    if (request.mode !== 'cors' || !['omit', 'same-origin'].includes(request.credentials)
+        || !['default', 'reload', 'no-cache'].includes(request.cache) || /(?:^|,)\s*no-store\s*(?:,|$)/i.test(control) || request.integrity
+        || [...request.headers.keys()].some(name => !NATIVE_EXTERNAL_HEADERS.has(name) && !name.startsWith('sec-')
+            && !(revalidate && ['cache-control', 'pragma'].includes(name)))) return null;
+    const url = new URL(request.url);
+    const secure = url.protocol === 'https:', loopback = url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    if ((!secure && !loopback) || url.username || url.password || /^\/api(?:\/|$)/i.test(url.pathname)
+        || [...url.searchParams.keys()].some(name => AUTH_QUERY.test(name))) return null;
+    url.hash = '';
+    const kind = request.destination || (/\.html?$/i.test(url.pathname) ? 'html' : 'fetch');
+    const immutable = secure && LEGACY_EXTERNAL_PATH.test(url.pathname);
+    return immutable || CHARACTER_KINDS.has(kind) ? { url: url.href, kind, immutable, credentials: request.credentials, revalidate } : null;
+}
+function matchesExternalType(response, kind) {
+    const mime = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    if (kind === 'image') return mime.startsWith('image/');
+    if (kind === 'script') return /^(?:text|application)\/(?:x-)?(?:java|ecma)script$/.test(mime);
+    if (kind === 'style') return mime === 'text/css';
+    if (kind === 'font') return mime.startsWith('font/') || /^application\/(?:font-woff2?|x-font-ttf|vnd\.ms-fontobject)$/.test(mime);
+    return kind === 'html' && (mime === 'text/html' || mime === 'application/xhtml+xml');
+}
+function externalFreshness(response, startedAt, receivedAt) {
+    const headers = response.headers, control = headers.get('cache-control') || '';
+    // A filtered CORS response can hide Vary and freshness headers entirely.
+    // Only treat absence as meaningful when the visible exposure policy confirms it.
+    const exposed = (headers.get('access-control-expose-headers') || '').toLowerCase().split(',').map(value => value.trim());
+    if (!exposed.includes('*') && !['vary', 'age', 'date'].every(name => headers.has(name) || exposed.includes(name))) return null;
+    if (control.includes('"')) return null;
+    const directives = control.toLowerCase().split(',').map(value => value.trim());
+    const names = directives.map(value => value.split('=')[0].trim());
+    const maxAges = directives.filter((_, index) => names[index] === 'max-age');
+    if (!directives.includes('public') || names.some(name => ['private', 'no-store', 'no-cache'].includes(name)) || maxAges.length !== 1) return null;
+    const ttl = /^max-age\s*=\s*(\d+)$/.exec(maxAges[0]);
+    const age = headers.get('age') ?? '0', date = headers.get('date');
+    if (!ttl || !/^\d+$/.test(age) || !Number.isSafeInteger(Number(age))) return null;
+    const freshness = Number(ttl[1]) * 1000, apparentAge = date === null ? 0 : Math.max(0, receivedAt - Date.parse(date));
+    const ageAtReceipt = Math.max(apparentAge, Number(age) * 1000 + Math.max(0, receivedAt - startedAt));
+    const expiresAt = receivedAt + freshness - ageAtReceipt;
+    if (!Number.isSafeInteger(expiresAt) || expiresAt <= receivedAt) return null;
+    const vary = (headers.get('vary') || '').toLowerCase().split(',').map(value => value.trim()).filter(Boolean);
+    if (vary.some(value => value !== 'accept-encoding')) return null;
+    return { immutable: directives.includes('immutable'), expiresAt };
+}
+function externalRecord(address) {
+    const revision = new URL(address).searchParams.get('revision'), match = EXTERNAL_REVISION.exec(revision);
+    if (!match) return null;
+    const [, tier, credentials, kind, expiresAt] = match;
+    return { tier, credentials, kind, expiresAt: Number(expiresAt), variant: `${credentials}:${kind}` };
+}
 
 export function rangeResponse(response, header, ifRange) {
     if(!header || (ifRange && ifRange!==response.headers.get('etag')))return Promise.resolve(response);
@@ -21,12 +85,30 @@ export function rangeResponse(response, header, ifRange) {
         return new Response(body.slice(start,end+1),{status:206,headers});
     })();
 }
-async function boundedBody(response,limit) {
-    const reader=response.body?.getReader();if(!reader)return new Uint8Array();
-    const chunks=[];let length=0;
-    try {while(true){const {done,value}=await reader.read();if(done)break;length+=value.length;if(length>limit){await reader.cancel();throw new Error('Static resource exceeds cache budget');}chunks.push(value);}}
-    finally{reader.releaseLock();}
-    const bytes=new Uint8Array(length);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}return bytes;
+async function boundedBody(response, limit, { sizeOnly = false } = {}) {
+    const reader = response.body?.getReader();
+    const chunks = [];
+    let length = 0;
+    if (reader) {
+        try {
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                length += value.length;
+                if (length > limit) {
+                    // A teed clone must not wait for its sibling stream to be consumed.
+                    void reader.cancel().catch(() => {});
+                    throw new Error('Static resource exceeds cache budget');
+                }
+                if (!sizeOnly) chunks.push(value);
+            }
+        } finally { reader.releaseLock(); }
+    }
+    if (sizeOnly) return length;
+    const bytes = new Uint8Array(length);
+    let offset = 0;
+    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
+    return bytes;
 }
 function normalizedResponse(bytes,response,item) {
     const headers=new Headers(response.headers);
@@ -39,8 +121,8 @@ function sameRevision(a,b){return a?.revision===b?.revision;}
 
 /** Requests retain their original URL; cache storage is partitioned by authenticated user. */
 export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorage=globalThis.caches,clients=globalThis.clients,registration=globalThis.registration,now=Date.now}={}) {
-    const bindings=new Map(),opening=new Map(),reading=new Map(),inventories=new Map(),metrics={hits:0,misses:0,bytes:0};
-    let epoch=0,activeNamespace,storageUnavailable=false,activeReads=0,identityChanges=0;
+    const bindings=new Map(),opening=new Map(),reading=new Map(),inventories=new Map(),externalAttempts=new Map(),metrics={hits:0,misses:0,bytes:0};
+    let epoch=0,activeNamespace,storageUnavailable=false,activeReads=0,activeExternalWrites=0,identityChanges=0;
     const readWaiters=[],missingPages=new Set(),missingBindings=new Map();
     let retirement;
     const releaseRead=()=>{if(readWaiters.length)readWaiters.shift()();else activeReads--;};
@@ -59,9 +141,11 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
     function descriptor(url) {
         const parsed = new URL(url, origin), extension = parsed.origin === origin && parsed.pathname.match(/^\/scripts\/extensions\/third-party\/([^/]+)\//);
         const categoryId = parsed.origin !== origin ? 'external' : extension ? 'extensions' : 'static';
+        const segment = parsed.pathname.split('/').at(-1);
+        let label = segment || parsed.hostname;
+        try { label = decodeURIComponent(label); } catch { /* External URLs can contain literal percent signs. */ }
         return { id: JSON.stringify(['asset', parsed.origin === origin ? parsed.pathname : parsed.href]), categoryId,
-            groupId: extension ? decodeURIComponent(extension[1]) : null, path: parsed.origin === origin ? parsed.pathname : parsed.href,
-            label: decodeURIComponent(parsed.pathname.split('/').at(-1)) || parsed.hostname };
+            groupId: extension ? decodeURIComponent(extension[1]) : null, path: parsed.origin === origin ? parsed.pathname : parsed.href, label };
     }
     const targetKey = target => target.level === 'default' ? 'default' : JSON.stringify([target.level, target.id]);
     function policyFor(state, item) {
@@ -167,7 +251,11 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
             if (data.state.deferred[target]) row.requiresReload = true;
             if (row.pinnedBytes) row.capabilities.remove.reason = '正在使用的代码版本会保留到相关页面关闭或刷新';
             const time = data.state.storedAt[target];
-            if (time != null) { row.storedAt = Math.max(row.storedAt ?? 0, time); row.expiresAt = row.storedAt + row.effectivePolicy.ttlMs; }
+            if (time != null) {
+                row.storedAt = Math.max(row.storedAt ?? 0, time);
+                const expiration = Math.min(time + row.effectivePolicy.ttlMs, externalRecord(target)?.expiresAt ?? Infinity);
+                row.expiresAt = Math.max(row.expiresAt ?? 0, expiration);
+            }
             if (row.behavior === 'network-only') row.capabilities.refresh = { allowed: false, reason: '该项目策略为不保留缓存' };
         }
         return { data, pinned, rows: [...rows.values()].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0) };
@@ -185,8 +273,9 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
         }); storageWrites = job; return job;
     }
     async function replaceRevisions(data, item, keep, pinned) {
+        const variant = externalRecord(keep)?.variant;
         for(const entry of [...(data.sources.get(item.url)||[])]) {
-            if(entry===keep)continue;
+            if(entry===keep || (variant && externalRecord(entry)?.variant !== variant))continue;
             if(pinned.has(entry))await defer(data,entry);
             else await removeEntry(data,entry);
         }
@@ -232,9 +321,8 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
                     if(data.state.generation!==mutation)throw new Error('缓存已被其他操作修改，该批更新已停止');
                     if (row.behavior === 'network-only') throw new Error('该项目策略为不保留缓存');
                     if (row.categoryId === 'external') {
-                        await external(new Request(row.path, { credentials: 'omit', cache: 'no-store' }), plan, null, { force: true, confirm: true, generation, expectedMutation:mutation });
+                        if (await refreshExternal(row.path, current, data, generation, mutation)) result.requiresReload = true;
                         result.updatedEntries++;
-                        if (/\.(?:m?js|css)(?:$|[?#])/i.test(row.path)) result.requiresReload = true;
                     } else {
                         const item = current.assets.find(item => descriptor(item.url).id === row.id);
                         if (!item) throw new Error('资源已移除，未删除仍在使用的版本');
@@ -302,19 +390,46 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
         });
         storageWrites = write; return write;
     }
-    async function validClient(id){const client=await clients.get(id);return client&&new URL(client.url).origin===origin?client:null;}
+    async function validClient(id) {
+        const client = await clients.get(id);
+        if (!client) return null;
+        // Clients.get already checks the storage key; these inherited windows
+        // are identified by a URL whose parsed origin is otherwise "null".
+        const url = new URL(client.url);
+        return url.origin === origin || (client.type === 'window' && ['about:srcdoc', 'about:blank'].includes(url.protocol + url.pathname)) ? client : null;
+    }
     async function readPlan(){const response=await fetchImpl(`${origin}${API}/static-assets/plan`,{cache:'no-store',credentials:'same-origin'});if(!response.ok)throw Object.assign(new Error('Static resource plan unavailable'),{status:response.status});return response.json();}
+    async function bindingCapacity(cache, generation, prune = false) {
+        const keys = await cache.keys();currentGeneration(generation);
+        if (keys.length < MAX_CLIENTS) return true;
+        let retained = 0;
+        for (const request of keys) {
+            const previous = decodeURIComponent(new URL(request.url).pathname.split('/').at(-1));
+            const alive = await validClient(previous);currentGeneration(generation);
+            if (alive) {
+                retained++;
+                if (!prune && retained >= MAX_CLIENTS) return false;
+            } else if (prune) {
+                await cache.delete(request);currentGeneration(generation);bindings.delete(previous);dropPins(previous);
+            }
+        }
+        return retained < MAX_CLIENTS;
+    }
     async function saveBinding(id,plan,generation=epoch){
         const write=storageWrites.catch(()=>{}).then(async()=>{
             currentGeneration(generation);
             const cache=await cacheStorage.open(BINDINGS);currentGeneration(generation);
+            // Recheck in the queue; concurrent requests may all pass preflight.
+            if (!bindings.has(id) && !await cache.match(bindingKey(id)) && !await bindingCapacity(cache, generation, true)) return false;
+            currentGeneration(generation);
             await cache.put(bindingKey(id),Response.json(plan));currentGeneration(generation);
             bindings.set(id,plan);
             await pins(plan,false,generation);currentGeneration(generation);bindPins(id,plan);
             const data=await inventory(plan,generation);currentGeneration(generation);
             const pinned=await pins(plan,true,generation);currentGeneration(generation);
             await collectDeferred(plan,data,pinned);currentGeneration(generation);
-        });storageWrites=write;await write;
+            return true;
+        });storageWrites=write;return write;
     }
     async function getBinding(id) {
         let generation=epoch;
@@ -326,16 +441,7 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
         if(!opening.has(id))opening.set(id,(async()=>{
             const cache=await cacheStorage.open(BINDINGS);currentGeneration(generation);
             const stored=await cache.match(bindingKey(id));currentGeneration(generation);
-            if(!stored){
-                let retained=0;
-                for(const request of await cache.keys()){
-                    const previous=decodeURIComponent(new URL(request.url).pathname.split('/').at(-1));
-                    const alive=await validClient(previous);currentGeneration(generation);
-                    if(alive)retained++;
-                    else {await cache.delete(request);currentGeneration(generation);bindings.delete(previous);dropPins(previous);}
-                }
-                if(retained>=64)return null;
-            }
+            if (!stored && !await bindingCapacity(cache, generation)) return null;
             try {
                 // Worker restarts retain a page's code revision, not stale authentication.
                 const current=await readPlan();
@@ -352,7 +458,7 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
                 // Other account partitions are never removed by an inventory or management request.
                 if(generation!==epoch)throw new Error('Asset cache identity changed');
                 activeNamespace=current.namespace;
-                await saveBinding(id,plan,generation);currentGeneration(generation);return plan;
+                const admitted = await saveBinding(id,plan,generation);currentGeneration(generation);return admitted ? plan : null;
             }catch(error){
                 if(stored)error.boundPage=true;
                 if(error.status===404){
@@ -375,6 +481,11 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
             let bytes=0;
             for(const request of await cache.keys()) {
                 const url=new URL(request.url);
+                // Old external entries were synthetic responses with no source
+                // URL/type. Remove those representations and their metadata only.
+                if (url.searchParams.get('revision') === 'external' && ['body', 'time', 'deferred'].some(part => url.pathname === META + part)) {
+                    await cache.delete(request);currentGeneration(generation);continue;
+                }
                 if(url.pathname===`${META}time`) {
                     const time=Number(url.searchParams.get('storedAt')),target=request.url.replace(`${META}time?`,`${META}body?`).replace(/&storedAt=[^&]*$/,'');
                     if(Number.isFinite(time)&&time>=(state.storedAt[target]??-Infinity)){state.storedAt[target]=time;timestampKeys.set(target,request.url);}
@@ -390,15 +501,15 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
         })());
         const data=await inventories.get(plan.namespace);currentGeneration(generation);return data;
     }
-    async function put(plan,item,response,generation=epoch,bodyGeneration) {
+    async function put(plan,item,response,generation=epoch,bodyGeneration,attempt) {
         const write=storageWrites.catch(()=>{}).then(async()=>{
-            if(generation!==epoch||retirement)return false;
+            if(generation!==epoch||retirement||attempt?.invalidated)return false;
             const data=await inventory(plan,generation),{cache,entries,state}=data,target=key(plan,item);
             if(bodyGeneration!==undefined&&bodyGeneration!==state.generation)return false;
             if(policyFor(state,descriptor(item.url)).behavior==='network-only')return false;
             let pinned=await pins(plan,false,generation);currentGeneration(generation);
             let bytes=data.bytes-(entries.get(target)||0);
-            const incoming=Number(response.headers.get('content-length'))||0;
+            const incoming=item.bytes;
             const evictions=[];let count=entries.size-(entries.has(target)?1:0);
             if(bytes+incoming>MAX_BYTES||count>=2048){
                 pinned=await pins(plan,true,generation);currentGeneration(generation);
@@ -487,30 +598,156 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
         retirement=Promise.allSettled([unregister,clearBodies()]);
         return retirement;
     }
-    async function external(request,plan,event,{force=false,confirm=false,generation=epoch,expectedMutation}={}) {
-        currentGeneration(generation);
-        const url=new URL(request.url),extension=/\.(?:m?js|css|woff2?|ttf|m4a|mp3|ogg|wav|webm|png|jpe?g|webp|svg|gif)$/i.test(url.pathname);
-        if(!extension||url.protocol!=='https:'||request.credentials==='include'||request.headers.has('authorization'))return fetchImpl(request);
-        // Only browser-readable, explicitly immutable public resources are retained.
-        // Mutable remote code has no shared revision manifest, so it must validate normally.
-        let cache,entries,state;try{({cache,entries,state}=await inventory(plan,generation));}catch(error){if(confirm)throw error;return fetchImpl(request);}
-        const policy=policyFor(state,descriptor(request.url)),bodyGeneration=state.generation;
-        if(expectedMutation!==undefined&&bodyGeneration!==expectedMutation)throw new Error('缓存已被其他操作修改，该批更新已停止');
-        if(policy.behavior==='network-only'){if(confirm)throw new Error('该项目策略为不保留缓存');return fetchImpl(request);}
-        const storedKey=[...entries.keys()].find(value=>{const parsed=new URL(value);return parsed.searchParams.get('source')===request.url&&parsed.searchParams.get('revision')==='external';});
-        let stored;try{stored=storedKey?await cache.match(storedKey):null;}catch(error){if(confirm)throw error;return fetchImpl(request);}
-        if(generation!==epoch){if(confirm)currentGeneration(generation);return fetchImpl(request);}
-        if(!force && stored && (state.storedAt[storedKey]!=null&&now()-state.storedAt[storedKey]<policy.ttlMs) && Number(stored.headers.get('x-tavern-sprint-expires'))>now()){metrics.hits++;return rangeResponse(stored,request.headers.get('range'),request.headers.get('if-range'));}
-        const response=await fetchImpl(request);
-        if(generation!==epoch){if(confirm)currentGeneration(generation);return response;}
-        const control=response.headers.get('cache-control')||'',ttl=/max-age=(\d+)/i.exec(control);
-        const vary=(response.headers.get('vary')||'').split(',').map(value=>value.trim().toLowerCase()).filter(Boolean);
-        const age=Number(response.headers.get('age')||0),fresh=ttl?Number(ttl[1])-age:0;
-        if(response.status!==200||response.type==='opaque'||!ttl||!/(?:^|,)\s*public\s*(?:,|$)/i.test(control)||!/(?:^|,)\s*immutable\s*(?:,|$)/i.test(control)||/private|no-store|no-cache/i.test(control)||vary.some(value=>value!=='accept-encoding')||!Number.isFinite(age)||age<0||fresh<=0){if(confirm)throw new Error('外部资源未提供可安全保存的 public + immutable 响应，保留旧副本');return response;}
-        const length=Number(response.headers.get('content-length'));
-        if(!Number.isFinite(length)||length<=0||length>MAX_FILE){if(confirm)throw new Error('外部资源大小不适合缓存');return response;}
-        const store=(async()=>{const bytes=await boundedBody(response.clone(),MAX_FILE);const result=normalizedResponse(bytes,response);result.headers.set('x-tavern-sprint-expires',String(now()+Math.min(fresh*1000,policy.ttlMs)));const item={url:request.url,revision:'external',bytes:bytes.length};const retained=await put(plan,item,result,generation,bodyGeneration);if(confirm&&!retained)throw new Error('外部资源未保存：容量不足或操作期间缓存已变化');if(retained)await finishReplacement(plan,item,generation,expectedMutation);})();
-        if(confirm)await store;else event?.waitUntil(store.catch(()=>{}));return response;
+    const tierEnabled = (plan, tier) => tier === 'immutable' ? plan.external === true : plan.characterResources === true;
+    function externalTier(response, candidate, plan, freshness) {
+        if (tierEnabled(plan, 'immutable') && candidate.immutable && freshness.immutable) return 'immutable';
+        if (tierEnabled(plan, 'character') && matchesExternalType(response, candidate.kind)) return 'character';
+        return null;
+    }
+    function externalAttemptKey(plan, candidate) {
+        return JSON.stringify([plan.namespace, candidate.url, candidate.credentials, candidate.kind]);
+    }
+    function trackExternal(plan, candidate) {
+        const key = externalAttemptKey(plan, candidate);
+        let active = externalAttempts.get(key);
+        if (!active) externalAttempts.set(key, active = new Set());
+        const attempt = { invalidated: false, finish() {
+            active.delete(attempt);
+            if (!active.size) externalAttempts.delete(key);
+        } };
+        active.add(attempt);
+        return attempt;
+    }
+    async function storeExternal(response, plan, candidate, record, generation, bodyGeneration, attempt) {
+        if (attempt.invalidated || activeExternalWrites >= MAX_EXTERNAL_WRITES) return false;
+        activeExternalWrites++;
+        let retainedResponse;
+        try {
+            retainedResponse = response.clone();
+            const bytes = await boundedBody(retainedResponse.clone(), MAX_FILE, { sizeOnly: true });
+            if (!bytes) throw new Error('外部资源大小不适合缓存');
+            const revision = `external-v2:${record.tier}:${candidate.credentials}:${candidate.kind}:${record.expiresAt}`;
+            const item = { url: candidate.url, revision, bytes };
+            return record.expiresAt > now() && await put(plan, item, retainedResponse, generation, bodyGeneration, attempt);
+        } finally {
+            activeExternalWrites--;
+            // When storage is skipped or rejected, release the unconsumed tee.
+            if (retainedResponse?.body && !retainedResponse.bodyUsed) void retainedResponse.body.cancel().catch(() => {});
+        }
+    }
+    function externalAdmission(response, candidate, plan, startedAt, receivedAt) {
+        if (response.status !== 200 || response.type !== 'cors' || response.redirected || response.url !== candidate.url) return null;
+        const freshness = externalFreshness(response, startedAt, receivedAt);
+        if (!freshness) return null;
+        const selected = externalTier(response, candidate, plan, freshness);
+        return selected ? { tier: selected, expiresAt: freshness.expiresAt } : null;
+    }
+    async function invalidateExternal(plan, candidate, generation) {
+        const write = storageWrites.catch(() => {}).then(async () => {
+            if (retirement) return;
+            currentGeneration(generation);
+            const data = await inventory(plan, generation);
+            // Only this representation is superseded. Older attempts use
+            // the same write queue and cannot restore it after removal.
+            for (const attempt of externalAttempts.get(externalAttemptKey(plan, candidate)) || []) attempt.invalidated = true;
+            const variant = `${candidate.credentials}:${candidate.kind}`;
+            let changed = false;
+            for (const address of [...(data.sources.get(candidate.url) || [])]) {
+                if (externalRecord(address)?.variant !== variant) continue;
+                await removeEntry(data, address);
+                changed = true;
+            }
+            if (changed) await saveControl(data);
+        });
+        storageWrites = write;
+        return write;
+    }
+    async function external(request, plan, event, candidate, generation) {
+        if (!(candidate.immutable && plan.external) && !(CHARACTER_KINDS.has(candidate.kind) && plan.characterResources)) return fetchImpl(request);
+        if (candidate.revalidate) {
+            const response = await fetchImpl(request);
+            if (response.status === 200 && generation === epoch) {
+                try { await invalidateExternal(plan, candidate, generation); }
+                catch { metrics.storageFailures = (metrics.storageFailures || 0) + 1; }
+            }
+            return response;
+        }
+        const attempt = trackExternal(plan, candidate);
+        let storageTask;
+        try {
+            let data, bodyGeneration;
+            try {
+                data = await inventory(plan, generation);
+                const policy = policyFor(data.state, descriptor(candidate.url));
+                if (policy.behavior === 'network-only') return fetchImpl(request);
+                bodyGeneration = data.state.generation;
+                for (const address of data.sources.get(candidate.url) || []) {
+                    const record = externalRecord(address), storedAt = data.state.storedAt[address];
+                    if (!record || candidate.credentials !== record.credentials || candidate.kind !== record.kind || storedAt == null) continue;
+                    const expiresAt = Math.min(record.expiresAt, storedAt + policy.ttlMs);
+                    if (now() >= expiresAt) continue;
+                    const strict = record.tier === 'immutable' && plan.external && candidate.immutable;
+                    if (!strict && !(plan.characterResources && CHARACTER_KINDS.has(candidate.kind))) continue;
+                    const stored = await data.cache.match(address);
+                    if (generation !== epoch || bodyGeneration !== data.state.generation || attempt.invalidated) break;
+                    if (stored && now() < expiresAt && (strict || matchesExternalType(stored, candidate.kind))) { metrics.hits++; return stored; }
+                }
+            } catch { return fetchImpl(request); }
+            metrics.misses++;
+            const startedAt = now(), response = await fetchImpl(request);
+            if (generation !== epoch || attempt.invalidated) return response;
+            const admission = externalAdmission(response, candidate, plan, startedAt, now());
+            if (admission && event.waitUntil && !(Number(response.headers.get('content-length')) > MAX_FILE)) {
+                storageTask = storeExternal(response, plan, candidate, admission, generation, bodyGeneration, attempt)
+                    .catch(() => { metrics.storageFailures = (metrics.storageFailures || 0) + 1; })
+                    .finally(() => attempt.finish());
+                event.waitUntil(storageTask);
+            }
+            return response;
+        } finally {
+            if (!storageTask) attempt.finish();
+        }
+    }
+    async function refreshExternal(url, plan, data, generation, expectedMutation) {
+        const records = [...(data.sources.get(url) || [])].map(address => [address, externalRecord(address)])
+            .filter(([, record]) => record && (tierEnabled(plan, record.tier) || (record.tier === 'immutable' && plan.characterResources && CHARACTER_KINDS.has(record.kind))));
+        if (!records.length) throw new Error('缓存未保存');
+        let reload = false;
+        for (const [address, record] of records) {
+            currentGeneration(generation);
+            if (data.state.generation !== expectedMutation) throw new Error('缓存已被其他操作修改，该批更新已停止');
+            const stored = await data.cache.match(address);
+            if (!stored) throw new Error('缓存未保存');
+            const { protocol, pathname } = new URL(url);
+            const candidate = { url, credentials: record.credentials, kind: record.kind, immutable: protocol === 'https:' && LEGACY_EXTERNAL_PATH.test(pathname) };
+            // Keep the current admission class unless the user explicitly
+            // switched from strict immutable to character caching.
+            const tier = record.tier === 'immutable' && !plan.external ? 'character' : record.tier;
+            // A fetch initiated by the worker has no element destination. Only
+            // replace the captured copy if the origin still returns safe bytes
+            // for the same type without relying on request header variants.
+            const request = new Request(url, { mode: 'cors', credentials: record.credentials, cache: 'no-store' });
+            const attempt = trackExternal(plan, candidate);
+            let response;
+            try {
+                const startedAt = now();
+                response = await fetchImpl(request);
+                currentGeneration(generation);
+                const refreshPlan = { external: tier === 'immutable', characterResources: tier === 'character' };
+                const admission = externalAdmission(response, candidate, refreshPlan, startedAt, now());
+                if (!admission) throw new Error(tier === 'immutable'
+                    ? '外部资源未提供可安全保存的 public + immutable 响应，保留旧副本'
+                    : '外部资源未提供可安全保存的公开响应，保留旧副本');
+                if (!await storeExternal(response, plan, candidate, admission, generation, expectedMutation, attempt)) {
+                    throw new Error('外部资源未保存：容量不足或操作期间缓存已变化');
+                }
+            } finally {
+                attempt.finish();
+                if (response?.body && !response.bodyUsed) void response.body.cancel().catch(() => {});
+            }
+            reload ||= ['script', 'style', 'html'].includes(record.kind) || /\.(?:m?js|css)$/i.test(pathname);
+        }
+        return reload;
     }
     async function handle(event) {
         const generation=epoch,request=event.request,url=new URL(request.url);
@@ -524,18 +761,19 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
             return network;
         }
         if(request.method!=='GET'||url.pathname.startsWith(API+'/'))return fetchImpl(request);
-        const local=url.origin===origin;
+        const local=url.origin===origin, candidate=local?null:externalCandidate(request);
+        if(!local&&!candidate)return fetchImpl(request);
         // These URLs are generated or overridden by ST middleware, not public files.
         if(local && ['/lib.js','/css/user.css'].includes(url.pathname))return fetchImpl(request);
         if(local && !['/script.js','/lib.js'].includes(url.pathname) && !['/scripts/','/css/','/lib/','/webfonts/'].some(prefix=>url.pathname.startsWith(prefix)))return fetchImpl(request);
         let plan;try{plan=await getBinding(event.clientId);}catch(error){
             if(error.cleanup)event.waitUntil?.(error.cleanup);
-            if(!error.boundPage)return fetchImpl(request);
+            if(!local||!error.boundPage)return fetchImpl(request);
             (await validClient(event.clientId))?.postMessage({type:'tavern-sprint-assets-updated',changes:[{url:request.url,requiresReload:true,prepared:false,unavailable:true}]});
             return new Response('Resource cache identity could not be confirmed; refresh SillyTavern',{status:error.status||503});
         }
         if(generation!==epoch||!plan?.enabled)return fetchImpl(request);
-        if(!local)return plan.external?external(request,plan,event,{generation}):fetchImpl(request);
+        if(!local)return external(request,plan,event,candidate,generation);
         const item=assetMap(plan).get(url.pathname);if(!item)return fetchImpl(request);
         if((plan.networkOnly||[]).includes(item.url))return fetchImpl(request);
         const compressedSilence=plan.silencePreload===true && item.url==='/scripts/extensions/third-party/Extension-Silence/silence.m4a';
