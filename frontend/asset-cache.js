@@ -182,6 +182,11 @@ export function installAssetCache({globals=globalThis,document=globals.document,
             if(result.requiresReload)state.pendingReload=true;
             changed();return result;
         },
+        async reportSources(entries, { signal: operationSignal } = {}) {
+            if (!await runtime.ready || !state.sourceTracking) return;
+            checkLive(operationSignal);
+            return request('tavern-sprint-assets-sources', { entries }, { operationSignal });
+        },
         async clear(){const result=await runtime.manage('remove',{target:{level:'default'}});state.bytes=Math.max(0,state.bytes-(result.removedBytes||0));if(result.requiresReload)state.pendingReload=true;changed();return result;},
         dispose(){if(closed)return;const worker=service?.controller||registration?.active;if(isOurs(worker))worker.postMessage({type:'tavern-sprint-assets-dispose'});closed=true;for(const finish of [...requests])finish(new DOMException('Resource cache closed','AbortError'));globals.clearTimeout(timer);service?.removeEventListener('message',onMessage);service?.removeEventListener('controllerchange',onControllerChange);globals.removeEventListener?.('focus',focus);state.active=false;changed();},
     };
@@ -203,7 +208,7 @@ export function installAssetCache({globals=globalThis,document=globals.document,
         if(closed)return false;
         const status=await request('tavern-sprint-assets-status');
         if(closed)return false;
-        Object.assign(state,{active:status.enabled,reason:status.enabled?'本地资源缓存已连接':'本地资源缓存未启用',hits:status.hits,misses:status.misses,bytes:status.bytes});
+        Object.assign(state,{sourceTracking:status.sourceTracking===true,active:status.enabled,reason:status.enabled?'本地资源缓存已连接':'本地资源缓存未启用',hits:status.hits,misses:status.misses,bytes:status.bytes});
         service.addEventListener('message',onMessage);service.addEventListener('controllerchange',onControllerChange);globals.addEventListener?.('focus',focus);schedule();changed();return state.active;
     })().catch(error=>{
         state.supported=false;state.active=false;

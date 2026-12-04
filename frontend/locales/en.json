@@ -1,4 +1,13 @@
 {
+  "全部来源": "All sources",
+  "角色卡引用": "Character references",
+  "普通页面资源": "Page resources",
+  "共用资源": "Shared resources",
+  "来源未知": "Unknown source",
+  "已观察来源": "Observed sources",
+  "；还有其他来源": "; additional sources",
+  "按已加载的角色消息引用和可访问内嵌前端追踪；多角色或页面共用时标记为共用。未能追踪的请求及旧缓存显示来源未知，不代表完整调用链。": "Tracks loaded character-message references and accessible embedded frontends. Resources used by multiple characters or also by the page are marked shared. Untraced requests and older caches have unknown sources; this is not a complete initiator trace.",
+  "资源缓存尚不支持来源筛选，请关闭本站所有页面后重新打开。": "This resource cache does not yet support source filtering. Close all tabs for this site, then reopen it.",
   "关于": "About",
   "作者": "Author",
   "前端版本": "Frontend version",

@@ -1,4 +1,5 @@
 import { getI18n, LANGUAGES } from './i18n.js';
+import { installResourceProvenance } from './resource-provenance.js';
 import { createCacheManager } from './cache-manager.js';
 import { createCachePanel } from './cache-panel.js';
 import { createCdnPanel } from './cdn-panel.js';
@@ -41,6 +42,7 @@ const bootProviders = { ...providers };
 let activationSettled = false;
 let replacingRuntime = false;
 const managementLifetime = new AbortController();
+installResourceProvenance({ signal: managementLifetime.signal });
 let cacheManager, cachePanel, cdnPanel;
 let saving = false;
 let preloadMetrics;

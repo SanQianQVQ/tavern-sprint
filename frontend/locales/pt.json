@@ -1,4 +1,13 @@
 {
+  "全部来源": "Todas as fontes",
+  "角色卡引用": "Referências de personagens",
+  "普通页面资源": "Recursos da página",
+  "共用资源": "Recursos compartilhados",
+  "来源未知": "Fonte desconhecida",
+  "已观察来源": "Fontes observadas",
+  "；还有其他来源": "; outras fontes",
+  "按已加载的角色消息引用和可访问内嵌前端追踪；多角色或页面共用时标记为共用。未能追踪的请求及旧缓存显示来源未知，不代表完整调用链。": "Rastreia referências carregadas em mensagens de personagens e frontends integrados acessíveis. Recursos usados por vários personagens ou também pela página são marcados como compartilhados. Solicitações não rastreadas e caches antigos têm fonte desconhecida; não é um rastreamento completo dos iniciadores.",
+  "资源缓存尚不支持来源筛选，请关闭本站所有页面后重新打开。": "Este cache de recursos ainda não permite filtrar por fonte. Feche todas as abas deste site e abra-o novamente.",
   "关于": "Sobre",
   "作者": "Autor",
   "前端版本": "Versão do frontend",
