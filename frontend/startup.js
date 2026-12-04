@@ -155,7 +155,8 @@ export async function parseFrames(response,kind) {
     } catch(error) { await reader.cancel(error).catch(()=>{});throw error; }
     finally {reader.releaseLock();}
 }
-export async function readStartup(kind,init,{fetchImpl=globalThis.fetch,planPromise=globalThis.__tavernSprintPlan,activatePresets,globals=globalThis}={}) {
+export async function readStartup(kind,init,{fetchImpl,planPromise=globalThis.__tavernSprintPlan,activatePresets,globals=globalThis}={}) {
+    if (fetchImpl === undefined) fetchImpl = (...args) => globals.fetch(...args);
     const read=READS[kind]; if(!read)throw new Error('Unknown startup read');
     const lifetime=kind==='characters' ? globals[Symbol.for('tavern-sprint.runtime')]?.configurationSignal : undefined;
     const checkCurrent=()=>{if(kind==='characters'){init.signal?.throwIfAborted();lifetime?.throwIfAborted();}};

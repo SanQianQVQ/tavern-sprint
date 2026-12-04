@@ -26,6 +26,16 @@
 
 旧扩展若同步读取全部预设／快速回复正文，需要保留对应全量兼容模式，或单独适配其消费者。[两种加载模式](data-loading.md)
 
+## Early Bridge 与资源缓存
+
+柏宝库的 `__baibaokuEarlyBridge` 是它自己的早期接入接口，不是 SillyTavern 的通用库。TavernSprint 使用自己的早期入口，同时识别该接口协调重叠功能；不需要另外安装 Early Bridge。
+
+资源专项已在官方 Extension-Silence 1.0.0 与 LittleWhiteBox 3.3.0（6057e88）进行真实浏览器冷／暖刷新验证：Silence 保持循环播放，Range 内容一致；小白酒馆 Vue 界面可以打开，暖页角色卡面板能读取全部 24 张卡及缩略图。
+
+静态资源缓存保留原 URL、模块身份和原生执行顺序。预下载不等于提前执行扩展：依赖顺序和插件初始化仍由 SillyTavern 管理。已存在其他 Service Worker 时，不抢占其控制权，面板说明不可用原因。
+
+外部插件中的跨域资源受 CORS 和服务器缓存声明约束；不可读取的响应或没有明确版本化缓存承诺的外链保持原生加载。[缓存范围](cache-and-cdn.md)
+
 ## 第三方版本风险
 
 柏宝库 0.7.4 的依赖检查中，`npm audit --omit=dev` 报告 4 个 high 依赖条目：`basic-ftp`、`get-uri`、`pac-proxy-agent`、`proxy-agent`；后三个包含同一传递依赖链，不是四个独立漏洞。涉及 [GHSA-c475-qrg2-pj4r](https://github.com/advisories/GHSA-c475-qrg2-pj4r) 等问题。生产使用该版本前，应升级或由部署负责人处置依赖风险，再验证兼容性。

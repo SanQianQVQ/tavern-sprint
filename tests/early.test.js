@@ -60,3 +60,36 @@ test('disabled extension preload makes no extension plan request', async () => {
  assert.deepEqual(await running.preload,{requested:0,failed:0,core:{requested:0,failed:0},extensions:{requested:0,failed:0}});
  assert.deepEqual(calls,['/api/plugins/tavern-sprint/plan/core']);
 });
+
+test('private cache installs before plan consumers, without delaying core downloads',async()=>{
+ const {document,Event}=new JSDOM('',{url:'http://localhost/'}).window;document.defaultView.DOMTokenList.prototype.supports=()=>true;
+ let release,installed=false;const imports=[];
+ const running=early.startPreloading(document,async()=>Response.json({core:['/core.js'],providers:{worldCache:'tavern'},capabilities:{worldCache:{supported:true}}}),{globals:{indexedDB:{}},importModule:async url=>{imports.push(url);await new Promise(resolve=>release=resolve);return {installPrivateDataCache(){installed=true;}};}});
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(document.querySelector('link').href,'http://localhost/core.js');assert.equal(installed,false);
+ release();await running.plan;assert.equal(installed,true);assert.deepEqual(imports,['./private-data.js']);
+ document.querySelector('link').dispatchEvent(new Event('load'));await running.preload;
+});
+test('special prefetch discovers eligible extensions without preloading their JavaScript',async()=>{
+ const {document}=new JSDOM('',{url:'http://localhost/'}).window;document.defaultView.DOMTokenList.prototype.supports=()=>true;
+ let prepared;const globals={};
+ const running=early.startPreloading(document,async url=>Response.json(url.endsWith('/core')?{core:[],providers:{silencePreload:'tavern'},capabilities:{}}:{extensions:['/scripts/extensions/third-party/Extension-Silence/index.js'],styles:[]}),{globals,importModule:async()=>({installAssetCache:()=>({prepare:async value=>prepared=value})})});
+ await running.preload;await globals.__tavernSprintAssetWarmup;assert.equal(document.querySelectorAll('link').length,0);assert.equal(prepared.modules.length,1);
+});
+test('CSS preload downloads without applying the stylesheet',async()=>{
+ const {document,Event}=new JSDOM('',{url:'http://localhost/'}).window;document.defaultView.DOMTokenList.prototype.supports=()=>true;
+ const pending=early.preloadStyles(['/style.css','/not.js','https://other.test/style.css'],document);
+ const link=document.querySelector('link');assert.equal(link.rel,'preload');assert.equal(link.as,'style');assert.equal(document.querySelector('link[rel=stylesheet]'),null);link.dispatchEvent(new Event('load'));assert.equal((await pending).requested,1);
+});
+test('Silence-only warmup waits for native core module loading when modulepreload is off',async()=>{
+ const {document,Event}=new JSDOM('',{url:'http://localhost/'}).window;document.defaultView.DOMTokenList.prototype.supports=()=>true;
+ let readyState='loading',prepared=false;Object.defineProperty(document,'readyState',{get:()=>readyState});
+ const globals={};const running=early.startPreloading(document,async url=>Response.json(url.endsWith('/core')?{core:[],providers:{corePreload:'native',silencePreload:'tavern'},capabilities:{}}:{extensions:['/scripts/extensions/third-party/Extension-Silence/index.js'],styles:[]}),{globals,importModule:async()=>({installAssetCache:()=>({prepare:async()=>{prepared=true;}})})});
+ await running.preload;await new Promise(resolve=>setImmediate(resolve));assert.equal(prepared,false);
+ readyState='interactive';document.dispatchEvent(new Event('DOMContentLoaded'));await globals.__tavernSprintAssetWarmup;assert.equal(prepared,true);
+});
+
+test('optional private cache download failure preserves the startup plan and disables only private caches',async()=>{
+ const {document}=new JSDOM('',{url:'http://localhost/'}).window;document.defaultView.DOMTokenList.prototype.supports=()=>true;
+ const running=early.startPreloading(document,async()=>Response.json({core:[],providers:{worldCache:'tavern',presetCache:'tavern',extensionPreload:'native'},capabilities:{worldCache:{supported:true},presetCache:{supported:true},extensionPreload:{supported:true}}}),{globals:{indexedDB:{},console:{warn(){}}},importModule:async()=>{throw new TypeError('Module download failed');}});
+ const plan=await running.plan;assert.equal(plan.providers.worldCache,'native');assert.equal(plan.providers.presetCache,'native');assert.equal(plan.capabilities.worldCache.supported,false);assert.equal(plan.capabilities.extensionPreload.supported,true);await running.preload;
+});

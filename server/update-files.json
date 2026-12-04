@@ -1,9 +1,11 @@
 [
   ".tavern-sprint-character-behavior-patch.json",
   ".tavern-sprint-character-catalog-patch.json",
+  ".tavern-sprint-compression-patch.json",
   ".tavern-sprint-macro-text-patch.json",
   ".tavern-sprint-patch.json",
   ".tavern-sprint-preset-catalog-patch.json",
+  ".tavern-sprint-private-data-patch.json",
   ".tavern-sprint-quick-reply-catalog-patch.json",
   ".tavern-sprint-quick-reply-patch.json",
   ".tavern-sprint-settings-save-patch.json",
@@ -47,5 +49,6 @@
   "src/endpoints/characters.js",
   "src/endpoints/chats.js",
   "src/endpoints/settings.js",
-  "src/plugin-loader.js"
+  "src/plugin-loader.js",
+  "src/server-main.js"
 ]

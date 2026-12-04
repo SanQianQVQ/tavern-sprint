@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { promisify } from 'node:util';
+import { execFile } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { installObserver, requestObservation } from '../tools/observe-server.mjs';
@@ -91,4 +92,46 @@ test('global character disk cache is not mistaken for a user PNG body', async ()
         assert.equal(observer.snapshot().reads.character, undefined);
         assert.deepEqual(observer.snapshot().reads.infrastructure, { operations: 1, uniqueFiles: 1, returnedBytes: 2, failedOperations: 1 });
     } finally { await observer.close(); fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+
+test('disconnected clients and extra command data cannot disrupt the observed process', async t => {
+    const root = fs.mkdtempSync(path.join(tmpdir(), 'sprint-disconnect-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const source = `
+        import fs from 'node:fs';
+        import net from 'node:net';
+        import path from 'node:path';
+        import assert from 'node:assert/strict';
+        import { installObserver, requestObservation } from ${JSON.stringify(new URL('../tools/observe-server.mjs', import.meta.url).href)};
+        const root = ${JSON.stringify(root)};
+        const socketPath = path.join(root, 'metrics.sock');
+        const observer = await installObserver({ dataRoot: root, socketPath });
+        try {
+            await new Promise((resolve, reject) => {
+                const client = net.createConnection(socketPath);
+                client.on('error', reject);
+                client.once('connect', () => client.write(JSON.stringify({ command: 'snapshot' }) + '\\n', () => {
+                    client.destroy(); resolve();
+                }));
+            });
+            await new Promise(resolve => setImmediate(resolve));
+            const reset = await requestObservation(socketPath, { command: 'reset', phase: 'after-disconnect' });
+            assert.equal(reset.phase, 'after-disconnect');
+            assert.equal((await requestObservation(socketPath)).phase, 'after-disconnect');
+            await new Promise((resolve, reject) => {
+                const client = net.createConnection({ path: socketPath, allowHalfOpen: true });
+                client.on('error', reject);
+                client.once('connect', () => client.write(JSON.stringify({ command: 'reset', phase: 'first-response' }) + '\\n'));
+                client.once('data', () => {
+                    observer.reset('server-work');
+                    client.write('extra data\\n');
+                });
+                client.once('end', () => setImmediate(() => { client.destroy(); resolve(); }));
+            });
+            assert.equal((await requestObservation(socketPath)).phase, 'server-work');
+        } finally { await observer.close(); fs.rmSync(root, { recursive: true, force: true }); }
+    `;
+    const result = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', source], { timeout: 10000 });
+    assert.equal(result.stderr, '');
 });

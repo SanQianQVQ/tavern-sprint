@@ -104,3 +104,13 @@ test('response byte accounting keeps received chunks when loadingFinished is abs
     assert.equal(streamed.receivedDecodedBytes, 280);
     assert.equal(transferredBytes([streamed, { bytes: 120, receivedEncodedBytes: 100 }]), 270);
 });
+
+test('single-page CDP does not claim complete worker traffic or valid worker throttling', async () => {
+    const tool = await import('../tools/benchmark.mjs');
+    assert.equal(typeof tool.measurementCoverage,'function');
+    assert.equal(tool.measurementCoverage('constrained',true).valid,false);
+    assert.equal(tool.measurementCoverage('local',true).networkTotalsComplete,false);
+    assert.equal(tool.measurementCoverage('local',false).networkTotalsComplete,true);
+    const rows=tool.summarize([{condition:'constrained',cache:'cold',validMeasurement:false,appReadyMs:1},{condition:'local',cache:'warm',validMeasurement:true,appReadyMs:50,domReadyMs:60,requestCount:null,transferredBytes:null,longestTaskMs:2,totalBlockingMs:0}]);
+    assert.equal(rows.length,1);assert.equal(rows[0].transferredBytes,null);assert.equal(rows[0].appReadyMs.median,50);
+});

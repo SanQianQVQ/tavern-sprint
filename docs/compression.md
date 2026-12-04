@@ -1,8 +1,25 @@
-# 压缩实验：保留动态默认，优先验证静态预压缩
+# 全局压缩设置与实验
 
-## 结论
+## 从前端控制源站压缩
 
-**不修改全局实时压缩默认。下一项值得验证的是公共静态资源预压缩 Brotli 6，gzip 回退保留 6。**
+管理员打开 **性能优化 → 传输压缩**，选择：
+
+- **跟随酒馆默认**：使用 SillyTavern 原有压缩中间件。
+- **关闭源站压缩**：停止本压缩入口及 TavernSprint 媒体读取接口的压缩。
+- **自动协商 Brotli / gzip**：按浏览器支持和偏好选择编码；等级默认 Brotli 4、gzip 6。
+- **仅 gzip**：不向不接受 gzip 的客户端强行发送 gzip。
+
+支持 gzip 1–9、Brotli 0–11。先用默认等级；动态 JSON 每次编码都消耗 CPU，最高等级通常不适合实时请求。等级只影响启用该算法的模式。
+
+策略保存在服务器，影响所有用户。成功保存后，新请求使用新策略，已开始的传输保持原策略。首次安装压缩入口需要停服运行准备命令并重启；界面显示是否仍需重启。卸载恢复原生压缩入口。
+
+自动与仅 gzip 模式跳过 SSE、Range/206 和已经编码的响应，保留原生压缩阈值、`Vary: Accept-Encoding` 与 `no-transform` 规则。小于阈值的响应没有 `Content-Encoding` 是正常行为。Silence 的静音音频可单独走收益型 gzip 预压缩；即使自动模式优先 Brotli，它仍可能选择更小的 gzip 产物。
+
+**Cloudflare 是独立的一层。**关闭源站压缩不代表最终响应一定没有 `Content-Encoding`；CDN 可以重新编码。若要全链路关闭，还需调整 Cloudflare 的压缩规则。[CDN 配置边界](cache-and-cdn.md)
+
+## 原生基线与等级实验
+
+下面是先前 1.19.1 基线的测量，说明为什么默认仍保留 Brotli 4 / gzip 6，而不是一律提高等级。
 
 SillyTavern 1.19.1 已启用响应压缩。浏览器基线测量中 `/script.js`、`/lib.js` 的响应为 `Content-Encoding: br`，同时具有 `Cache-Control: public, max-age=0`、`Vary: Origin, Accept-Encoding` 和弱 ETag。不能把“开启 gzip”当作新增优化。
 

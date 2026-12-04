@@ -177,17 +177,23 @@ export async function installObserver({ dataRoot, sourceRoot, socketPath, interv
         if (socketPath) {
             if (!path.isAbsolute(socketPath)) throw new Error('socketPath must be absolute');
             server = net.createServer(socket => {
+                // A timed-out observer client must never take down the measured host.
+                socket.on('error', () => socket.destroy());
                 socket.setEncoding('utf8'); socket.setTimeout(3000, () => socket.destroy());
-                let input = '';
+                let input = '', responded = false;
                 socket.on('data', chunk => {
+                    if (responded || socket.destroyed) return;
                     input += chunk;
                     if (input.length > 1024) return socket.destroy();
                     if (!input.includes('\n')) return;
+                    responded = true;
+                    let result;
                     try {
                         const request = JSON.parse(input.slice(0, input.indexOf('\n')));
                         if (!['snapshot', 'reset'].includes(request.command)) throw new Error('Unknown observer command');
-                        socket.end(`${JSON.stringify(request.command === 'reset' ? reset(request.phase) : snapshot())}\n`);
-                    } catch (error) { socket.end(`${JSON.stringify({ error: error.message })}\n`); }
+                        result = request.command === 'reset' ? reset(request.phase) : snapshot();
+                    } catch (error) { result = { error: error.message }; }
+                    if (!socket.destroyed && !socket.writableEnded) socket.end(`${JSON.stringify(result)}\n`);
                 });
             });
             await new Promise((resolve, reject) => { server.once('error', reject); server.listen(socketPath, resolve); });
