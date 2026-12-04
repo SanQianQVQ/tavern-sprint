@@ -1,6 +1,6 @@
+import { getI18n } from './i18n.js';
 const API = '/api/plugins/tavern-sprint/catalog/characters';
 const BRIDGE = '__tavernSprintCharacterSearch';
-function failure(message, fields = {}) { return Object.assign(new Error(`角色搜索：${message}`), fields); }
 function waitForIndex(signal) {
     return new Promise((resolve, reject) => {
         signal.throwIfAborted();
@@ -16,11 +16,14 @@ function tagKey(tags) {
 
 /** Async preparation is limited to native display boundaries; results() stays synchronous. */
 export function createCharacterSearch({
+    globals = globalThis,
+    translate: t = getI18n(globals).t,
     fetchImpl = globalThis.fetch,
     getTagsList,
     wait = waitForIndex,
-    onError = error => globalThis.toastr?.error(error.message, '角色搜索失败'),
+    onError = error => globals.toastr?.error(error.message, t('角色搜索失败'), { escapeHtml: true }),
 } = {}) {
+    const failure = (message, fields = {}) => Object.assign(new Error(t`角色搜索：${t(message)}`), fields);
     let states = new WeakMap(), knownFilters = new WeakSet(), disposed = false, tagsModule;
     const active = new Set();
     const queryFor = filter => filter.getFilterData('search');
@@ -44,7 +47,7 @@ export function createCharacterSearch({
                 if (payload.code === 'CATALOG_CHANGED' || payload.code === 'CHARACTER_CHANGED') continue;
                 throw failure('目录已变化，请刷新角色列表后重试', { status: 409, code: payload.code });
             }
-            if (!response.ok) throw failure(response.status === 409 ? '目录已变化，请刷新角色列表后重试' : [429, 503].includes(response.status) ? '搜索服务忙碌或暂不可用，请稍后重试' : response.status === 413 ? '当前标签目录超过搜索请求上限，请使用原生角色读取' : `读取失败 (${response.status})`, { status: response.status });
+            if (!response.ok) throw failure(response.status === 409 ? '目录已变化，请刷新角色列表后重试' : [429, 503].includes(response.status) ? '搜索服务忙碌或暂不可用，请稍后重试' : response.status === 413 ? '当前标签目录超过搜索请求上限，请使用原生角色读取' : t`读取失败 (${response.status})`, { status: response.status });
             let payload = await response.json();
             signal.throwIfAborted();
             if (response.status === 202) {
@@ -53,7 +56,7 @@ export function createCharacterSearch({
                     if (payload.state !== 'building') throw failure('角色索引构建失败');
                     await wait(signal); signal.throwIfAborted();
                     const status = await fetchImpl(`${API}/status`, { headers, signal, cache: 'no-store' });
-                    if (!status.ok) throw failure(`索引读取失败 (${status.status})`, { status: status.status });
+                    if (!status.ok) throw failure(t`索引读取失败 (${status.status})`, { status: status.status });
                     payload = await status.json(); signal.throwIfAborted();
                 }
                 continue;
@@ -134,7 +137,7 @@ export function createCharacterSearch({
 
 export function activateCharacterSearch(globals = globalThis, options = {}) {
     globals[BRIDGE]?.dispose();
-    const bridge = createCharacterSearch(options);
+    const bridge = createCharacterSearch({ globals, ...options });
     globals[BRIDGE] = bridge;
     return bridge;
 }
