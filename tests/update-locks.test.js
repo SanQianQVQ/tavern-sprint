@@ -143,12 +143,13 @@ await (await import(${JSON.stringify(transaction)})).applyPendingUpdate(process.
 test('old bootstrap is reported as requiring preparation; repeated prepare reuses immutable dependencies', async t => {
     const f = await fixture(t);
     const { updatePatchStatus } = await import('../server/update-patch.js');
-    const first = JSON.parse(await fs.readFile(path.join(f.directory, 'lock-dependencies.json')));
+    const dependencies = async () => process.platform === 'linux' ? null : JSON.parse(await fs.readFile(path.join(f.directory, 'lock-dependencies.json')));
+    const first = await dependencies();
     await fs.writeFile(path.join(f.directory, 'bootstrap.mjs'), '// old PID-only bootstrap');
     assert.equal((await updatePatchStatus(f.root, {pluginRoot:f.pluginRoot})).supported, false);
     assert.equal((await installUpdatePatches(f.root, {pluginRoot:f.pluginRoot})).supported, true);
     assert.equal((await updatePatchStatus(f.root, {pluginRoot:f.pluginRoot})).supported, true);
-    assert.deepEqual(JSON.parse(await fs.readFile(path.join(f.directory, 'lock-dependencies.json'))), first);
+    assert.deepEqual(await dependencies(), first);
     const host = await start(t, f);
     assert.equal(host.result.ready, true, host.result.error);
     // A newer copied runner still contends with the old loaded runner's lease.

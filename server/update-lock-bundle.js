@@ -8,6 +8,9 @@ import { readJson, writeJson } from './update-common.js';
 // while they are loaded (notably Windows). Keep immutable dependency bundles;
 // old runners and recovery snapshots continue to refer to their own bundle.
 export async function prepareLockDependencies(directory) {
+    // Linux uses the system flock command, including musl installations where
+    // the optional native package has no usable prebuild.
+    if (process.platform === 'linux') return null;
     const packages = new Map();
     async function visit(name, from) {
         const require = createRequire(from);

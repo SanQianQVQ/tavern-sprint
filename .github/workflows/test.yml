@@ -22,6 +22,13 @@ jobs:
       - run: node --test tests/update-locks-docker.test.js
         env:
           TAVERN_SPRINT_DOCKER_TEST_IMAGE: node:22-alpine
+      - name: Alpine installation without native build tools
+        run: |
+          docker run --rm --mount type=bind,src="$PWD",dst=/source,readonly node:22-alpine sh -c '
+            mkdir /test && cp /source/package*.json /test/ &&
+            cp -r /source/server /source/tests /source/tools /test/ && cd /test &&
+            npm ci --omit=dev --no-audit --no-fund &&
+            node --test --test-skip-pattern="direct CLI can replace" tests/update-locks.test.js'
   lock-platforms:
     strategy:
       fail-fast: false
