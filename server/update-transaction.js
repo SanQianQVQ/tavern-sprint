@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { acquireUpdateLock } from './update-lock.js';
 import { runCommand,readJson,writeJson,ensureUpdateDirectory,commandOptions,inspectRepository,updateFiles,updateError,replaceRunner,writeText } from './update-common.js';
 
 async function exists(file) {try{await fs.lstat(file);return true;}catch(error){if(error.code==='ENOENT')return false;throw error;}}
@@ -96,15 +97,34 @@ async function apply(root,{pluginRoot,runner=runCommand}={}) {
     }
 }
 
-export async function applyPendingUpdate(root,options={}) {
-    root=await fs.realpath(root);
-    const directory=await ensureUpdateDirectory(root),lock=path.join(directory,'apply.json');
-    const previous=await readJson(lock,null);
-    if(previous) {
-        try {process.kill(previous.pid,0);throw updateError('另一个更新应用进程仍在运行，请等待它完成');}
-        catch(error){if(error.code!=='ESRCH')throw error;}
-        await fs.rm(lock);
+async function applyWithLease(root, options, lease) {
+    lease.record('apply.json');
+    try { return await apply(root, options); }
+    finally { lease.clear('apply.json'); }
+}
+
+export async function applyPendingUpdate(root, options={}) {
+    root = await fs.realpath(root);
+    await ensureUpdateDirectory(root);
+    const lease = acquireUpdateLock(root);
+    try { return await applyWithLease(root, options, lease); }
+    finally { lease.release(); }
+}
+
+// Startup applies in the owning process, then retains the same kernel lease
+// across the handoff to server-main. There is no runtime-check/apply-lock gap.
+export async function applyBeforeServerStart(root, options={}) {
+    root = await fs.realpath(root);
+    await ensureUpdateDirectory(root);
+    const lease = acquireUpdateLock(root);
+    const onExit = () => { try { lease.release(); } catch {} };
+    process.once('exit', onExit);
+    try {
+        lease.record('runtime.json');
+        return await applyWithLease(root, options, lease);
+    } catch (error) {
+        process.removeListener('exit', onExit);
+        lease.release();
+        throw error;
     }
-    await fs.writeFile(lock,JSON.stringify({pid:process.pid}),{flag:'wx',mode:0o600});
-    try {return await apply(root,options);}finally{await fs.rm(lock,{force:true});}
 }
