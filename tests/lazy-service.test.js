@@ -77,7 +77,7 @@ test('entity routes enforce private authenticated per-feature access and light s
  res=response();await handlers.get('POST /catalog/entities/quickreplies/query')({user,body:{}},res);assert.equal(res.code,503);
  res=response();const chunks=[];res.on('data',chunk=>chunks.push(chunk));await handlers.get('POST /startup/settings-lazy')({user,body:{}},res);
  const data=await parseFrames(new Response(Buffer.concat(chunks),{headers:res.headers}),'settings');assert.equal(JSON.parse(data.settings).saved,123);assert.equal('openai_settings' in data,false);assert.equal('instruct' in data,false);assert.equal('quickReplyPresets' in data,false);
- for(const file of ['entity-catalog','preset-catalog','quick-reply-catalog'])assert.equal(typeof handlers.get(`GET /assets/frontend/${file}.js`),'function');
+ for(const file of ['entity-catalog','preset-catalog','quick-reply-catalog','workbench'])assert.equal(typeof handlers.get(`GET /assets/frontend/${file}.js`),'function');
 });
 test('central uninstall removes lazy consumers before original startup anchors',async t=>{
  const f=await fixture(t);const files=Object.keys(presets);const before=await Promise.all(files.map(file=>fs.readFile(path.join(f.root,file),'utf8')));
