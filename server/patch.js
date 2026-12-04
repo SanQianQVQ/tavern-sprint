@@ -1,3 +1,4 @@
+import { removeMarkdownSpanPatch } from './markdown-span-patch.js';
 import { removeChatDepthPatch } from './chat-depth-patch.js';
 import { removeActiveApiStatusPatch } from './active-api-status-patch.js';
 import { removeCompressionPatch } from './compression-patch.js';
@@ -84,6 +85,7 @@ export async function removePatch(root, {preserveUpdater = false} = {}) {
     await removeBackgroundGalleryPatch(root);
     await removeActiveApiStatusPatch(root);
     await removeChatDepthPatch(root);
+    await removeMarkdownSpanPatch(root);
     await removeCharacterWorkerPatch(root);
     await removeCharacterBackgroundPatch(root);
     await removeCharacterPngPatch(root);
