@@ -93,3 +93,23 @@ test('post-operation statistics failures preserve nested dynamic translations',a
     await i18n.setLanguage('fr');assert.equal(status.textContent,i18n.t('目录统计更新失败：{0}',failure.render()));assert.doesNotMatch(status.textContent,/[\u3400-\u9fff]/);
     panel.close();
 });
+
+test('MVU events refresh visible diagnostics, preserve JSON tab, and stop after disposal', async t => {
+    const {container,i18n,dom}=mount(t);
+    const mvu={available:true,phase:'idle',discovered:0,scheduled:9,completed:0,failed:0,active:0,bytes:0,resources:[]};
+    const diagnostics=createDiagnostics({container,i18n,globals:dom.window,read:()=>({runtime:{active:true,mvu}})});
+    diagnostics.refresh();container.querySelector('[data-diagnostic-view=json]').click();
+    mvu.phase='complete';mvu.completed=1;mvu.bytes=123;
+    mvu.resources=[{url:'https://cdn.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate/artifact/bundle.js',status:'completed',bytes:123,error:''}];
+    dom.window.dispatchEvent(new dom.window.CustomEvent('tavern-sprint:mvu-status'));
+    assert.equal(JSON.parse(container.querySelector('pre').textContent).runtime.mvu.completed,1);
+    assert.equal(container.querySelector('[data-diagnostic-view=json]').getAttribute('aria-selected'),'true');
+    assert.match(container.querySelector('.ts-diagnostic-overview').textContent,/123/);
+    for (const locale of Object.keys(LANGUAGES)) {
+        await i18n.setLanguage(locale);
+        if(!locale.startsWith('zh')) assert.doesNotMatch(container.querySelector('.ts-diagnostic-overview').textContent,/[\u3400-\u9fff]/,locale);
+    }
+    diagnostics.dispose();mvu.completed=2;
+    dom.window.dispatchEvent(new dom.window.CustomEvent('tavern-sprint:mvu-status'));
+    assert.equal(JSON.parse(container.querySelector('pre').textContent).runtime.mvu.completed,1);
+});

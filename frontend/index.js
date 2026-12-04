@@ -205,6 +205,7 @@ const cacheStatusChanged = () => {
 };
 globalThis.addEventListener('tavern-sprint:asset-cache-status', cacheStatusChanged);
 globalThis.addEventListener('tavern-sprint:runtime-status', updateStatuses);
+globalThis.addEventListener('tavern-sprint:mvu-status', updateStatuses);
 
 const restartFeatures = Object.entries({ ...server?.capabilities, compression:server?.compression || {} }).filter(([, capability]) => capability.requiresRestart);
 if (restartFeatures.length) {
@@ -542,6 +543,8 @@ globalThis.addEventListener('pagehide', () => {
     connection.dispose();
     globalThis.removeEventListener('tavern-sprint:asset-cache-status', cacheStatusChanged);
     globalThis.removeEventListener('tavern-sprint:runtime-status', updateStatuses);
+    globalThis.removeEventListener('tavern-sprint:mvu-status', updateStatuses);
+    diagnostics.dispose();
     if (typeof globalThis.cancelIdleCallback === 'function') globalThis.cancelIdleCallback(idleUpdate);
     else globalThis.clearTimeout(idleUpdate);
 }, { once: true });
