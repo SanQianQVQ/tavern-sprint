@@ -1,3 +1,4 @@
+import { stripCharacterBackgroundConsumer } from './character-background-patch.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { atomicWrite, patchFailure } from './patch.js';
@@ -19,6 +20,7 @@ const REPLACEMENT = `    // ${MARKER} begin
 
 /** Remove only our exact fragment so the startup adapter can inspect/upgrade its own consumer. */
 export function stripCharacterCatalogConsumer(source) {
+    source = stripCharacterBackgroundConsumer(source, FILE);
     if (!source.includes(MARKER)) return source;
     if (source.split(REPLACEMENT).length !== 2) throw new Error('Character catalog patch was modified; inspect it before removing');
     const stripped = source.replace(REPLACEMENT, ORIGINAL);

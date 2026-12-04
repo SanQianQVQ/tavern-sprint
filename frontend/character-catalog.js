@@ -42,6 +42,7 @@ export async function readCharacterCatalog(init, {
         }
     },
     wait = waitForIndex,
+    background, activateSearch = true,
 } = {}) {
     const lifetime = globals[Symbol.for('tavern-sprint.runtime')]?.configurationSignal;
     const signal = init.signal || lifetime;
@@ -63,6 +64,14 @@ export async function readCharacterCatalog(init, {
     await reconcileCharacterOwnership(plan, { ...init, signal }, { globals, fetchImpl });
     checkCurrent();
     if (plan?.providers?.characterCatalog !== 'tavern' || plan?.capabilities?.characterCatalog?.supported !== true) return fallback();
+
+    if (background && plan.capabilities.characterCatalog.background === true) {
+        const { readBackgroundCharacterCatalog } = await import('./character-background.js');
+        checkCurrent();
+        const result = await readBackgroundCharacterCatalog(init, { globals, fetchImpl, ...background });
+        checkCurrent();
+        if (result) return result;
+    }
 
     const query = { limit: 50, cursor: null, sort: { field: 'id', direction: 'asc' }, search: { mode: 'name', text: '' }, filters: { fav: null } };
     let data = [], generation, total, restarts = 0;
@@ -117,7 +126,7 @@ export async function readCharacterCatalog(init, {
         if (payload.nextCursor === null) {
             if (data.length !== total) throw catalogError('目录分页未完整返回');
             checkCurrent();
-            activateCharacterSearch(globals, { fetchImpl });
+            if (activateSearch) activateCharacterSearch(globals, { fetchImpl });
             return { response, data };
         }
         if (!payload.items.length || cursors.has(payload.nextCursor)) throw catalogError('分页游标未前进');

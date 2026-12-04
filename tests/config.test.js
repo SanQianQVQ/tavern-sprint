@@ -58,3 +58,11 @@ test('cache status reflects observed runtime rather than just the saved toggle',
     assert.equal(featureStatus({...base,name:'assetCache',globals:{__tavernSprintAssetCache:{snapshot:()=>({active:false,supported:false,reason:'另一个 Service Worker 正在运行'})}}}).state,'unavailable');
     assert.equal(featureStatus({...base,name:'worldCache',globals:{__tavernSprintPrivateData:{snapshot:()=>({active:true,worldEnabled:true,storageError:false})}}}).state,'active');
 });
+
+test('character background status distinguishes partial usability, completion and failure', () => {
+    const base = { name:'characterCatalog', draft:'tavern', saved:'tavern', boot:'tavern', capability:{supported:true,background:true} };
+    const status = snapshot => featureStatus({...base,globals:{__tavernSprintCharacterBackground:{snapshot:()=>snapshot}}});
+    assert.deepEqual(status({phase:'interactive',complete:false,progress:{done:20,total:1004}}), {state:'pending',label:'后台索引 20/1004 · 完整目录依赖稍后启用'});
+    assert.deepEqual(status({phase:'complete',complete:true}), {state:'active',label:'角色目录已完整加载 · 正文按需读取'});
+    assert.deepEqual(status({phase:'error',error:'磁盘读取失败'}), {state:'unavailable',label:'磁盘读取失败'});
+});

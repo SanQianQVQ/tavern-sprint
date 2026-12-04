@@ -8,6 +8,8 @@ import { installMacroTextPatch } from '../server/macro-text-patch.js';
 import { installStartupPatches } from '../server/startup-patch.js';
 import { installChatIndexPatch } from '../server/chat-index-patch.js';
 import { installCharacterCatalogPatch } from '../server/character-catalog-patch.js';
+import { installCharacterBackgroundPatch } from '../server/character-background-patch.js';
+import { installCharacterPngPatch } from '../server/character-png-patch.js';
 import { installWorldNamesPatch } from '../server/world-names.js';
 import { installCharacterBehaviorPatches } from '../server/character-behavior-patch.js';
 import { installPresetCatalogPatches } from '../server/preset-catalog-patch.js';
@@ -28,6 +30,8 @@ if(!root) {
     outcomes.presetLazy=await installPresetCatalogPatches(path.resolve(root));
     outcomes.quickReplyLazy=await installQuickReplyCatalogPatch(path.resolve(root));
     outcomes.startupParallel=await installStartupParallelPatch(path.resolve(root));
+    outcomes.characterBackground=await installCharacterBackgroundPatch(path.resolve(root));
+    outcomes.characterPng=await installCharacterPngPatch(path.resolve(root));
     outcomes.updates=await installUpdatePatches(path.resolve(root));
     console.log(JSON.stringify(outcomes,null,2));
     if(!outcomes.updates.supported || Object.values(outcomes).some(value=>value.failureKind==='error'))process.exitCode=1;

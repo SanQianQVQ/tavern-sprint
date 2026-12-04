@@ -1,4 +1,6 @@
 import { removeCompressionPatch } from './compression-patch.js';
+import { removeCharacterBackgroundPatch } from './character-background-patch.js';
+import { removeCharacterPngPatch } from './character-png-patch.js';
 import { removePrivateDataPatch } from './private-data-patch.js';
 import { removeStartupParallelPatch } from './startup-parallel-patch.js';
 import { removeUpdatePatches } from './update-patch.js';
@@ -72,6 +74,8 @@ export async function installQuickReplyPatch(root) {
     }
 }
 export async function removePatch(root, {preserveUpdater = false} = {}) {
+    await removeCharacterBackgroundPatch(root);
+    await removeCharacterPngPatch(root);
     await removeCompressionPatch(root);
     await removePrivateDataPatch(root);
     await removeStartupParallelPatch(root);

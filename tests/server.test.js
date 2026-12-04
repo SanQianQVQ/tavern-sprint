@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 
 const api = await import('../server/index.js').catch(() => ({}));
 async function fixture(t) {
@@ -18,6 +19,36 @@ async function fixture(t) {
     await fs.mkdir(path.join(root, 'users/a/extensions'), {recursive:true});
     return {root, put, user: {directories:{root:path.join(root,'users/a'),extensions:path.join(root,'users/a/extensions')}}};
 }
+test('worker route serves valid classic code behind the same private user boundary', async t => {
+    const f = await fixture(t), handlers = new Map();
+    let middleware;
+    const router = { use(fn) { middleware = fn; }, get(url, fn) { handlers.set(url, fn); }, post() {} };
+    const cwd = process.cwd();
+    try { process.chdir(f.root); await api.init(router); } finally { process.chdir(cwd); }
+    t.after(() => api.exit());
+    const response = () => ({
+        headers: {}, set(key, value) { this.headers[key] = value; return this; },
+        type(value) { this.contentType = value; return this; },
+        send(value) { this.body = value; return this; },
+        sendFile(file) { this.file = file; return this; },
+        sendStatus(code) { this.code = code; return this; },
+        status(code) { this.code = code; return this; }, json(value) { this.body = value; return this; },
+    });
+    const anonymous = response();
+    middleware({}, anonymous, () => assert.fail('anonymous worker request passed authentication'));
+    assert.equal(anonymous.code, 401);
+    const authenticated = response();
+    let allowed = false;
+    middleware({ user: f.user }, authenticated, () => { allowed = true; });
+    assert.equal(allowed, true);
+    await handlers.get('/asset-worker.js')({ user: f.user }, authenticated);
+    assert.equal(authenticated.headers['Cache-Control'], 'private, no-store');
+    assert.equal(authenticated.headers['Service-Worker-Allowed'], '/');
+    assert.equal(authenticated.contentType, 'application/javascript');
+    assert.equal(typeof authenticated.body, 'string');
+    assert.doesNotThrow(() => new vm.Script(authenticated.body));
+    assert.match(authenticated.body, /createAssetWorker/);
+});
 test('patch is idempotent, uninstall preserves later upstream changes', async t => {
     assert.equal(typeof api.installPatch, 'function');
     const {root} = await fixture(t);
@@ -258,24 +289,35 @@ async function catalogFixture(t) {
  async function importFromYaml() {}`);
  await f.put('src/character-card-parser.js','export const parse = () => null;');
  await f.put('src/util.js','export function deepMerge() {}\nexport function clientRelativePath() {}');
+ await f.put('src/endpoints/worldinfo.js','export function readWorldInfoFile() {}');
  for(const name of ['lodash','png-chunks-extract','png-chunk-text'])await f.put(`node_modules/${name}/package.json`,'{"version":"1"}');
  f.user.directories.characters=path.join(f.user.directories.root,'characters');await fs.mkdir(f.user.directories.characters);
  return f;
 }
+test('new user catalogs retain the projection revision loaded by the service after source edits',async t=>{
+ const f=await catalogFixture(t),service=await api.createService(f.root);t.after(()=>service.dispose());
+ const first=await service.catalog(f.user);
+ const sourceFile=path.join(f.root,'src/endpoints/characters.js');
+ await fs.writeFile(sourceFile,(await fs.readFile(sourceFile,'utf8')).replace("name:'Synthetic'","name:'Changed projection'"));
+ const secondRoot=path.join(f.root,'users/b');await fs.mkdir(secondRoot);
+ const second=await service.catalog({directories:{...f.user.directories,root:secondRoot}});
+ assert.equal(second.adapterRevision,first.adapterRevision);
+});
 test('concurrent first catalog requests share one instance and watcher, and failed initialization can retry',async t=>{
  const f=await catalogFixture(t),service=await api.createService(f.root);t.after(()=>service.dispose());
- const read=fs.readFile;let revisions=0,fail=true;
- t.mock.method(fs,'readFile',async(file,...args)=>{if(String(file)===path.join(f.root,'src/endpoints/characters.js')){revisions++;if(fail)throw Object.assign(Error('transient read'),{code:'EIO'});}return read(file,...args);});
+ const read=fs.readFile,realpath=fs.realpath;let revisions=0,fail=true;
+ t.mock.method(fs,'readFile',async(file,...args)=>{if(String(file)===path.join(f.root,'src/endpoints/characters.js'))revisions++;return read(file,...args);});
+ t.mock.method(fs,'realpath',async(file,...args)=>{if(file===f.user.directories.root && fail)throw Object.assign(Error('transient metadata read'),{code:'EIO'});return realpath(file,...args);});
  await assert.rejects(service.catalog(f.user),error=>error.code==='EIO');fail=false;
  const catalogs=await Promise.all(Array.from({length:12},()=>service.catalog(f.user)));
- assert.equal(revisions,2);assert.ok(catalogs.every(value=>value===catalogs[0]));
+ assert.equal(revisions,0);assert.ok(catalogs.every(value=>value===catalogs[0]));
  await catalogs[0].status();assert.ok(catalogs[0].watcher);await service.dispose();assert.equal(catalogs[0].disposed,true);
  await assert.rejects(service.catalog(f.user),error=>error.status===503);
 });
 test('service exit fences a catalog initialization already waiting on metadata',async t=>{
- const f=await catalogFixture(t),service=await api.createService(f.root),read=fs.readFile;let release,started;
+ const f=await catalogFixture(t),service=await api.createService(f.root),realpath=fs.realpath;let release,started;
  const gate=new Promise(resolve=>{release=resolve;}),seen=new Promise(resolve=>{started=resolve;});
- t.mock.method(fs,'readFile',async(file,...args)=>{if(String(file)===path.join(f.root,'src/endpoints/characters.js')){started();await gate;}return read(file,...args);});
+ t.mock.method(fs,'realpath',async(file,...args)=>{if(file===f.user.directories.root){started();await gate;}return realpath(file,...args);});
  const pending=service.catalog(f.user);pending.catch(()=>{});await seen;const exiting=service.dispose();release();
  await assert.rejects(pending,error=>error.status===503);await exiting;
 });
@@ -291,4 +333,32 @@ test('external character owner survives missing TavernSprint shallow capability 
     await assert.rejects(service.saveConfig(f.user, { providers: { characterCatalog: 'unknown-reader' } }), /provider/i);
     await service.saveConfig(f.user, { providers: { characterCatalog: 'tavern' } });
     assert.equal((await service.getConfig(f.user)).providers.characterCatalog, 'native');
+});
+
+test('native PNG optimization follows the authenticated user character provider and service lifetime', async t => {
+    const f = await fixture(t);
+    const { CHARACTERS_PATCHED, CHARACTER_EXPORT } = await import('../server/startup-patch.js');
+    await f.put('public/script.js', `${CHARACTERS_PATCHED}\n        const getData = tavernSprintResult ? tavernSprintResult.data : await response.json();\n        for (let i = 0; i < getData.length; i++) {}\n}`);
+    const consumers = await fs.readFile(new URL('./fixtures/character-png-consumers.js', import.meta.url), 'utf8');
+    await f.put('src/endpoints/characters.js', `const processCharacter = async () => ({}); const useShallowCharacters = true;${CHARACTER_EXPORT}\n${consumers}`);
+    // This integration checks opt-in routing, not native encode/extract. Preserve
+    // the actual parser contract without loading its unused third-party imports.
+    const parser = await fs.readFile(new URL('./fixtures/character-png-parser.js', import.meta.url), 'utf8');
+    await f.put('src/character-card-parser.js', parser.replace(/^import (?:encode|extract|PNGtext) .*;\n/gm, ''));
+    f.user.directories.characters = path.join(f.user.directories.root, 'characters');
+    const file = path.join(f.user.directories.characters, 'invalid.png');
+    await f.put('users/a/characters/invalid.png', 'not a png');
+    const service = await api.createService(f.root); t.after(() => service.dispose());
+    service.pngRegistry.attach();
+    assert.equal((await service.getConfig(f.user)).characterPng.supported, true);
+    assert.equal(await service.pngRegistry.read(file), undefined);
+    const enabled = await service.saveConfig(f.user, { providers: { characterStreaming: 'tavern' } });
+    assert.equal(enabled.providers.characterStreaming, 'tavern');
+    await assert.rejects(service.pngRegistry.read(file), /png file header/i);
+    await service.saveConfig(f.user, { providers: { characterCatalog: 'baibaoku' } });
+    assert.equal(await service.pngRegistry.read(file), undefined);
+    await service.saveConfig(f.user, { providers: { characterStreaming: 'tavern' } });
+    await service.dispose();
+    assert.equal(globalThis[Symbol.for('tavern-sprint.character-png-reader')], undefined);
+    assert.equal(await service.pngRegistry.read(file), undefined);
 });

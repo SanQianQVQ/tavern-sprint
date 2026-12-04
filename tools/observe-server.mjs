@@ -35,8 +35,20 @@ export async function installObserver({ dataRoot, sourceRoot, socketPath, interv
     let started = performance.now();
     let pendingReads = 0;
     let reads = new Map();
+    const descriptors = new Map();
+    let readFileDepth = 0;
     let metadataOperations = {};
+    const rememberDescriptor = (descriptor, file) => {
+        const entry = { file: path.resolve(file instanceof URL ? fileURLToPath(file) : String(file)) };
+        descriptors.set(descriptor, entry);
+        return entry;
+    };
+    const forgetDescriptor = (descriptor, entry) => {
+        if (descriptors.get(descriptor) === entry) descriptors.delete(descriptor);
+    };
     const classify = value => {
+        if (typeof value === 'number') value = descriptors.get(value)?.file;
+        if (value === undefined) return null;
         const content = categoryFor(value, dataRoot);
         if (content || !sourceRoot) return content;
         const source = categoryFor(value, sourceRoot);
@@ -96,10 +108,44 @@ export async function installObserver({ dataRoot, sourceRoot, socketPath, interv
         });
     }
     const encodingOf = options => typeof options === 'string' ? options : options?.encoding;
+    replace(fs, 'openSync', original => function (file, ...args) {
+        const descriptor = original.call(this, file, ...args);
+        rememberDescriptor(descriptor, file);
+        return descriptor;
+    });
+    replace(fs, 'open', original => function (file, ...args) {
+        if (typeof args.at(-1) !== 'function') return original.call(this, file, ...args);
+        const callback = args.pop();
+        return original.call(this, file, ...args, (error, descriptor) => {
+            if (!error && !closed) rememberDescriptor(descriptor, file);
+            callback(error, descriptor);
+        });
+    });
+    replace(fs, 'readSync', original => function (descriptor, ...args) {
+        // readFileSync may call this exported method internally. Its outer
+        // operation already accounts for these bytes, including fd callers.
+        const finish = readFileDepth ? () => {} : begin(descriptor);
+        try { const count = original.call(this, descriptor, ...args); finish(count); return count; }
+        catch (error) { finish(0, true); throw error; }
+    });
+    replace(fs, 'closeSync', original => function (descriptor) {
+        const entry = descriptors.get(descriptor);
+        try { return original.call(this, descriptor); }
+        finally { forgetDescriptor(descriptor, entry); }
+    });
+    replace(fs, 'close', original => function (descriptor, callback) {
+        if (typeof callback !== 'function') return original.apply(this, arguments);
+        const entry = descriptors.get(descriptor);
+        return original.call(this, descriptor, error => {
+            if (!error) forgetDescriptor(descriptor, entry);
+            callback(error);
+        });
+    });
     replace(fs, 'readFileSync', original => function (file, options) {
         const finish = begin(file);
-        try { const data = original.apply(this, arguments); finish(byteLength(data, encodingOf(options))); return data; }
+        try { readFileDepth++; const data = original.apply(this, arguments); finish(byteLength(data, encodingOf(options))); return data; }
         catch (error) { finish(0, true); throw error; }
+        finally { readFileDepth--; }
     });
     replace(fs, 'readFile', original => function (file, ...args) {
         const callback = args.pop();
@@ -117,7 +163,7 @@ export async function installObserver({ dataRoot, sourceRoot, socketPath, interv
         catch (error) { finish(0, true); throw error; }
     });
     replace(fs, 'createReadStream', original => function (file, options) {
-        const finish = begin(file);
+        const finish = begin(typeof options?.fd === 'number' ? options.fd : file);
         let stream;
         try { stream = original.apply(this, arguments); } catch (error) { finish(0, true); throw error; }
         stream.once('end', () => finish(stream.bytesRead));
@@ -126,6 +172,13 @@ export async function installObserver({ dataRoot, sourceRoot, socketPath, interv
     });
     replace(fs.promises, 'open', original => async function (file, ...args) {
         const handle = await original.call(this, file, ...args);
+        const descriptor = handle.fd;
+        const entry = closed ? undefined : rememberDescriptor(descriptor, file);
+        const closeHandle = handle.close;
+        handle.close = async function (...closeArgs) {
+            try { return await closeHandle.apply(this, closeArgs); }
+            finally { forgetDescriptor(descriptor, entry); }
+        };
         const stat = handle.stat;
         handle.stat = async function (...statArgs) {
             try { const value = await stat.apply(this, statArgs); recordMetadata(file, 'stat'); return value; }
@@ -169,6 +222,7 @@ export async function installObserver({ dataRoot, sourceRoot, socketPath, interv
     const close = async () => {
         if (closed) return;
         closed = true; clearInterval(timer);
+        descriptors.clear();
         for (const restore of restorers.reverse()) restore();
         syncBuiltinESMExports(); active = false;
         if (server?.listening) await new Promise(resolve => server.close(resolve));
