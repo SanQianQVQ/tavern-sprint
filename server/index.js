@@ -1,3 +1,4 @@
+import { installActiveApiStatusPatch, activeApiStatusPatchStatus, ACTIVE_API_STATUS_PATCH_FILES } from './active-api-status-patch.js';
 import { createCompressionService } from './compression.js';
 import { createCdnService, mountCdnRoutes } from './cdn.js';
 import { installCdnPatch, CDN_PATCH_FILES } from './cdn-patch.js';
@@ -44,11 +45,11 @@ export { installPatch, removePatch };
 export const info = {id:'tavern-sprint', name:'TavernSprint', description:'酒馆性能优化'};
 let activeService;
 let activeUpdates;
-const PLUGIN_VERSION = '0.1.6';
+const PLUGIN_VERSION = '0.1.7';
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const assetNames = ['frontend/i18n.js', ...['en','zh-CN','zh-TW','hi','es','ar','fr','bn','pt','id','ur','ru'].map(locale => `frontend/locales/${locale}.json`), 'frontend/cache-panel.js','frontend/cdn-panel.js','frontend/diagnostics.js','frontend/cache-manager.js','frontend/cache-policy.js','frontend/mvu-preload.js','shared/cdn.js','frontend/cache-capabilities.js','frontend/asset-cache.js','frontend/private-data.js','frontend/private-store.js','frontend/early.js','frontend/startup-parallel.js','frontend/runtime.js','frontend/transport.js','frontend/config.js','frontend/startup.js','frontend/character-catalog.js','frontend/character-background.js','frontend/character-search.js','frontend/entity-catalog.js','frontend/preset-catalog.js','frontend/quick-reply-catalog.js','frontend/baibai-sortable-cleanup.js','shared/features.js'];
 function badRequest(message) { return Object.assign(new Error(message), {status:400}); }
-assetNames.push('frontend/startup-read-ahead.js', 'frontend/background-gallery.js', 'frontend/extension-init-tasks.js');
+assetNames.push('frontend/active-api-status.js', 'frontend/startup-read-ahead.js', 'frontend/background-gallery.js', 'frontend/extension-init-tasks.js');
 function validateConfig(input) {
     if (!input || typeof input !== 'object' || Array.isArray(input) || !input.providers || typeof input.providers !== 'object' || Array.isArray(input.providers)) throw badRequest('providers must be an object');
     const result = defaultProviders();
@@ -126,6 +127,7 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
     const backgroundInstalled = await installCharacterBackgroundPatch(root);
     await installStartupReadAheadPatch(root);
     await installBackgroundGalleryPatch(root);
+    await installActiveApiStatusPatch(root);
     let summaryWorker, summaryWorkerRevision, summaryWorkerReason = backgroundInstalled.reason;
     if (backgroundInstalled.supported) {
         try {
@@ -225,6 +227,7 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
             startupParallel:await startupParallelPatchStatus(root),
             startupReadAhead:await startupReadAheadPatchStatus(root),
             backgroundGalleryLazy:await backgroundGalleryPatchStatus(root),
+            activeApiStatus:core ? await activeApiStatusPatchStatus(root) : {supported:false, reason:'早期入口尚未安装'},
             characterWorker:workerCapability,
             heavyTaskBudget:{supported:true, reason:''},
             extensionInitTasks:{supported:core, reason:core ? '' : '早期入口尚未安装'},
@@ -251,7 +254,7 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
         'node_modules/fuse.js/package.json','src/character-card-parser.js','src/util.js','src/endpoints/worldinfo.js',
         'node_modules/lodash/package.json','node_modules/png-chunks-extract/package.json','node_modules/png-chunk-text/package.json',
         ...CHARACTER_BACKGROUND_FILES, ...PRESET_CATALOG_PATCH_FILES, ...QUICK_REPLY_PATCH_FILES, ...MACRO_TEXT_PATCH_FILES, ...STARTUP_PARALLEL_PATCH_FILES,
-        ...STARTUP_READ_AHEAD_PATCH_FILES, ...BACKGROUND_GALLERY_PATCH_FILES,
+        ...STARTUP_READ_AHEAD_PATCH_FILES, ...BACKGROUND_GALLERY_PATCH_FILES, ...ACTIVE_API_STATUS_PATCH_FILES,
         ...CHARACTER_WORKER_FILES,
     ].map(file=>path.join(root,file)).concat(entityProjection.files,staticRouting.files,['character-summary-worker-thread.js','character-png-reader.js'].map(file=>path.join(packageRoot,'server',file))),evaluateStatus);
     capabilityCache.files = [...new Set(capabilityCache.files)];
