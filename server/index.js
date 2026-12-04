@@ -1,6 +1,7 @@
 import { createCompressionService } from './compression.js';
 import { installCompressionPatch, COMPRESSION_PATCH_FILES } from './compression-patch.js';
 import { createStaticAssetService, staticAssetCapability } from './static-assets.js';
+import { createAssetWorkerSource } from './asset-worker-source.js';
 import { loadPrivateDataAdapter, privateDataScope, createPrivateDataService, mountPrivateDataRoutes } from './private-data.js';
 import { installPrivateDataPatch, privateDataPatchStatus } from './private-data-patch.js';
 import { STARTUP_PARALLEL_PATCH_FILES, installStartupParallelPatch, startupParallelPatchStatus } from './startup-parallel-patch.js';
@@ -34,7 +35,7 @@ export { installPatch, removePatch };
 export const info = {id:'tavern-sprint', name:'TavernSprint', description:'酒馆性能优化'};
 let activeService;
 let activeUpdates;
-const PLUGIN_VERSION = '0.1.3';
+const PLUGIN_VERSION = '0.1.4';
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const assetNames = ['frontend/cache-capabilities.js','frontend/asset-cache.js','frontend/private-data.js','frontend/private-store.js','frontend/early.js','frontend/startup-parallel.js','frontend/runtime.js','frontend/transport.js','frontend/config.js','frontend/startup.js','frontend/character-catalog.js','frontend/character-search.js','frontend/entity-catalog.js','frontend/preset-catalog.js','frontend/quick-reply-catalog.js','frontend/baibai-sortable-cleanup.js','shared/features.js'];
 function badRequest(message) { return Object.assign(new Error(message), {status:400}); }
@@ -287,7 +288,11 @@ export async function init(router) {
         if(asset.encoding)res.set('Content-Encoding',asset.encoding);
         res.set('Content-Length',String(asset.body.length));res.send(asset.body);
     }));
-    router.get('/asset-worker.js',(_req,res)=>{res.set('Service-Worker-Allowed','/');res.type('application/javascript').sendFile(path.join(packageRoot,'frontend/asset-worker.js'));});
+    const readAssetWorker = createAssetWorkerSource(path.join(packageRoot,'frontend/asset-worker.js'));
+    router.get('/asset-worker.js',route(async(_req,res)=>{
+        res.set('Service-Worker-Allowed','/');
+        res.type('application/javascript').send(await readAssetWorker());
+    }));
     router.get('/health',route(async (_req,res) => res.json({id:'tavern-sprint',version:PLUGIN_VERSION,ready:true})));
     router.get('/status',route(async (_req,res) => res.json(await service.status())));
     router.get('/config',route(async (req,res) => res.json(await service.getConfig(req.user))));

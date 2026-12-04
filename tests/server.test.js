@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 
 const api = await import('../server/index.js').catch(() => ({}));
 async function fixture(t) {
@@ -18,6 +19,36 @@ async function fixture(t) {
     await fs.mkdir(path.join(root, 'users/a/extensions'), {recursive:true});
     return {root, put, user: {directories:{root:path.join(root,'users/a'),extensions:path.join(root,'users/a/extensions')}}};
 }
+test('worker route serves valid classic code behind the same private user boundary', async t => {
+    const f = await fixture(t), handlers = new Map();
+    let middleware;
+    const router = { use(fn) { middleware = fn; }, get(url, fn) { handlers.set(url, fn); }, post() {} };
+    const cwd = process.cwd();
+    try { process.chdir(f.root); await api.init(router); } finally { process.chdir(cwd); }
+    t.after(() => api.exit());
+    const response = () => ({
+        headers: {}, set(key, value) { this.headers[key] = value; return this; },
+        type(value) { this.contentType = value; return this; },
+        send(value) { this.body = value; return this; },
+        sendFile(file) { this.file = file; return this; },
+        sendStatus(code) { this.code = code; return this; },
+        status(code) { this.code = code; return this; }, json(value) { this.body = value; return this; },
+    });
+    const anonymous = response();
+    middleware({}, anonymous, () => assert.fail('anonymous worker request passed authentication'));
+    assert.equal(anonymous.code, 401);
+    const authenticated = response();
+    let allowed = false;
+    middleware({ user: f.user }, authenticated, () => { allowed = true; });
+    assert.equal(allowed, true);
+    await handlers.get('/asset-worker.js')({ user: f.user }, authenticated);
+    assert.equal(authenticated.headers['Cache-Control'], 'private, no-store');
+    assert.equal(authenticated.headers['Service-Worker-Allowed'], '/');
+    assert.equal(authenticated.contentType, 'application/javascript');
+    assert.equal(typeof authenticated.body, 'string');
+    assert.doesNotThrow(() => new vm.Script(authenticated.body));
+    assert.match(authenticated.body, /createAssetWorker/);
+});
 test('patch is idempotent, uninstall preserves later upstream changes', async t => {
     assert.equal(typeof api.installPatch, 'function');
     const {root} = await fixture(t);

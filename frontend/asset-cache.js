@@ -62,7 +62,9 @@ export function installAssetCache({globals=globalThis,document=globals.document,
         const registrations=await service.getRegistrations();
         const root=new URL('/',globals.location.href).href;
         if((service.controller&&!isOurs(service.controller))||registrations.some(item=>item.scope===root&&!isOurs(item.active||item.waiting||item.installing)))throw new Error('当前站点已有其他 Service Worker；未接管其缓存');
-        registration=await service.register(WORKER,{scope:'/',type:'module',updateViaCache:'none'});
+        // Chromium module-worker registration can omit HTTP auth and session cookies.
+        // The server serves a standalone classic script; all routes remain authenticated.
+        registration=await service.register(WORKER,{scope:'/',type:'classic',updateViaCache:'none'});
         if(!registration.active)await new Promise((resolve,reject)=>{
             const worker=registration.installing||registration.waiting;
             if(!worker){reject(new Error('资源缓存未完成注册'));return;}
@@ -76,7 +78,16 @@ export function installAssetCache({globals=globalThis,document=globals.document,
         if(closed)return false;
         Object.assign(state,{active:status.enabled,reason:status.enabled?'本地资源缓存已连接':'本地资源缓存未启用',hits:status.hits,misses:status.misses,bytes:status.bytes});
         service.addEventListener('message',onMessage);globals.addEventListener?.('focus',focus);schedule();changed();return state.active;
-    })().catch(error=>{state.supported=false;state.active=false;state.reason=error.message;changed();return false;});
+    })().catch(error=>{
+        state.supported=false;state.active=false;
+        const message=String(error?.message||error);
+        state.reason=/\b401\b|unauthori[sz]ed/i.test(message)
+            ? '资源缓存未通过登录验证。请重新登录后刷新；若刚更新插件，请重启酒馆服务端。'
+            : /register.*service.?worker|script evaluation failed/i.test(message)
+                ? '资源缓存脚本未能启动。请同步更新前端与服务端插件，重启酒馆服务端后刷新页面。'
+                : message;
+        changed();return false;
+    });
     signal?.addEventListener('abort',()=>runtime.dispose(),{once:true});
     globals.addEventListener?.('pagehide',()=>runtime.dispose(),{once:true});
     return runtime;
