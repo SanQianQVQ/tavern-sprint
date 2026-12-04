@@ -36,3 +36,12 @@ test('clearing bytes keeps an outstanding code-refresh notice',async()=>{
  assert.equal(runtime.snapshot().pendingReload,true);await runtime.clear();assert.equal(runtime.snapshot().pendingReload,true);
  }finally{runtime.dispose();}
 });
+test('registration uses classic scripts while retaining an existing own controller and waiting update',async()=>{
+ const f=fixture(),service=f.globals.navigator.serviceWorker,old=service.controller;let options,unregisters=0;
+ service.register=async (url,value)=>{assert.equal(url,'/api/plugins/tavern-sprint/asset-worker.js');options=value;return {active:old,waiting:{scriptURL:old.scriptURL,state:'installed'},unregister(){unregisters++;}};};
+ const runtime=installAssetCache({globals:f.globals});try{assert.equal(await runtime.ready,true);assert.deepEqual(options,{scope:'/',type:'classic',updateViaCache:'none'});assert.equal(service.controller,old);assert.equal(unregisters,0);}finally{runtime.dispose();}
+});
+test('registration authorization failures give a concise actionable message',async()=>{
+ const f=fixture();f.globals.navigator.serviceWorker.register=async()=>{throw Error('Failed to register a ServiceWorker: A bad HTTP response code (401) was received when fetching the script.');};
+ const runtime=installAssetCache({globals:f.globals});try{assert.equal(await runtime.ready,false);assert.match(runtime.snapshot().reason,/登录验证/);assert.match(runtime.snapshot().reason,/刷新/);assert.doesNotMatch(runtime.snapshot().reason,/Failed to register/);}finally{runtime.dispose();}
+});
