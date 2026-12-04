@@ -112,6 +112,17 @@ export class CharacterCatalog {
         }catch(error){if(error.code==='ENOENT')return null;throw error;}
     }
     updateProgress(total){this.progress={total,done:this.rows.size,failed:[...this.rows.values()].filter(row=>row.status==='invalid').length};}
+    markStale(id,revision,nextRevision,priority=false){
+        if(this.rows.get(id)?.revision===revision)this.rows.delete(id);
+        this.changedFiles.add(id);
+        if(this.job && nextRevision && priority){
+            const queued=this.pending.find(item=>item.id===id);
+            if(queued){queued.revision=nextRevision;queued.priority=true;}
+            else this.pending.unshift({id,revision:nextRevision,priority:true});
+        }
+        if(this.state!=='error')this.state='building';
+        this.updateProgress(this.inventory.size);
+    }
     async persist(){
         this.generation=randomUUID();
         await this.writeCache('manifest.json',JSON.stringify({version:SCHEMA,adapterRevision:this.adapterRevision,generation:this.generation,records:[...this.rows.values()]}));
@@ -138,7 +149,7 @@ export class CharacterCatalog {
         const pending=[...this.changedFiles];this.changedFiles.clear();this.dirtyAll=false;
         let ids;
         if(full)ids=(await fs.readdir(this.directories.characters)).filter(validId).sort();
-        else ids=pending;
+        else ids=[...new Set([...pending,...[...this.inventory.keys()].filter(id=>!this.rows.has(id))])];
         const inventory=new Map(),dirty=[];
         for(const id of ids){
             const revision=await this.fileStamp(id);
@@ -152,7 +163,7 @@ export class CharacterCatalog {
         const removed=full?[...this.rows.keys()].filter(id=>!inventory.has(id)):ids.filter(id=>!inventory.has(id)&&this.rows.has(id));
         for(const id of removed){await this.deleteCache(summaryName(id));this.rows.delete(id);changed=true;}
         for(const {id} of dirty)this.rows.delete(id);
-        const total=this.rows.size+dirty.length;
+        const total=this.inventory.size;
         this.directoryStamp=directoryStamp;this.updateProgress(total);this.error=null;
         if(dirty.length){
             this.state='building';this.pending=dirty;
@@ -175,7 +186,8 @@ export class CharacterCatalog {
                 if(!(cause instanceof SyntaxError) && cause.code!=='INVALID_CHARACTER')throw cause;
                 error=cause.code||'INVALID_CHARACTER_JSON';
             }
-            if(await this.fileStamp(id)!==revision){await yieldTurn();continue;}
+            const nextRevision=await this.fileStamp(id);
+            if(nextRevision!==revision){this.markStale(id,revision,nextRevision,priority);await yieldTurn();continue;}
             if(error)this.rows.set(id,{id,revision,status:'invalid',error});
             else{
                 const serialized=prepared?.serialized ?? JSON.stringify(summary);
@@ -189,7 +201,7 @@ export class CharacterCatalog {
             if(sinceCheckpoint>=16 || Date.now()-lastCheckpoint>=1000){await this.persist();sinceCheckpoint=0;lastCheckpoint=Date.now();}
             await yieldTurn();
         }
-        await this.persist();this.state=this.pending.length?'paused':'ready';
+        await this.persist();this.state=this.pending.length?'paused':this.changedFiles.size||this.dirtyAll?'building':'ready';
     }
     async bootstrap({priorityIds=[],limit=12,offset=0,inventoryVersion,finalize=false}={}){
         if(!Array.isArray(priorityIds)||priorityIds.length>100||priorityIds.some(id=>!validId(id))||!Number.isInteger(limit)||limit<1||limit>100||!Number.isSafeInteger(offset)||offset<0||(inventoryVersion!==undefined&&typeof inventoryVersion!=='string')||typeof finalize!=='boolean')throw failure(400,'INVALID_BOOTSTRAP');
@@ -199,7 +211,7 @@ export class CharacterCatalog {
         const rank=new Map(priorityIds.map((id,index)=>[id,index]));
         this.pending.sort((a,b)=>Number(rank.has(b.id))-Number(rank.has(a.id)) || (rank.get(a.id)??0)-(rank.get(b.id)??0));
         const ready=[...this.rows.values()].filter(row=>row.status==='ready');
-        const envelope=()=>({state:this.state,complete:this.state==='ready',generation:this.generation,progress:{...this.progress},inventoryVersion:this.inventoryVersion,...(inventoryVersion===this.inventoryVersion?{}:{inventory:[...this.inventory.keys()]}),readyCount:ready.length,error:this.error,errors:[...this.rows.values()].filter(row=>row.status==='invalid').map(({id,error})=>({id,code:error}))});
+        const envelope=()=>({state:this.state,complete:this.state==='ready',generation:this.generation,progress:{...this.progress},inventoryVersion:this.inventoryVersion,...(inventoryVersion===this.inventoryVersion?{}:{inventory:[...this.inventory.keys()]}),readyCount:[...this.rows.values()].filter(row=>row.status==='ready').length,error:this.error,errors:[...this.rows.values()].filter(row=>row.status==='invalid').map(({id,error})=>({id,code:error}))});
         if(finalize)return {...envelope(),items:[],nextOffset:offset,...(this.state==='ready'?{manifest:ready.map(({id,revision})=>({id,revision}))}:{})};
         const page=ready.slice(offset,offset+limit),selected=new Map();
         for(const id of priorityIds){const row=this.rows.get(id);if(row?.status==='ready')selected.set(id,row);}
@@ -207,13 +219,15 @@ export class CharacterCatalog {
         const items=[],consumed=new Set();let bytes=0;
         for(const row of selected.values()){
             if(items.length && bytes+row.summaryBytes>PAGE_BYTES)break;
-            if(await this.fileStamp(row.id)!==row.revision){consumed.add(row.id);continue;}
+            let nextRevision=await this.fileStamp(row.id);
+            if(nextRevision!==row.revision){this.markStale(row.id,row.revision,nextRevision,priorities.has(row.id));consumed.add(row.id);continue;}
             let summary;
             try{summary=JSON.parse(await this.readCache(summaryName(row.id)));if(typeof summary?.name!=='string'||summary.avatar!==row.id||summary.shallow!==true)throw new Error('invalid sidecar');}
-            catch(error){if(error.code==='UNSAFE_INDEX_DIRECTORY')throw error;this.rows.delete(row.id);this.changedFiles.add(row.id);consumed.add(row.id);continue;}
+            catch(error){if(error.code==='UNSAFE_INDEX_DIRECTORY')throw error;this.markStale(row.id,row.revision,nextRevision,priorities.has(row.id));consumed.add(row.id);continue;}
             Object.assign(summary,await this.chatStats(row.id));
             consumed.add(row.id);
-            if(await this.fileStamp(row.id)!==row.revision)continue;
+            nextRevision=await this.fileStamp(row.id);
+            if(nextRevision!==row.revision){this.markStale(row.id,row.revision,nextRevision,priorities.has(row.id));continue;}
             items.push({id:row.id,revision:row.revision,summary});bytes+=row.summaryBytes;
         }
         let nextOffset=offset;

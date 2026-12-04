@@ -393,7 +393,7 @@ test('recovery inventory covers every source adapter file set and patch record',
     const {BACKGROUND_GALLERY_PATCH_FILES}=await import('../server/background-gallery-patch.js');
     const {CHARACTER_WORKER_FILES}=await import('../server/character-worker-patch.js');
     const character=JSON.parse(await fs.readFile(new URL('./fixtures/character-native.json',import.meta.url),'utf8'));
-    const modules=['patch','startup-patch','settings-save-patch','character-catalog-patch','character-background-patch','character-png-patch','character-behavior-patch','chat-index-patch','world-names','macro-text-patch','preset-catalog-patch','quick-reply-catalog-patch','startup-parallel-patch','update-patch','private-data-patch','compression-patch','startup-read-ahead-patch','background-gallery-patch','character-worker-patch'];
+    const modules=['patch','startup-patch','settings-save-patch','character-catalog-patch','character-background-patch','character-png-patch','character-behavior-patch','chat-index-patch','world-names','macro-text-patch','preset-catalog-patch','quick-reply-catalog-patch','startup-parallel-patch','update-patch','private-data-patch','compression-patch','cdn-patch','startup-read-ahead-patch','background-gallery-patch','character-worker-patch'];
     const records=[];
     for(const module of modules) {
         const source=await fs.readFile(new URL(`../server/${module}.js`,import.meta.url),'utf8');

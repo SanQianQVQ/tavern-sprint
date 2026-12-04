@@ -1,4 +1,5 @@
 export const FEATURES = {
+    mvuPreload: { label: 'MVU 框架资源预热', description: '识别酒馆助手中启用的 MagVarUpdate 脚本，以低优先级准备实际框架地址，复用浏览器 HTTP 缓存；聊天变量始终实时读取。', server: false, providers: ['tavern', 'native'], default: 'native' },
     worldCache: { label: '世界书本地缓存', description: '把用过的世界书保存在当前浏览器；生成和编辑前批量确认版本，未改正文不再重复下载。', server: true, providers: ['tavern', 'native'], default: 'native' },
     presetCache: { label: '预设本地缓存', description: '按需模式下复用已确认版本的预设正文，减少刷新后的重复下载；只缓存实际使用的内容。', server: true, providers: ['tavern', 'native'], default: 'native' },
     assetCache: { label: '通用扩展资源缓存', description: '缓存扩展的 JavaScript、CSS 和媒体资源；先核实版本清单，同一页面保持代码版本一致。', server: true, providers: ['tavern', 'native'], default: 'native' },
