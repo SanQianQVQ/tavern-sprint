@@ -20,19 +20,19 @@ export function providerOptions(key, capability, thirdParty) {
 /** Report this page's observed owner separately from draft and persisted choices. */
 export function featureStatus({ name, draft, saved, boot, capability = {}, runtime = {}, globals = globalThis, resources = [], preload, translate: t = sourceText }) {
     if (draft !== saved) return { state: 'unsaved', label: t('尚未保存') };
-    if (capability.requiresRestart) return { state: 'restart', label: t('需要重启服务器') };
+    if (capability.requiresRestart && saved === 'tavern') return { state: 'restart', label: t('需要重启服务器') };
     if (saved !== boot) return { state: 'reload', label: t('已保存 · 待刷新') };
     const external = Object.entries(capability.providerAvailability || {}).find(([, state]) => state.active)?.[0];
-    if (external) return { state: 'external', label: t`${t(PROVIDER_LABELS[external])}处理中` };
+    if (external) return { state: 'external', label: t`${t(PROVIDER_LABELS[external])}运行中` };
+    if (boot !== 'tavern') return { state: 'inactive', label: t('TavernSprint 未接管') };
     if (capability.pending) return { state: 'pending', label: t('等待扩展就绪') };
     if (capability.supported === false) return { state: 'unavailable', label: t('当前不可用') };
-    if (boot !== 'tavern') return { state: 'inactive', label: t('TavernSprint 未接管') };
     if (!FEATURES[name].server) return runtime.active && runtime.providers?.[name] === 'tavern'
         ? { state: 'active', label: t('本页已启用') } : { state: 'inactive', label: t('本页未启用') };
     if (['assetCache', 'silencePreload', 'littleWhiteBoxPreload', 'externalAssetCache'].includes(name)) {
         const cache = globals.__tavernSprintAssetCache?.snapshot?.();
         if (cache?.supported === false) return { state:'unavailable', label:t(cache.reason) || t('本页资源缓存不可用') };
-        return cache?.active ? { state:'active', label:cache.pendingReload ? t('缓存已更新 · 待刷新') : t('本页资源缓存已启用') } : { state:'pending', label:t('等待资源缓存连接') };
+        return cache?.active ? { state:cache.pendingReload ? 'reload' : 'active', label:cache.pendingReload ? t('缓存已更新 · 待刷新') : t('本页资源缓存已启用') } : { state:'pending', label:t('等待资源缓存连接') };
     }
     if (['worldCache', 'presetCache'].includes(name)) {
         const cache = globals.__tavernSprintPrivateData?.snapshot?.();
@@ -79,4 +79,11 @@ export function featureStatus({ name, draft, saved, boot, capability = {}, runti
         try { return new URL(entry.name).pathname === `/api/plugins/tavern-sprint${route}` && entry.responseStatus >= 200 && entry.responseStatus < 300; } catch { return false; }
     })) return { state: 'active', label: t('本页已调用优化接口') };
     return { state: 'ready', label: t('已就绪') };
+}
+
+export function statusTone(state) {
+    if (['active','online','external','ready'].includes(state)) return 'running';
+    if (['unsaved','restart','reload','pending','checking','processing'].includes(state)) return 'processing';
+    if (['unavailable','offline','error','auth','missing'].includes(state)) return 'error';
+    return 'off';
 }

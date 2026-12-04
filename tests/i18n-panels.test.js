@@ -1,0 +1,95 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import { JSDOM } from 'jsdom';
+import { createI18n, LANGUAGES } from '../frontend/i18n.js';
+import { createCachePanel } from '../frontend/cache-panel.js';
+import { createCdnPanel } from '../frontend/cdn-panel.js';
+import { createDiagnostics } from '../frontend/diagnostics.js';
+const flush=()=>new Promise(resolve=>setTimeout(resolve,20));
+function mount(t){
+    const dom=new JSDOM('<section></section>',{url:'https://example.test'});t.after(()=>dom.window.close());
+    const i18n=createI18n({globals:dom.window,loadLocale:async code=>JSON.parse(await fs.readFile(new URL(`../frontend/locales/${code}.json`,import.meta.url)))});
+    return {dom,container:dom.window.document.querySelector('section'),i18n};
+}
+test('cache locale switching preserves policies, pagination, raw names and scoped actions',async t=>{
+    const {dom,container,i18n}=mount(t);let summaries=0,lists=0;
+    const effectivePolicy={ttlMs:86400000,behavior:'cache',cdnProvider:'none',source:{ttlMs:'default'}};
+    const manager={summary:async()=>{summaries++;return {entries:52,bytes:100,effectivePolicy,categories:[{id:'worlds',entries:52,bytes:100,available:true,effectivePolicy}]}},list:async({cursor})=>{lists++;return {items:[{id:cursor?'second':'first',label:'保存设置',path:'删除',categoryId:'worlds',bytes:null,effectivePolicy,capabilities:{refresh:{allowed:false,reason:'该项目策略为不保留缓存'}}}],total:52,nextCursor:cursor?null:'next'}}};
+    const panel=createCachePanel({container,manager,i18n});await panel.open();
+    const category=container.querySelector('.ts-cache-category');category.open=true;await flush();
+    category.querySelector('.ts-cache-next').click();await flush();
+    const ttl=category.querySelector('[name=ttlSeconds]');ttl.value='123';
+    const custom=category.querySelector('[name=customLabel]');custom.value='世界书';
+    const pageLabel=category.querySelector('.ts-cache-pagination');const requests=[summaries,lists];
+    for(const locale of Object.keys(LANGUAGES)){
+        await i18n.setLanguage(locale);
+        assert.equal(ttl.value,'123');assert.equal(custom.value,'世界书');assert.equal(category.open,true);
+        assert.equal(container.querySelector('.ts-cache-name').textContent,i18n.t('世界书'));
+        assert.equal(category.querySelector('.ts-cache-item .ts-cache-name').textContent,'保存设置');
+        assert.match(category.querySelector('.ts-cache-item-meta').textContent,/删除/);
+        assert.equal(pageLabel.querySelector('span').textContent,i18n.t('第 {0} 页 · 共 {1} 项',2,52));
+        assert.equal(category.querySelector('[name=ttlSeconds]'),ttl);
+        assert.deepEqual([summaries,lists],requests);
+        const copy=container.cloneNode(true);copy.querySelectorAll('.ts-cache-item .ts-cache-name,.ts-cache-item-meta').forEach(node=>node.remove());
+        if(!locale.startsWith('zh'))assert.doesNotMatch(copy.textContent,/[\u3400-\u9fff]/,locale);
+    }
+    panel.close();
+});
+test('CDN locale switching preserves credential drafts, raw public paths and makes no requests',async t=>{
+    const {container,i18n}=mount(t);let requests=0;
+    const state={config:{enabled:true,provider:'cloudflare',customName:'',publicOrigin:'https://example.test',publicPaths:['/保存设置.js'],edgeTtl:3600,zoneId:''},credentials:{configured:false},capabilities:{canConfigure:true,canSaveCredentials:true,credentialsProtected:true,canPurge:true,canVerify:true}};
+    const panel=createCdnPanel({container,i18n,fetchImpl:async()=>{requests++;return Response.json(state)}});await panel.open();
+    const secret=container.querySelector('[name=token]');secret.value='draft-secret';
+    const path=container.querySelector('[data-purge-path]');path.checked=true;
+    const credential=container.querySelector('.ts-cdn-credentials');credential.open=true;
+    for(const locale of Object.keys(LANGUAGES)){
+        await i18n.setLanguage(locale);
+        assert.equal(secret.value,'draft-secret');assert.equal(container.querySelector('[name=token]'),secret);
+        assert.equal(path.checked,true);assert.equal(path.parentNode.textContent,'/保存设置.js');assert.equal(path.parentNode.querySelector('bdi').dir,'ltr');assert.equal(container.querySelector('[name=publicPaths]').dir,'ltr');assert.equal(credential.open,true);assert.equal(requests,1);
+        const copy=container.cloneNode(true);copy.querySelector('.ts-cdn-purge-paths').remove();
+        if(!locale.startsWith('zh'))assert.doesNotMatch(copy.textContent,/[\u3400-\u9fff]/,locale);
+    }
+    panel.close();
+});
+test('diagnostics localizes overview while preserving raw JSON and selected tab',async t=>{
+    const {container,i18n,dom}=mount(t);
+    const raw={runtime:{active:true,identityChanging:false,mvu:{available:true,completed:1}},features:[{label:'角色索引',status:{state:'ready',label:'已就绪 · 等待扩展注册'},renderStatus:()=>i18n.t('已就绪 · 等待扩展注册')}]};
+    dom.window.__tavernSprintCharacterBackground={snapshot:()=>({phase:'indexing',complete:false,progress:{done:1}})};
+    const diagnostics=createDiagnostics({container,i18n,globals:dom.window,read:()=>raw});diagnostics.refresh();
+    const json=container.querySelector('pre').textContent;
+    container.querySelector('[data-diagnostic-view=json]').click();
+    for(const locale of Object.keys(LANGUAGES)){
+        await i18n.setLanguage(locale);
+        assert.equal(container.querySelector('pre').textContent,json);
+        assert.equal(container.querySelector('[data-diagnostic-view=json]').getAttribute('aria-selected'),'true');
+        assert.equal(container.querySelector('h4').textContent,i18n.t('当前页面'));
+        assert.ok([...container.querySelectorAll('dd')].some(node=>node.textContent===i18n.t('已就绪 · 等待扩展注册')));
+        if(!locale.startsWith('zh'))assert.doesNotMatch(container.querySelector('.ts-diagnostic-overview').textContent,/[\u3400-\u9fff]/,locale);
+    }
+});
+
+test('cache identity failures retranslate their status without retrying the request',async t=>{
+    const {container,i18n,dom}=mount(t);let requests=0;
+    const {createCacheManager}=await import('../frontend/cache-manager.js');
+    const manager=createCacheManager({i18n,globals:{fetch:async()=>{requests++;return new Response('',{status:403})}}});
+    t.after(()=>manager.dispose());
+    const panel=createCachePanel({container,manager,i18n});
+    await i18n.setLanguage('en');await panel.open();
+    const status=container.querySelector('.ts-cache-inventory-status');
+    assert.equal(status.textContent,i18n.t('无法确认当前用户身份 ({0})，未操作本地缓存',403));
+    await i18n.setLanguage('zh-CN');
+    assert.equal(status.textContent,'无法确认当前用户身份 (403)，未操作本地缓存');assert.equal(requests,1);
+    panel.close();
+});
+
+test('post-operation statistics failures preserve nested dynamic translations',async t=>{
+    const {container,i18n}=mount(t);let summaries=0;
+    const failure=new Error('无法确认当前用户身份 (403)，未操作本地缓存');failure.render=()=>i18n.t('无法确认当前用户身份 ({0})，未操作本地缓存',403);
+    const manager={summary:async()=>{if(summaries++)throw failure;return {entries:1,bytes:10,categories:[{id:'worlds',entries:1,bytes:10,available:true}]}},remove:async()=>({removedEntries:1,removedBytes:10,failures:[]})};
+    const panel=createCachePanel({container,manager,i18n});await i18n.setLanguage('en');await panel.open();
+    container.querySelector('.ts-cache-category-remove').click();await flush();
+    const status=container.querySelector('.ts-cache-inventory-status');assert.equal(status.textContent,i18n.t('目录统计更新失败：{0}',failure.render()));assert.doesNotMatch(status.textContent,/[\u3400-\u9fff]/);
+    await i18n.setLanguage('fr');assert.equal(status.textContent,i18n.t('目录统计更新失败：{0}',failure.render()));assert.doesNotMatch(status.textContent,/[\u3400-\u9fff]/);
+    panel.close();
+});
