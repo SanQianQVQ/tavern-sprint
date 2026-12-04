@@ -243,3 +243,19 @@ test('Linux preparation reports a missing flock command before replacing a worki
     assert.match(JSON.parse(result.stdout).reason, /ENOENT/);
     assert.equal(await fs.readFile(path.join(f.directory, 'bootstrap.mjs'), 'utf8'), bootstrap);
 });
+
+
+test('a newly installed direct CLI refuses a legacy prepared runner', async t => {
+    const f = await fixture(t);
+    await fs.writeFile(path.join(f.directory, 'runtime.json'), JSON.stringify({pid:process.pid}));
+    await fs.writeFile(path.join(f.directory, 'runner/server/update-transaction.js'), `
+import fs from 'node:fs';
+export async function applyPendingUpdate(root) {
+    fs.writeFileSync(root + '/unexpected-apply', 'legacy runner was called');
+    return {applied:true};
+}
+`);
+    await assert.rejects(exec(process.execPath, [cli,f.root]), /旧版 PID 锁.*prepare-startup/);
+    await assert.rejects(fs.access(path.join(f.root, 'unexpected-apply')), {code:'ENOENT'});
+    assert.deepEqual(JSON.parse(await fs.readFile(path.join(f.directory,'runtime.json'))), {pid:process.pid});
+});
