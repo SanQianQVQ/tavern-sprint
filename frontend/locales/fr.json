@@ -306,7 +306,6 @@
   "设置：{0}": "Réglages : {0}",
   "{0}运行中": "{0} en cours d’exécution",
   "MVU 框架资源预热": "Préchauffage des ressources du framework MVU",
-  "识别酒馆助手中启用的 MagVarUpdate 脚本，以低优先级准备实际框架地址，复用浏览器 HTTP 缓存；聊天变量始终实时读取。": "Détecte les scripts MagVarUpdate activés dans Tavern Helper et prépare leurs adresses réelles de framework à faible priorité, en réutilisant le cache HTTP du navigateur. Les variables de conversation sont toujours lues en temps réel.",
   "世界书": "Informations du monde",
   "预设": "Préréglages",
   "扩展资源": "Ressources d’extensions",
@@ -580,5 +579,15 @@
   "仅检查当前 API": "Vérifier uniquement l’API active",
   "只检查当前使用的 LLM API 和来源；切换后取消旧检查，防止旧响应覆盖当前状态与模型列表。不影响生成、语音或图像请求。保存并刷新后生效。": "Vérifie uniquement l’API du LLM et la source utilisées. Un changement annule la vérification précédente afin que les anciennes réponses ne remplacent pas l’état ni la liste des modèles actuels. Les requêtes de génération, de voix et d’images ne sont pas affectées. Enregistrez puis actualisez la page pour appliquer les modifications.",
   "聊天格式化计算优化": "Optimisation des calculs de mise en forme du chat",
-  "减少历史消息深度的重复扫描，保留原有格式化、净化与扩展事件。实验性功能；保存并刷新后生效。": "Réduit les parcours répétés pour calculer la profondeur des anciens messages, sans modifier la mise en forme, la désinfection du contenu ni les événements des extensions. Fonction expérimentale ; enregistrez puis actualisez pour l’appliquer."
+  "减少历史消息深度的重复扫描，保留原有格式化、净化与扩展事件。实验性功能；保存并刷新后生效。": "Réduit les parcours répétés pour calculer la profondeur des anciens messages, sans modifier la mise en forme, la désinfection du contenu ni les événements des extensions. Fonction expérimentale ; enregistrez puis actualisez pour l’appliquer.",
+  "等待空闲预热": "En attente d’un moment d’inactivité",
+  "正在预热 MVU": "Préchargement de MVU",
+  "预热完成（不代表加速命中）": "Préchargement terminé (ne mesure pas les succès du cache)",
+  "部分预热未完成": "Certains préchargements n’ont pas abouti",
+  "脚本中发现的地址": "URL trouvées dans les scripts",
+  "MVU 资源明细": "Détails des ressources MVU",
+  "已跳过": "Ignorées",
+  "已取消": "Annulées",
+  "预热仅准备 HTTP 缓存；完成数和读取字节不代表节省的请求或流量。": "Le préchargement prépare uniquement le cache HTTP ; les téléchargements terminés et les octets lus ne mesurent pas les requêtes ou le trafic économisés.",
+  "开启后，即使未使用 MVU 卡，也会在页面就绪后低优先级预热常用多源地址，并补充脚本中的实际地址。增加首次流量，不执行框架或缓存聊天变量。": "Une fois activé, prépare les sources MVU courantes à faible priorité lorsque la page est prête, même sans carte MVU. Les URL des scripts sont ajoutées. Cela consomme du trafic initial supplémentaire, sans exécuter le framework ni mettre en cache les variables du chat."
 }

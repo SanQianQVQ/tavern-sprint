@@ -12,8 +12,7 @@ const no = reason => ({ supported: false, reason });
 export function detectCapabilities(document, globals = globalThis, registry = {}, { activationSettled = false } = {}) {
     const network = typeof globals.fetch === 'function' && typeof globals.Request === 'function' && typeof globals.Response?.prototype?.clone === 'function';
     const capabilities = {
-        mvuPreload: network && typeof globals.TavernHelper?.getScriptTrees === 'function'
-            ? yes() : no('需要酒馆助手的脚本列表接口；安装并启用后重新检测'),
+        mvuPreload: network ? yes() : no('浏览器缺少 Fetch、Request 或 Response.clone'),
         readCoalescing: network ? yes() : no('浏览器缺少 Fetch、Request 或 Response.clone'),
         saveQueue: network ? yes() : no('浏览器缺少 Fetch、Request 或 Response.clone'),
         parallelBackgrounds: network ? yes() : no('浏览器缺少 Fetch、Request 或 Response.clone'),
@@ -137,7 +136,7 @@ export function installRuntime({ providers = {}, capabilities = {}, metrics = {}
     }
     const cleanups = [];
     const mvuRequested = providers.mvuPreload === 'tavern' && current.readCoalescing.underlyingSupported;
-    let mvu = enabled.mvuPreload ? installMvuPreload({ globals }) : null;
+    const mvu = enabled.mvuPreload ? installMvuPreload({ globals }) : null;
     cleanups.push(() => mvu?.dispose());
     if (enabled.presetMemoryCleanup) cleanups.push(installBaibaiSortableCleanup({ document, globals, metrics }));
     if (enabled.lazyAvatars) cleanups.push(installAvatarHints(document, metrics));
@@ -163,21 +162,6 @@ export function installRuntime({ providers = {}, capabilities = {}, metrics = {}
     if (entityReaders || configurationWrites || mvuRequested) {
         globals.addEventListener('pagehide', clearEntityReaders);
         cleanups.push(() => globals.removeEventListener('pagehide', clearEntityReaders));
-    }
-    // Helper initialization can finish after this extension's settings event.
-    // Recheck only this requested feature once all extensions are ready.
-    const context = globals.SillyTavern?.getContext?.();
-    if (mvuRequested && context?.eventTypes?.APP_READY && context.eventSource?.once && context.eventSource?.removeListener) {
-        const ready = () => {
-            if (configurationLifetime.signal.aborted || mvu) return;
-            current.mvuPreload = detectCapabilities(document, globals, registry, { activationSettled: true }).mvuPreload;
-            if (!current.mvuPreload.supported) return;
-            enabled.mvuPreload = true; effective.mvuPreload = 'tavern';
-            mvu = installMvuPreload({ globals, context });
-            globals.dispatchEvent(new globals.CustomEvent('tavern-sprint:runtime-status'));
-        };
-        context.eventSource.once(context.eventTypes.APP_READY, ready);
-        cleanups.push(() => context.eventSource.removeListener(context.eventTypes.APP_READY, ready));
     }
     let active = true;
     let disposed;

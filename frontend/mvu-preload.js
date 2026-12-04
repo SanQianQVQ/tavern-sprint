@@ -1,29 +1,33 @@
-const HOSTS = new Set(['cdn.jsdelivr.net', 'gcore.jsdelivr.net', 'fastly.jsdelivr.net', 'testingcf.jsdelivr.net']);
+const HOSTS = ['cdn.jsdelivr.net', 'testingcf.jsdelivr.net', 'fastly.jsdelivr.net', 'gcore.jsdelivr.net'];
+const COMMON_URLS = [
+    ...HOSTS.flatMap(host => ['', '@master'].map(version => `https://${host}/gh/MagicalAstrogy/MagVarUpdate${version}/artifact/bundle.js`)),
+    'https://raw.githubusercontent.com/MagicalAstrogy/MagVarUpdate/master/artifact/bundle.js',
+];
+const APP_READY = Symbol.for('tavern-sprint.mvu-app-ready');
 const MAX_BYTES = 8 * 1024 * 1024;
+const MAX_TOTAL_BYTES = 16 * 1024 * 1024;
 
 function frameworkUrl(value) {
     try {
         const url = new URL(value);
-        return url.protocol === 'https:' && HOSTS.has(url.hostname) && !url.port && !url.username && !url.password
-            && !url.search && !url.hash && /^\/gh\/MagicalAstrogy\/MagVarUpdate@[^/]+\/artifact\/bundle\.js$/.test(url.pathname)
-            ? url.href : null;
+        if (url.protocol !== 'https:' || url.port || url.username || url.password || url.search || url.hash) return null;
+        const supported = HOSTS.includes(url.hostname)
+            ? /^\/gh\/MagicalAstrogy\/MagVarUpdate(?:@[^/]+)?\/artifact\/bundle\.js$/.test(url.pathname)
+            : url.hostname === 'raw.githubusercontent.com' && /^\/MagicalAstrogy\/MagVarUpdate\/[^/]+\/artifact\/bundle\.js$/.test(url.pathname);
+        return supported ? url.href : null;
     } catch { return null; }
 }
 
-// Read literal imports only. Never evaluate card scripts or rewrite their version.
+// Read approved URL literals, including loader arrays; never evaluate card code.
+// An address is only a prediction, not proof that the loader will use that source.
 function imports(source) {
     const found = [];
     const tokens = /\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[\w$]+|[^\s]/g;
-    let previous = '', pending = false;
     for (const match of source.matchAll(tokens)) {
         const token = match[0];
-        if (token.startsWith('//') || token.startsWith('/*')) continue;
-        if (pending && (token.startsWith('"') || token.startsWith("'"))) {
-            const url = frameworkUrl(token.slice(1, -1));
-            if (url) found.push(url);
-        }
-        pending = token === 'import' && previous !== '.' || pending && token === '(';
-        previous = token;
+        if (!['"', "'", '`'].includes(token[0]) || (token[0] === '`' && token.includes('${'))) continue;
+        const url = frameworkUrl(token.slice(1, -1));
+        if (url) found.push(url);
     }
     return found;
 }
@@ -41,84 +45,106 @@ export function collectMvuImports(trees) {
     return [...urls];
 }
 
-/** Warm actual enabled MVU imports through native HTTP caching; mutable variables remain live. */
+/** Predictive, opt-in HTTP-cache warmup. No framework execution or variable caching. */
 export function installMvuPreload({ globals = globalThis, context = globals.SillyTavern?.getContext?.() ?? {} } = {}) {
-    const lifetime = new AbortController();
-    const seen = new Set(), listeners = [], queue = [];
-    const state = { available:false, scheduled:0, completed:0, failed:0, active:0, bytes:0 };
-    let closed = false, scanning, draining, timer, rescan = false;
-
+    const lifetime = new AbortController(), resources = new Map(), queue = [], listeners = [];
+    const state = { available:false, predictiveAvailable:typeof globals.fetch === 'function', phase:'waiting', scheduled:0, completed:0, failed:0, skipped:0, active:0, bytes:0, receivedBytes:0, discovered:0 };
+    const discovered = new Set();
+    let closed = false, ready = globals[APP_READY] === true, draining, idleCancel;
+    const notify = () => {
+        if (typeof globals.dispatchEvent === 'function' && typeof globals.CustomEvent === 'function') globals.dispatchEvent(new globals.CustomEvent('tavern-sprint:mvu-status'));
+    };
+    function enqueue(url, source) {
+        if (resources.has(url) || resources.size >= 32) return;
+        const resource = { url, source, status:'queued', bytes:0, error:'' };
+        resources.set(url, resource); queue.push(resource); state.scheduled++;
+    }
+    function waitForIdle() {
+        state.phase = 'idle'; notify();
+        return new Promise(resolve => {
+            let id;
+            const idle = typeof globals.requestIdleCallback === 'function' && typeof globals.cancelIdleCallback === 'function';
+            const finish = () => { idleCancel = undefined; resolve(); };
+            idleCancel = () => { if (idle) globals.cancelIdleCallback(id); else globals.clearTimeout(id); finish(); };
+            id = idle ? globals.requestIdleCallback(finish, {timeout:2000}) : globals.setTimeout(finish, 250);
+        });
+    }
     async function drain() {
         while (!closed && queue.length) {
-            const url = queue.shift();
+            await waitForIdle();
+            if (closed) break;
+            const resource = queue.shift();
+            if (state.receivedBytes >= MAX_TOTAL_BYTES) {
+                resource.status = 'skipped'; resource.error = 'page-byte-budget'; state.skipped++; continue;
+            }
             const controller = new AbortController();
             const abort = () => controller.abort();
-            lifetime.signal.addEventListener('abort', abort, { once:true });
-            const timeout = globals.setTimeout(abort, 15000);
-            state.active = 1;
+            lifetime.signal.addEventListener('abort', abort, {once:true});
+            let timedOut = false;
+            const timeout = globals.setTimeout(() => { timedOut = true; controller.abort(); }, 15000);
+            resource.status = 'active'; state.active = 1; state.phase = 'running'; notify();
             let reader;
             try {
-                const response = await globals.fetch(url, { credentials:'omit', mode:'cors', cache:'default', priority:'low', signal:controller.signal });
-                if (!response.ok || response.type === 'opaque') throw new Error('MVU resource unavailable');
+                const response = await globals.fetch(resource.url, { credentials:'omit', mode:'cors', cache:'default', priority:'low', signal:controller.signal });
+                if (!response.ok || response.type === 'opaque') {
+                    await response.body?.cancel();
+                    throw new Error(`HTTP ${response.status}`);
+                }
                 reader = response.body?.getReader();
-                let bytes = 0;
                 if (reader) for (;;) {
                     const {done, value} = await reader.read();
                     if (done) break;
-                    bytes += value.byteLength;
-                    if (bytes > MAX_BYTES) { await reader.cancel(); throw new Error('MVU preload budget exceeded'); }
+                    resource.bytes += value.byteLength; state.receivedBytes += value.byteLength;
+                    if (resource.bytes > MAX_BYTES || state.receivedBytes > MAX_TOTAL_BYTES) {
+                        await reader.cancel(); throw new Error('byte-budget');
+                    }
                 }
-                if (!closed) { state.completed++; state.bytes += bytes; }
-            } catch { if (!closed) state.failed++; }
-            finally {
-                reader?.releaseLock();
-                globals.clearTimeout(timeout);
-                lifetime.signal.removeEventListener('abort', abort);
-                state.active = 0;
+                if (!closed) { resource.status = 'completed'; state.completed++; state.bytes += resource.bytes; }
+            } catch (error) {
+                if (!closed) { resource.status = 'failed'; resource.error = timedOut ? 'timeout' : error.message; state.failed++; }
+            } finally {
+                reader?.releaseLock(); globals.clearTimeout(timeout);
+                lifetime.signal.removeEventListener('abort', abort); state.active = 0; notify();
             }
         }
+        if (!closed) { state.phase = 'complete'; notify(); }
     }
     const runtime = {
-        snapshot: () => ({ ...state }),
-        async scan() {
-            if (closed) return;
-            if (scanning) { rescan = true; return scanning; }
-            scanning = Promise.resolve().then(async () => {
-                do {
-                    rescan = false;
-                    const helper = globals.TavernHelper;
-                    state.available = typeof helper?.getScriptTrees === 'function';
-                    if (!state.available) return;
-                    // The supported helper API clones script trees, not entire role cards.
-                    // Inspect only on lifecycle events, never on an interval or every message.
-                    for (const type of ['global', 'preset', 'character']) {
-                        if (closed) return;
-                        let trees;
-                        try { trees = helper.getScriptTrees({type}); } catch { continue; }
-                        for (const url of collectMvuImports(trees)) {
-                            if (seen.has(url) || seen.size >= 32) continue;
-                            seen.add(url); queue.push(url); state.scheduled++;
-                        }
-                    }
-                    if (!draining) draining = drain().finally(() => { draining = null; });
-                    await draining;
-                } while (rescan && !closed);
-            }).finally(() => { scanning = null; });
-            return scanning;
+        snapshot: () => ({ ...state, resources:[...resources.values()].map(resource => ({...resource})) }),
+        scan() {
+            if (closed) return Promise.resolve();
+            const helper = globals.TavernHelper;
+            state.available = typeof helper?.getScriptTrees === 'function';
+            if (state.available) for (const type of ['global', 'preset', 'character']) {
+                let trees;
+                try { trees = helper.getScriptTrees({type}); } catch { continue; }
+                for (const url of collectMvuImports(trees)) { discovered.add(url); enqueue(url, 'script'); }
+            }
+            state.discovered = discovered.size;
+            for (const url of COMMON_URLS) enqueue(url, 'common');
+            notify();
+            if (ready && !draining && queue.length && state.predictiveAvailable) draining = drain().finally(() => { draining = undefined; });
+            return draining ?? Promise.resolve();
         },
         dispose() {
             if (closed) return;
-            closed = true; lifetime.abort(); queue.length = 0; seen.clear();
-            globals.clearTimeout(timer);
+            closed = true; lifetime.abort(); idleCancel?.(); queue.length = 0;
+            for (const resource of resources.values()) if (['queued','active'].includes(resource.status)) resource.status = 'cancelled';
+            state.active = 0; state.phase = 'disposed';
             for (const [name, handler] of listeners) context.eventSource.removeListener(name, handler);
         },
     };
-    for (const key of ['APP_READY', 'CHAT_CHANGED']) {
+    const onReady = () => { ready = true; globals[APP_READY] = true; void runtime.scan(); };
+    const events = context.eventSource;
+    if (!ready && context.eventTypes?.APP_READY && events?.once && events?.removeListener) {
+        events.once(context.eventTypes.APP_READY, onReady); listeners.push([context.eventTypes.APP_READY, onReady]);
+    } else ready = true;
+    for (const key of ['CHAT_CHANGED', 'PRESET_CHANGED']) {
         const name = context.eventTypes?.[key];
-        if (!name || !context.eventSource?.on || !context.eventSource?.removeListener) continue;
+        if (!name || !events?.on || !events?.removeListener) continue;
         const handler = () => { void runtime.scan(); };
-        context.eventSource.on(name, handler); listeners.push([name, handler]);
+        events.on(name, handler); listeners.push([name, handler]);
     }
-    timer = globals.setTimeout(() => { void runtime.scan(); }, 0);
+    if (ready) void runtime.scan();
     return runtime;
 }
