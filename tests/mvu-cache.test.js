@@ -77,8 +77,9 @@ test('real worker timeout reaches the preload queue with streamed bytes before t
  const native={scriptURL:'https://st.test/api/plugins/tavern-sprint/asset-worker.js',postMessage:(data,ports)=>void f.dispatch({source:{id:'page'},data,ports})};
  const globals={location:{href:'https://st.test/'},isSecureContext:true,navigator:{serviceWorker:{controller:native,getRegistrations:async()=>[],register:async()=>({active:native}),addEventListener(){},removeEventListener(){}}},
  caches:{},MessageChannel,CustomEvent:class{},dispatchEvent(){},addEventListener(){},removeEventListener(){},fetch:()=>assert.fail('page fetch'),
- setTimeout:(fn,ms)=>{assert.notEqual(ms,15000,'front-end must wait for worker accounting');return setTimeout(fn,ms);},clearTimeout,requestIdleCallback:fn=>setTimeout(fn,0),cancelIdleCallback:clearTimeout};
- const cache=installAssetCache({globals});await cache.ready;
+ setTimeout,clearTimeout,requestIdleCallback:fn=>setTimeout(fn,0),cancelIdleCallback:clearTimeout};
+ const cache=installAssetCache({globals});assert.equal(await cache.ready,true,cache.snapshot().reason);
+ globals.setTimeout=(fn,ms)=>{assert.notEqual(ms,15000,'preload must wait for worker accounting');return setTimeout(fn,ms);};
  const runtime=installMvuPreload({globals,context:{}});
  try {await runtime.scan();assert.equal(runtime.snapshot().receivedBytes,16*1024*1024);assert.equal(runtime.snapshot().failed,2);assert.equal(runtime.snapshot().skipped,7);assert.equal(f.fetches,2);}
  finally {runtime.dispose();cache.dispose();}

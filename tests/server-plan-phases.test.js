@@ -57,3 +57,16 @@ test('disabled extension preloading does not read optional settings even in the 
     assert.deepEqual(plan.core,['/script.js','/core.js']);
     assert.deepEqual(plan.extensions,[]);
 });
+
+test('extension plan includes the enabled management static graph under its actual extension URL',async t=>{
+ const {user,put,service}=await fixture(t);
+ await put('users/a/extensions/my-sprint/manifest.json','{"js":"frontend/consent-entry.js"}');
+ await put('users/a/extensions/my-sprint/package.json','{"name":"tavern-sprint"}');
+ await put('users/a/extensions/my-sprint/frontend/consent-entry.js','export {};');
+ await put('users/a/extensions/my-sprint/frontend/index.js','import "./panel.js";');
+ await put('users/a/extensions/my-sprint/frontend/panel.js','export {};');
+ const plan=await service.plan(user,'extensions');
+ assert.ok(plan.extensions.includes('/scripts/extensions/third-party/my-sprint/frontend/index.js'));
+ assert.ok(plan.extensions.includes('/scripts/extensions/third-party/my-sprint/frontend/panel.js'));
+ assert.ok(plan.extensions.every(url=>!url.startsWith('/api/')));
+});

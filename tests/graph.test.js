@@ -82,3 +82,31 @@ test('extension graph resolves public middleware winners before same-name user-l
  const entry=await extensionEntries(f.root,f.user,{},'1');assert.deepEqual(entry.styles,['/scripts/extensions/third-party/demo/global.css']);
  assert.deepEqual(await buildGraph({...f,entries:entry.entries,allowed:entry.allowed,analysis:new ModuleAnalysis(),extensionOnly:true}),['/scripts/extensions/third-party/demo/index.js','/scripts/extensions/third-party/demo/global-dep.js']);
 });
+
+test('management preloading follows the renamed enabled TavernSprint package static graph',async t=>{
+ const {extensionEntries}=await import('../server/graph.js');const f=await fixture(t),folder=path.join(f.user.directories.extensions,'renamed-sprint');
+ await fs.mkdir(path.join(folder,'frontend'),{recursive:true});
+ await fs.writeFile(path.join(folder,'manifest.json'),JSON.stringify({js:'frontend/consent-entry.js'}));
+ await fs.writeFile(path.join(folder,'package.json'),JSON.stringify({name:'tavern-sprint'}));
+ await fs.writeFile(path.join(folder,'frontend/consent-entry.js'),'export {};');
+ await fs.writeFile(path.join(folder,'frontend/index.js'),'import "./new-panel.js"; import("./still-lazy.js");');
+ await fs.writeFile(path.join(folder,'frontend/new-panel.js'),'export {};');
+ await fs.writeFile(path.join(folder,'frontend/still-lazy.js'),'export {};');
+ const found=await extensionEntries(f.root,f.user,{},'1');
+ assert.deepEqual(found.managementEntries,['/scripts/extensions/third-party/renamed-sprint/frontend/index.js']);
+ const graph=await buildGraph({...f,entries:[...found.entries,...found.managementEntries],allowed:found.allowed,analysis:new ModuleAnalysis(),extensionOnly:true});
+ assert.deepEqual(graph,['/scripts/extensions/third-party/renamed-sprint/frontend/consent-entry.js','/scripts/extensions/third-party/renamed-sprint/frontend/index.js','/scripts/extensions/third-party/renamed-sprint/frontend/new-panel.js']);
+ const disabled=await extensionEntries(f.root,f.user,{extension_settings:{disabledExtensions:['third-party/renamed-sprint']}},'1');assert.deepEqual(disabled.managementEntries,[]);
+});
+test('management graph discovery uses the winning public package and the native extension filters',async t=>{
+ const {extensionEntries}=await import('../server/graph.js');const f=await fixture(t),local=path.join(f.user.directories.extensions,'sprint'),publicFolder=path.join(f.root,'public/scripts/extensions/third-party/sprint');
+ for(const folder of [local,publicFolder]){await fs.mkdir(folder,{recursive:true});await fs.writeFile(path.join(folder,'manifest.json'),JSON.stringify({js:'frontend/consent-entry.js'}));}
+ await fs.writeFile(path.join(local,'package.json'),JSON.stringify({name:'tavern-sprint'}));
+ await fs.writeFile(path.join(publicFolder,'package.json'),JSON.stringify({name:'unrelated-extension'}));
+ assert.deepEqual((await extensionEntries(f.root,f.user,{},'1')).managementEntries,[]);
+ await fs.writeFile(path.join(publicFolder,'package.json'),JSON.stringify({name:'tavern-sprint'}));
+ for(const patch of [{requires:['extras']},{minimum_client_version:'99'},{dependencies:['missing']},{auto_update:true},{js:'custom-loader.js'}]){
+  await fs.writeFile(path.join(publicFolder,'manifest.json'),JSON.stringify({js:'frontend/consent-entry.js',...patch}));
+  assert.deepEqual((await extensionEntries(f.root,f.user,{},'1')).managementEntries,[]);
+ }
+});
