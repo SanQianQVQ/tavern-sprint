@@ -176,3 +176,29 @@ test('common sources reserve capacity and exact discovery is bounded to 32 URLs 
         assert.ok(calls.includes(versions[0]));assert.equal(runtime.snapshot().scheduled,32);
     } finally {runtime.dispose();}
 });
+
+test('server-backed MVU warmup requires confirmed plugin storage, not a parallel page fetch',async()=>{
+ const calls=[],globals={fetch:()=>assert.fail('must use worker'),setTimeout,clearTimeout,requestIdleCallback:fn=>setTimeout(fn,0),cancelIdleCallback:clearTimeout,
+ __tavernSprintAssetCache:{warmMvu:async(url,{refreshMode})=>{calls.push({url,refreshMode});return {stored:true,bytes:15,cacheHit:true};}}};
+ const runtime=installMvuPreload({globals,context:{}});await runtime.scan();
+ assert.equal(calls.length,9);assert.equal(runtime.snapshot().cacheMode,'plugin');assert.equal(runtime.snapshot().completed,9);
+ assert.ok(runtime.snapshot().resources.every(item=>item.storage==='CacheStorage'));runtime.dispose();
+});
+test('failed worker persistence never silently falls back to HTTP-only successful prewarm',async()=>{
+ const globals={fetch:()=>assert.fail('must not fall back'),setTimeout,clearTimeout,requestIdleCallback:fn=>setTimeout(fn,0),cancelIdleCallback:clearTimeout,
+ __tavernSprintAssetCache:{warmMvu:async()=>{throw Error('storage full');}}};
+ const runtime=installMvuPreload({globals,context:{}});await runtime.scan();assert.equal(runtime.snapshot().completed,0);assert.equal(runtime.snapshot().failed,9);runtime.dispose();
+});
+
+test('worker download failures count toward the page byte budget',async()=>{
+ const budgets=[],globals={fetch:()=>assert.fail('must not fall back'),setTimeout,clearTimeout,requestIdleCallback:fn=>setTimeout(fn,0),cancelIdleCallback:clearTimeout,
+ __tavernSprintAssetCache:{warmMvu:async(url,{byteBudget})=>{budgets.push(byteBudget);throw Object.assign(Error('quota'),{receivedBytes:8*1024*1024});}}};
+ const runtime=installMvuPreload({globals,context:{}});await runtime.scan();
+ assert.deepEqual(budgets,[16*1024*1024,8*1024*1024]);assert.equal(runtime.snapshot().failed,2);assert.equal(runtime.snapshot().skipped,7);runtime.dispose();
+});
+
+test('unconfirmed worker channel timeout stops the remaining prewarm queue',async()=>{
+ let calls=0;const globals={fetch:()=>assert.fail(),setTimeout,clearTimeout,requestIdleCallback:fn=>setTimeout(fn,0),cancelIdleCallback:clearTimeout,
+ __tavernSprintAssetCache:{warmMvu:async()=>{calls++;throw Object.assign(Error('channel timeout'),{code:'ASSET_CACHE_TIMEOUT'});}}};
+ const runtime=installMvuPreload({globals,context:{}});await runtime.scan();assert.equal(calls,1);assert.equal(runtime.snapshot().skipped,8);runtime.dispose();
+});

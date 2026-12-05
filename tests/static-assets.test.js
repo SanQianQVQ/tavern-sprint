@@ -98,3 +98,9 @@ test('external-only cache settings do not enumerate local static assets', async 
  assert.equal(external.characterResources, false);
  assert.deepEqual(external.assets, []);
 });
+
+test('MVU-only cache plan enables the worker without enumerating unrelated assets',async t=>{
+ const f=await fixture(t),service=assets.createStaticAssetService(f.root);t.after(()=>service.dispose());
+ const plan=await service.plan(f.user,{mvuPreload:'tavern'});
+ assert.equal(plan.enabled,true);assert.equal(plan.mvu,true);assert.deepEqual(plan.assets,[]);assert.equal(plan.characterResources,false);
+});

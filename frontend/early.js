@@ -129,7 +129,7 @@ export function startPreloading(document, fetchImpl = globalThis.fetch, { global
         return current;
     });
     const assetRuntime = rawPlan.then(async current => {
-        if (!ASSET_CACHE_FEATURES.some(name => current.providers[name] === 'tavern')) return null;
+        if (current.providers.mvuPreload !== 'tavern' && !ASSET_CACHE_FEATURES.some(name => current.providers[name] === 'tavern')) return null;
         const { installAssetCache } = await importModule('./asset-cache.js');
         return installAssetCache({ globals, document });
     });

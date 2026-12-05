@@ -125,11 +125,11 @@ export function createDiagnostics({ container, read, globals = globalThis, i18n 
                 }
                 loads.append(notes);
             }
-            section('MVU 静态脚本预热', [['运行状态',()=>mvuStatus(runtime.mvu,t).label],['脚本中发现的地址',runtime.mvu.discovered],['已安排',runtime.mvu.scheduled],['已完成',runtime.mvu.completed],['失败',runtime.mvu.failed],['已跳过',runtime.mvu.skipped],['进行中',runtime.mvu.active],['已读取字节',runtime.mvu.bytes]]);
+            section('MVU 静态脚本预热', [['运行状态',()=>mvuStatus(runtime.mvu,t).label],['存储',runtime.mvu.cacheMode === 'plugin' ? 'CacheStorage' : 'HTTP'],['脚本中发现的地址',runtime.mvu.discovered],['已安排',runtime.mvu.scheduled],['已完成',runtime.mvu.completed],['失败',runtime.mvu.failed],['已跳过',runtime.mvu.skipped],['进行中',runtime.mvu.active],['已读取字节',runtime.mvu.bytes]]);
             const note = document.createElement('p'); note.className = 'ts-note';
-            i18n.bindText(note, () => t('预热仅准备 HTTP 缓存；完成数和读取字节不代表节省的请求或流量。')); overview.append(note);
+            i18n.bindText(note, () => t(runtime.mvu.cacheMode === 'plugin' ? '插件模式只有保存成功才计为完成；实际复用以切卡后的加载记录为准。' : '预热仅准备 HTTP 缓存；完成数和读取字节不代表节省的请求或流量。')); overview.append(note);
             const labels = {queued:'已安排',active:'进行中',completed:'已完成',failed:'失败',skipped:'已跳过',cancelled:'已取消'};
-            const resources = section('MVU 资源明细', (runtime.mvu.resources || []).map(resource => [resource.url,()=>`${t(labels[resource.status] || resource.status)} · ${resource.bytes} B${resource.error ? ` · ${resource.error}` : ''}`]));
+            const resources = section('MVU 资源明细', (runtime.mvu.resources || []).map(resource => [resource.url,()=>`${t(labels[resource.status] || resource.status)} · ${resource.bytes} B · ${resource.storage || '—'}${resource.error ? ` · ${resource.error}` : ''}`]));
             resources?.classList.add('ts-mvu-resources');
             for (const term of resources?.querySelectorAll('dt') || []) term.dir = 'ltr';
         }

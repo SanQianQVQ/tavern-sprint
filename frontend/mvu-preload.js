@@ -47,10 +47,10 @@ export function collectMvuImports(trees) {
     return [...urls];
 }
 
-/** Predictive, opt-in HTTP-cache warmup. No framework execution or variable caching. */
+/** Predictive, opt-in plugin cache with explicit HTTP-only frontend mode. No framework execution or variable caching. */
 export function installMvuPreload({ globals = globalThis, context = globals.SillyTavern?.getContext?.() ?? {}, refreshMode = 'auto' } = {}) {
     const lifetime = new AbortController(), resources = new Map(), queue = [], listeners = [];
-    const state = { available:false, predictiveAvailable:typeof globals.fetch === 'function', phase:'waiting', refreshMode:refreshMode === 'reload' ? 'reload' : 'auto', scheduled:0, completed:0, failed:0, skipped:0, active:0, bytes:0, receivedBytes:0, discovered:0 };
+    const state = { available:false, predictiveAvailable:typeof globals.fetch === 'function', phase:'waiting', cacheMode:globals.__tavernSprintAssetCache ? 'plugin' : 'http', refreshMode:refreshMode === 'reload' ? 'reload' : 'auto', scheduled:0, completed:0, failed:0, skipped:0, active:0, bytes:0, receivedBytes:0, discovered:0 };
     const discovered = new Set();
     let closed = false, ready = globals[APP_READY] === true, draining, idleCancel;
     const notify = () => {
@@ -98,10 +98,24 @@ export function installMvuPreload({ globals = globalThis, context = globals.Sill
             const abort = () => controller.abort();
             lifetime.signal.addEventListener('abort', abort, {once:true});
             let timedOut = false;
-            const timeout = globals.setTimeout(() => { timedOut = true; controller.abort(); }, 15000);
+            const cache = globals.__tavernSprintAssetCache;
+            // Plugin downloads own their deadline in the worker so its final
+            // byte count arrives before the queue advances to the next source.
+            const timeout = cache ? null : globals.setTimeout(() => { timedOut = true; controller.abort(); }, 15000);
             resource.status = 'active'; state.active = 1; state.phase = 'running'; notify();
             let reader;
             try {
+                if (cache) {
+                    state.cacheMode = 'plugin';
+                    const result = await cache.warmMvu(resource.url,{refreshMode:state.refreshMode,byteBudget:MAX_TOTAL_BYTES-state.receivedBytes,signal:controller.signal});
+                    if (result.stored !== true) throw new Error('MVU 资源未保存到插件缓存');
+                    if (!closed) {
+                        resource.bytes = result.bytes;resource.storage = 'CacheStorage';resource.cacheHit = result.cacheHit;
+                        resource.status = 'completed';resource.completedAt = Date.now();state.completed++;state.bytes += result.bytes;
+                        state.receivedBytes += result.receivedBytes ?? (result.cacheHit ? 0 : result.bytes);
+                    }
+                    continue;
+                }
                 const response = await globals.fetch(resource.url, { credentials:'omit', mode:'cors', cache:state.refreshMode === 'reload' ? 'reload' : 'default', priority:'low', signal:controller.signal });
                 if (!response.ok || response.type === 'opaque') {
                     await response.body?.cancel();
@@ -116,9 +130,16 @@ export function installMvuPreload({ globals = globalThis, context = globals.Sill
                         await reader.cancel(); throw new Error('byte-budget');
                     }
                 }
-                if (!closed) { resource.status = 'completed'; resource.completedAt = Date.now(); state.completed++; state.bytes += resource.bytes; }
+                if (!closed) { resource.storage = 'HTTP'; resource.status = 'completed'; resource.completedAt = Date.now(); state.completed++; state.bytes += resource.bytes; }
             } catch (error) {
-                if (!closed) { resource.status = 'failed'; resource.error = timedOut ? 'timeout' : error.message; state.failed++; }
+                if (!closed) { if (Number.isFinite(error.receivedBytes)) { resource.bytes=error.receivedBytes;state.receivedBytes+=error.receivedBytes; } resource.status = 'failed'; resource.error = timedOut ? 'timeout' : error.message; state.failed++;
+                    if (error.code === 'ASSET_CACHE_TIMEOUT') {
+                        // The worker's outcome is unknown. Do not start more
+                        // downloads against an unconfirmed remaining budget.
+                        for (const pending of queue) { pending.status='skipped';pending.error=error.message;state.skipped++; }
+                        queue.length=0;
+                    }
+                }
             } finally {
                 reader?.releaseLock(); globals.clearTimeout(timeout);
                 lifetime.signal.removeEventListener('abort', abort); state.active = 0; notify();

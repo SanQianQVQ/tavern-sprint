@@ -2,7 +2,7 @@ import { getI18n } from './i18n.js';
 import { ASSET_CACHE_FEATURES } from '../shared/features.js';
 
 const WORKER = '/api/plugins/tavern-sprint/asset-worker.js';
-export const assetCacheRequested = providers => ASSET_CACHE_FEATURES.some(name=>providers?.[name]==='tavern');
+export const assetCacheRequested = providers => providers?.mvuPreload==='tavern' || ASSET_CACHE_FEATURES.some(name=>providers?.[name]==='tavern');
 
 /** The browser keeps its native module URLs, order, and HTTP authentication. */
 export function installAssetCache({globals=globalThis,document=globals.document,signal,connectOnly=false}={}) {
@@ -112,10 +112,11 @@ export function installAssetCache({globals=globalThis,document=globals.document,
         return new Promise((resolve,reject)=>{
             const channel=new globals.MessageChannel();let timeout,finished=false,completed=-1;
             const abort=()=>finish(operationSignal?.aborted?operationSignal.reason:signal.reason);
-            const reset=()=>{globals.clearTimeout(timeout);timeout=globals.setTimeout(()=>finish(new Error('资源缓存操作超时：连续 120 秒未收到进度，结果未确认，后台可能仍在更新；请稍后刷新库存')),120000);};
+            const reset=()=>{globals.clearTimeout(timeout);timeout=globals.setTimeout(()=>finish(Object.assign(new Error('资源缓存操作超时：连续 120 秒未收到进度，结果未确认，后台可能仍在更新；请稍后刷新库存'),{code:'ASSET_CACHE_TIMEOUT'})),120000);};
             function finish(error,value){
                 if(finished)return;finished=true;requests.delete(finish);globals.clearTimeout(timeout);
                 signal?.removeEventListener('abort',abort);operationSignal?.removeEventListener('abort',abort);
+                if (error && type === 'tavern-sprint-mvu-prepare') channel.port1.postMessage({cancel:true});
                 channel.port1.onmessage=null;channel.port1.close();channel.port2.close();
                 if(error)reject(error);else resolve(value);
             }
@@ -129,7 +130,7 @@ export function installAssetCache({globals=globalThis,document=globals.document,
                     onProgress?.({completed:data.completed,total:data.total,updatedEntries:data.updatedEntries,failedEntries:data.failedEntries});
                     return;
                 }
-                data?.ok?finish(null,data):finish(new Error(data?.error||'资源缓存操作失败'));
+                data?.ok?finish(null,data):finish(Object.assign(new Error(data?.error||'资源缓存操作失败'),Number.isFinite(data?.receivedBytes)?{receivedBytes:data.receivedBytes}:{}));
             };
             signal?.addEventListener('abort',abort,{once:true});operationSignal?.addEventListener('abort',abort,{once:true});
             if(signal?.aborted||operationSignal?.aborted){abort();return;}
@@ -201,6 +202,15 @@ export function installAssetCache({globals=globalThis,document=globals.document,
             }
             if(urls.length){const result=await request('tavern-sprint-assets-prepare',{urls});Object.assign(state,{hits:result.hits,misses:result.misses,bytes:result.bytes});}
             changed();
+        },
+        async warmMvu(url,{refreshMode='auto',byteBudget,signal:operationSignal}={}) {
+            if (!await runtime.ready) throw new Error(state.reason);
+            checkLive(operationSignal);
+            const status = await request('tavern-sprint-assets-status',{}, {operationSignal});
+            if (status.mvuCacheVersion !== 1) throw new Error('MVU 插件缓存需要更新服务端并关闭旧页面后重新打开');
+            const result = await request('tavern-sprint-mvu-prepare',{url,refreshMode,byteBudget},{operationSignal});
+            if (result.stored !== true) throw new Error('MVU 资源未保存到插件缓存');
+            return result;
         },
         async refresh(){if(!await runtime.ready)return;if(!refreshing)refreshing=request('tavern-sprint-assets-refresh').then(result=>{if(result.changes?.length)state.pendingReload ||= result.changes.some(item=>(item.phase ?? 'updated')==='updated' && item.requiresReload);changed();return result;}).finally(()=>{refreshing=null;});return refreshing;},
         async manage(action,options={}) {
