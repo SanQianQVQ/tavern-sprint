@@ -92,3 +92,29 @@ test('partial warmup keeps its warning label instead of an unavailable or inacti
     assert.deepEqual(compactStatus({state:'error',label:'预热失败'},t),{label:'预热失败',tone:'error'});
     assert.deepEqual(compactStatus({state:'processing',label:'正在预热 MVU'},t),{label:'正在预热 MVU',tone:'processing'});
 });
+
+test('narrow-panel tab rules wrap navigation instead of hiding pages in horizontal overflow', async t => {
+    const { readFile } = await import('node:fs/promises');
+    const dom = new JSDOM('<style></style>');
+    t.after(() => dom.window.close());
+    const document = dom.window.document;
+    document.querySelector('style').textContent = (await readFile(new URL('../frontend/style.css', import.meta.url), 'utf8')).replace(/^@import.*$/gm, '');
+    for (const selector of ['#tavern-sprint-settings .ts-overview', '#tavern-sprint-settings .ts-page-head']) {
+        const header = [...document.styleSheets[0].cssRules].find(rule => rule.selectorText === selector);
+        assert.equal(header.style.getPropertyValue('flex-wrap'), 'wrap');
+    }
+    const title = [...document.styleSheets[0].cssRules].find(rule => rule.selectorText === '#tavern-sprint-settings .inline-drawer-header>b').style;
+    assert.equal(title.getPropertyValue('min-width'), '0');
+    assert.equal(title.getPropertyValue('overflow-wrap'), 'anywhere');
+    const narrow = [...document.styleSheets[0].cssRules].find(rule => rule.conditionText === 'tavern-sprint (max-width:759px)');
+    const rules = [...narrow.cssRules];
+    const tabs = rules.find(rule => rule.selectorText === '#tavern-sprint-settings .ts-tabs').style;
+    const button = rules.find(rule => rule.selectorText === '#tavern-sprint-settings .ts-tabs button').style;
+    assert.equal(tabs.getPropertyValue('flex-wrap'), 'wrap');
+    assert.notEqual(tabs.getPropertyValue('overflow-x'), 'auto');
+    assert.equal(button.getPropertyValue('white-space'), 'normal');
+    assert.equal(button.getPropertyValue('max-width'), '100%');
+    const smallRules = [...document.styleSheets[0].cssRules].filter(rule => rule.conditionText === 'tavern-sprint (max-width:420px)').flatMap(rule => [...rule.cssRules]);
+    const summary = smallRules.find(rule => rule.selectorText === '#tavern-sprint-settings .ts-update-summary').style;
+    assert.equal(summary.getPropertyValue('grid-template-columns'), 'minmax(0,1fr) max-content');
+});

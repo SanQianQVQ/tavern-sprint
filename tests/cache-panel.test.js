@@ -131,3 +131,27 @@ test('external policy separates refresh from retention and opaque rows disclose 
     assert.equal(row.querySelector('.ts-cache-remove').textContent,'立即失效并删除');row.querySelector('.ts-cache-remove').click();await waitFor(()=>removals.length);
     await waitFor(()=>toasts.length===2);assert.match(toasts.at(-1)[1],/1.*大小不可读/);
 });
+
+test('cache categories wrap inside narrow host panels and allow long translated labels', async t => {
+    const { readFile } = await import('node:fs/promises');
+    const { dom, panel } = mount({
+        summary: async () => ({ categories: ['worlds', 'presets', 'extensions', 'static', 'external', 'thumbnails'].map(id => ({ id, available: true })) }),
+        list: async () => ({ items: [], total: 0 }),
+    });
+    t.after(() => { panel.close(); dom.window.close(); });
+    const style = dom.window.document.createElement('style');
+    style.textContent = await readFile(new URL('../frontend/cache-panel.css', import.meta.url), 'utf8');
+    dom.window.document.head.append(style);
+    dom.window.document.querySelector('section').id = 'tavern-sprint-settings';
+    await panel.open();
+    const tabs = dom.window.document.querySelector('.ts-cache-category-tabs');
+    assert.equal(dom.window.getComputedStyle(tabs).flexWrap, 'wrap');
+    for (const button of tabs.children) {
+        const css = dom.window.getComputedStyle(button);
+        assert.equal(css.whiteSpace, 'normal');
+        assert.equal(css.overflowWrap, 'anywhere');
+        assert.equal(css.maxWidth, '100%');
+        button.click();
+        assert.equal(button.getAttribute('aria-pressed'), 'true');
+    }
+});
