@@ -667,5 +667,9 @@
   "选择资源查看详情": "Selecciona un recurso para ver sus detalles",
   "正文大小": "Tamaño del contenido",
   "单项操作会作用于整个资源 URL，包括其所有来源。": "Las acciones individuales afectan a toda la URL del recurso y a todas sus fuentes.",
-  "删除缓存：{0}？源文件不会被删除。": "¿Eliminar la caché de {0}? No se eliminarán los archivos originales."
+  "删除缓存：{0}？源文件不会被删除。": "¿Eliminar la caché de {0}? No se eliminarán los archivos originales.",
+  "酒馆助手 HTML 预处理优化": "Preprocesamiento HTML de TavernHelper",
+  "减少酒馆助手处理 HTML 高度样式时的重复扫描，保留原有转换和脚本执行。仅适配已识别的助手构建；保存并刷新后生效。": "Reduce los análisis repetidos de los estilos de altura HTML en TavernHelper, conservando las conversiones y la ejecución de scripts. Requiere una compilación reconocida del asistente; guarda y actualiza para aplicar.",
+  "HTML 预处理次数": "Llamadas de preprocesamiento HTML",
+  "无需转换的快速返回次数": "Retornos rápidos sin conversión"
 }

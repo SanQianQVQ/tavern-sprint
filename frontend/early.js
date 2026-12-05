@@ -46,6 +46,7 @@ export function startPreloading(document, fetchImpl = globalThis.fetch, { global
     globals.__tavernSprintMarkdownSpanScan = false;
     globals.__tavernSprintChatRenderBatch = false;
     globals.__tavernSprintHelperEvents = false;
+    globals.__tavernSprintHelperHtml = false;
     async function readPlan(phase) {
         const response = await fetchImpl(`/api/plugins/tavern-sprint/plan/${phase}`, { cache: 'no-store' });
         if (!response.ok) throw Object.assign(new Error(`预加载计划读取失败 (${response.status})`), { status: response.status });
@@ -104,6 +105,8 @@ export function startPreloading(document, fetchImpl = globalThis.fetch, { global
             }
         }
         // Publish before resolving the plan observed by native consumers and the settings UI.
+        globals.__tavernSprintHelperHtml = current.providers.helperHtml === 'tavern'
+            && current.capabilities?.helperHtml?.supported === true;
         globals.__tavernSprintHelperEvents = current.providers.helperEvents === 'tavern'
             && current.capabilities?.helperEvents?.supported === true;
         globals.__tavernSprintChatRenderBatch = current.providers.chatRenderBatch === 'tavern'

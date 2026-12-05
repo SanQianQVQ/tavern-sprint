@@ -75,7 +75,7 @@ test('external active owners are running and cache pending refresh is processing
 
 test('startup pipeline experiments require an explicit provider choice', async () => {
     const { FEATURES, defaultProviders } = await import('../shared/features.js');
-    for (const name of ['helperEvents', 'chatRenderBatch', 'markdownSpanScan', 'chatDepth', 'startupReadAhead', 'backgroundGalleryLazy', 'characterWorker', 'heavyTaskBudget', 'extensionInitTasks']) {
+    for (const name of ['helperHtml', 'helperEvents', 'chatRenderBatch', 'markdownSpanScan', 'chatDepth', 'startupReadAhead', 'backgroundGalleryLazy', 'characterWorker', 'heavyTaskBudget', 'extensionInitTasks']) {
         assert.equal(FEATURES[name]?.experimental, true, name);
         assert.equal(defaultProviders()[name], 'native', name);
         assert.equal(normalizeProviders({}, {})[name], 'native', name);
@@ -125,4 +125,16 @@ test('helper cleanup becomes active only after an adapted frontend registers a l
     assert.equal(featureStatus({ ...base, globals }).state, 'active');
     globals.__tavernSprintHelperEvents = false;
     assert.equal(featureStatus({ ...base, globals }).state, 'inactive');
+});
+test('helper HTML preprocessing reports actual use and is independently opt-in', async () => {
+    const { FEATURES } = await import('../shared/features.js');
+    assert.equal(FEATURES.helperHtml.default, 'native');
+    assert.equal(FEATURES.helperHtml.experimental, true);
+    const base = { name:'helperHtml', draft:'tavern', saved:'tavern', boot:'tavern', capability:{supported:true} };
+    const globals = { __tavernSprintHelperHtml:true };
+    assert.equal(featureStatus({...base,globals}).state,'ready');
+    globals.__tavernSprintHelperHtmlState={active:true,processed:1,fastReturns:0};
+    assert.equal(featureStatus({...base,globals}).state,'active');
+    globals.__tavernSprintHelperHtml=false;
+    assert.equal(featureStatus({...base,globals}).state,'inactive');
 });

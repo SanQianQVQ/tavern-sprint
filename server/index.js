@@ -50,7 +50,7 @@ export { installPatch, removePatch };
 export const info = {id:'tavern-sprint', name:'TavernSprint', description:'酒馆性能优化'};
 let activeService;
 let activeUpdates;
-const PLUGIN_VERSION = '0.1.14';
+const PLUGIN_VERSION = '0.1.15';
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const assetNames = ['frontend/i18n.js', ...['en','zh-CN','zh-TW','hi','es','ar','fr','bn','pt','id','ur','ru'].map(locale => `frontend/locales/${locale}.json`), 'frontend/workbench.js','frontend/cache-panel.js','frontend/cdn-panel.js','frontend/diagnostics.js','frontend/cache-manager.js','frontend/cache-policy.js','frontend/mvu-preload.js','shared/cdn.js','frontend/cache-capabilities.js','frontend/asset-cache.js','frontend/resource-provenance.js','frontend/private-data.js','frontend/private-store.js','frontend/early.js','frontend/startup-parallel.js','frontend/runtime.js','frontend/transport.js','frontend/config.js','frontend/startup.js','frontend/character-catalog.js','frontend/character-background.js','frontend/character-search.js','frontend/entity-catalog.js','frontend/preset-catalog.js','frontend/quick-reply-catalog.js','frontend/baibai-sortable-cleanup.js','shared/features.js'];
 function badRequest(message) { return Object.assign(new Error(message), {status:400}); }
@@ -242,6 +242,7 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
             startupParallel:await startupParallelPatchStatus(root),
             startupReadAhead:await startupReadAheadPatchStatus(root),
             backgroundGalleryLazy:await backgroundGalleryPatchStatus(root),
+            helperHtml:core ? await helperResourcePatchStatus(root) : {supported:false, reason:'早期入口尚未安装'},
             helperEvents:core ? await helperResourcePatchStatus(root) : {supported:false, reason:'早期入口尚未安装'},
             chatRenderBatch:core ? await chatRenderPatchStatus(root) : {supported:false, reason:'早期入口尚未安装'},
             markdownSpanScan:core ? await markdownSpanPatchStatus(root) : {supported:false, reason:'早期入口尚未安装'},
@@ -290,7 +291,9 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
         const providers = validateConfig(input || previous);
         const current = await status();
         const {capabilities} = current;
-        if (capabilities.helperEvents.supported) capabilities.helperEvents = await helperResources.status(user);
+        for (const feature of ['helperEvents', 'helperHtml']) {
+            if (capabilities[feature].supported) capabilities[feature] = await helperResources.status(user, { feature });
+        }
         const reasons = {};
         for (const [key, capability] of Object.entries(capabilities)) {
             if (!capability.supported && providers[key] === 'tavern') { providers[key] = 'native'; reasons[key] = capability.reason; }

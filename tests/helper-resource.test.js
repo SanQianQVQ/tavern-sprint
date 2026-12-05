@@ -117,3 +117,21 @@ test('a public deletion-remnant folder does not hide a valid user helper manifes
     const status=await f.service.status(f.user);assert.equal(status.supported,true,status.reason);
     assert.equal((await f.service.read(path.join(localFolder,'dist/index.js'))).adapted,true);
 });
+test('HTML and event compatibility remain independent in the shared effective producer', {skip:!helper||!native}, async t=>{
+    const f=await fixture(t), original=await fs.readFile(f.file,'utf8');
+    const initial=await f.service.read(f.file);
+    assert.equal(initial.features.helperEvents.supported,true);assert.equal(initial.features.helperHtml.supported,true);
+    assert.ok(initial.revision.includes('helper-html-2'));
+    assert.ok(initial.body.toString().includes('__tavernSprintHelperHtml'));
+    for(const [source,events,html] of [
+        [original.replace('_eventOn:','_unknownEventOn:'),false,true],
+        [original.replace('if(!t&&!n&&!r)return e;','if(!t&&!n)return e;'),true,false],
+    ]){
+        assert.notEqual(source,original);await fs.writeFile(f.file,source);
+        const value=await f.service.read(f.file);assert.equal(value.adapted,true);
+        assert.equal(value.features.helperEvents.supported,events);assert.equal(value.features.helperHtml.supported,html);
+        assert.equal((await f.service.status(f.user)).supported,events);
+        assert.equal((await f.service.status(f.user,{feature:'helperHtml'})).supported,html);
+        assert.notEqual(value.revision,initial.revision);
+    }
+});

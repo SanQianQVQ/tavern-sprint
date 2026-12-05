@@ -376,12 +376,12 @@ test('new startup experiments are persisted off and incompatible host adapters c
     const service = await api.createService(f.root);
     t.after(() => service.dispose());
     const config = await service.getConfig(f.user);
-    for (const name of ['helperEvents', 'chatRenderBatch', 'markdownSpanScan', 'chatDepth', 'startupReadAhead', 'backgroundGalleryLazy', 'characterWorker', 'heavyTaskBudget', 'extensionInitTasks']) {
+    for (const name of ['helperHtml', 'helperEvents', 'chatRenderBatch', 'markdownSpanScan', 'chatDepth', 'startupReadAhead', 'backgroundGalleryLazy', 'characterWorker', 'heavyTaskBudget', 'extensionInitTasks']) {
         assert.equal(config.providers[name], 'native', name);
         assert.equal(typeof config.capabilities[name]?.supported, 'boolean', name);
     }
-    const enabled = await service.saveConfig(f.user, { providers: { helperEvents:'tavern', chatRenderBatch:'tavern', markdownSpanScan:'tavern', chatDepth:'tavern', startupReadAhead:'tavern', backgroundGalleryLazy:'tavern', characterWorker:'tavern' } });
-    for (const name of ['helperEvents', 'chatRenderBatch', 'markdownSpanScan', 'chatDepth', 'startupReadAhead', 'backgroundGalleryLazy', 'characterWorker']) {
+    const enabled = await service.saveConfig(f.user, { providers: { helperHtml:'tavern', helperEvents:'tavern', chatRenderBatch:'tavern', markdownSpanScan:'tavern', chatDepth:'tavern', startupReadAhead:'tavern', backgroundGalleryLazy:'tavern', characterWorker:'tavern' } });
+    for (const name of ['helperHtml', 'helperEvents', 'chatRenderBatch', 'markdownSpanScan', 'chatDepth', 'startupReadAhead', 'backgroundGalleryLazy', 'characterWorker']) {
         assert.equal(enabled.providers[name], 'native', name);
         assert.ok(enabled.reasons[name], name);
     }

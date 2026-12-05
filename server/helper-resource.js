@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { adaptHelperEvents, HELPER_EVENT_ADAPTER_VERSION } from './helper-event-adapter.js';
+import { adaptHelperHtml, HELPER_HTML_ADAPTER_VERSION } from './helper-html-adapter.js';
 import { safeFile } from './graph.js';
 import { helperResourcePatchStatus } from './helper-resource-patch.js';
 
@@ -30,6 +31,14 @@ async function manifestFor(file) {
     return {version:record.manifest.version,revision:record.revision,modified:record.modified};
 }
 
+/** Compose independent adapters once, so native delivery and cache bytes agree. */
+export function adaptHelperEntry(source) {
+    const events = adaptHelperEvents(source);
+    const html = adaptHelperHtml(events.supported ? events.source : source, { sourceMapRemoved: events.supported });
+    const features = Object.fromEntries([['helperEvents', events], ['helperHtml', html]].map(([name, result]) => [name, { supported: result.supported, reason: result.reason }]));
+    return { source: html.supported ? html.source : events.source, supported: events.supported || html.supported, features };
+}
+
 /** One producer for authorized native delivery and the local static-resource cache. */
 export async function createHelperResourceService(root,{globals=globalThis,userExtensionsEnabled=()=>false}={}) {
     root=path.resolve(root);
@@ -55,16 +64,16 @@ export async function createHelperResourceService(root,{globals=globalThis,userE
         if(stat&&helperSourceRevision(stat)!==helperSourceRevision(current))throw changed();
         stat=current;
         const sourceRevision=helperSourceRevision(stat);
-        const key=`${sourceRevision}:${manifest.revision}:${HELPER_EVENT_ADAPTER_VERSION}`;
+        const key=`${sourceRevision}:${manifest.revision}:${HELPER_EVENT_ADAPTER_VERSION}:${HELPER_HTML_ADAPTER_VERSION}`;
         const found=cached.get(file);if(found?.key===key)return found.value;
         const jobKey=`${file}\0${key}`;if(inflight.has(jobKey))return inflight.get(jobKey);
         const job=(async()=>{
             if(stat.size>BigInt(LIMIT))return {adapted:false,supported:false,reason:'Helper entry exceeds the adapter size limit',revision:sourceRevision,bytes:Number(stat.size),body:null,version:manifest.version};
             const sourceBody=body||await fs.readFile(file);
             if(sourceBody.length!==Number(stat.size)||helperSourceRevision(await fs.stat(file,{bigint:true}))!==sourceRevision)throw changed();
-            const result=adaptHelperEvents(sourceBody.toString('utf8'));
+            const result=adaptHelperEntry(sourceBody.toString('utf8'));
             const effective=result.supported?Buffer.from(result.source):sourceBody;
-            const value={adapted:result.supported,supported:result.supported,reason:result.reason,revision:`${key}:${result.supported?'fixed':'native'}`,bytes:effective.length,body:effective,version:manifest.version,modified:Math.max(adapterLoadedAt,manifest.modified,Number(stat.mtimeMs),Number(stat.ctimeMs))};
+            const value={adapted:result.supported,supported:result.supported,reason:result.supported?'':result.features.helperEvents.reason,features:result.features,revision:`${key}:${result.supported?'fixed':'native'}`,bytes:effective.length,body:effective,version:manifest.version,modified:Math.max(adapterLoadedAt,manifest.modified,Number(stat.mtimeMs),Number(stat.ctimeMs))};
             const old=cached.get(file);if(old){cached.delete(file);cacheBytes-=old.value.bytes;}
             while((cacheBytes+value.bytes>CACHE_LIMIT||cached.size>=32)&&cached.size){const [key,entry]=cached.entries().next().value;cached.delete(key);cacheBytes-=entry.value.bytes;}
             if(!closed&&value.bytes<=CACHE_LIMIT){cached.set(file,{key,value});cacheBytes+=value.bytes;}
@@ -126,7 +135,7 @@ export async function createHelperResourceService(root,{globals=globalThis,userE
         };
         stream.pipe(res);return true;
     }
-    async function status(user,{disabledExtensions=[]}={}) {
+    async function status(user,{disabledExtensions=[],feature='helperEvents'}={}) {
         const installed=await helperResourcePatchStatus(root);
         if(!installed.supported)return {...installed,entries:[]};
         const ready=loaded();
@@ -148,7 +157,8 @@ export async function createHelperResourceService(root,{globals=globalThis,userE
                 const relative=`${folder.name}/dist/index.js`;
                 const file=await safeFile(publicRoot,relative)||(await userExtensionsEnabled(user)?await safeFile(user.directories.extensions,relative):null);
                 const value=file?await metadata(file):null;
-                entries.push({extension:`third-party/${folder.name}`,version:manifest.version,supported:value?.supported===true,reason:value?value.reason:(!file?'酒馆助手入口文件不存在':'酒馆助手入口身份不匹配')});
+                const capability=value?.features?.[feature];
+                entries.push({extension:`third-party/${folder.name}`,version:manifest.version,supported:capability?.supported===true,reason:capability?capability.reason:value?value.reason:(!file?'酒馆助手入口文件不存在':'酒馆助手入口身份不匹配')});
             }
         }
         const supported=entries.length>0&&entries.every(entry=>entry.supported);

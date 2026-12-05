@@ -42,6 +42,7 @@ export function createDiagnostics({ container, read, globals = globalThis, i18n 
             try { snapshots[name] = globals[key]?.snapshot?.(); }
             catch (error) { snapshots[name] = { error: error.message }; }
         }
+        if (globals.__tavernSprintHelperHtmlState) snapshots['酒馆助手 HTML 预处理优化'] = { ...globals.__tavernSprintHelperHtmlState };
         if (globals.__tavernSprintHelperEventsState) snapshots['酒馆助手事件回收'] = { ...globals.__tavernSprintHelperEventsState };
         const startup = globals.__tavernSprintStartupParallel;
         i18n.releaseTree(overview);
@@ -84,6 +85,11 @@ export function createDiagnostics({ container, read, globals = globalThis, i18n 
         for (const [name, snapshot] of Object.entries(snapshots)) {
             if (!snapshot) continue;
             if (snapshot.error) { section(name, [['读取失败',snapshot.error,'error']]); continue; }
+            if (name === '酒馆助手 HTML 预处理优化') {
+                const enabled = globals.__tavernSprintHelperHtml === true;
+                section(name, [['运行状态',!enabled ? '本页未启用' : snapshot.active ? '运行中' : '已就绪',!enabled ? 'off' : snapshot.active ? 'running' : 'processing'],['HTML 预处理次数',snapshot.processed],['无需转换的快速返回次数',snapshot.fastReturns]]);
+                continue;
+            }
             if (name === '酒馆助手事件回收') {
                 section(name, [['运行状态',snapshot.active ? '运行中' : '已就绪',snapshot.active ? 'running' : 'off'],['事件注册次数',snapshot.registered],['事件解除次数',snapshot.released],['当前监听数',snapshot.activeListeners]]);
                 continue;

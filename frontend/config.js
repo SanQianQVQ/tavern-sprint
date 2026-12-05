@@ -51,6 +51,11 @@ export function featureStatus({ name, draft, saved, boot, capability = {}, runti
         if (cache?.active && cache[name === 'worldCache' ? 'worldEnabled' : 'presetEnabled']) return { state:'active', label:t('本地正文缓存已启用') };
         return { state:'inactive', label:name === 'presetCache' ? t('需同时启用预设正文按需加载') : t('本页缓存尚未启用') };
     }
+    if (name === 'helperHtml') {
+        if (globals.__tavernSprintHelperHtml !== true) return { state:'inactive', label:t('本页未启用') };
+        return globals.__tavernSprintHelperHtmlState?.active
+            ? { state:'active', label:t('本页已启用') } : { state:'ready', label:t('已就绪') };
+    }
     if (name === 'helperEvents') {
         if (globals.__tavernSprintHelperEvents !== true) return { state:'inactive', label:t('本页未启用') };
         return globals.__tavernSprintHelperEventsState?.active

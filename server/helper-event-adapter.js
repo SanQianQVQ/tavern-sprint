@@ -94,7 +94,7 @@ function verifyEventDomain(source, methods, registerName, emitter, types) {
 // This supported build ends with one independent relative-map comment. A final
 // line without quote/backtick/comment terminators cannot be template/string data
 // in a valid module. Other layouts stay original rather than guessing lexically.
-function withoutSourceMapTrailer(source) {
+export function withoutSourceMapTrailer(source) {
     const trailer=/(?:^|\r?\n)[ \t]*\/\/# sourceMappingURL=[A-Za-z0-9_./-]+[ \t]*(?:\r?\n)?$/.exec(source);
     if(trailer)return source.slice(0,trailer.index);
     if(source.includes('sourceMappingURL='))throw Error('Helper source-map trailer is not recognized');
