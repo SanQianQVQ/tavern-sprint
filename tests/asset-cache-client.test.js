@@ -219,3 +219,50 @@ test('external notification phases never claim success or request reload before 
   send('updating');runtime.dispose();show();assert.equal(notices.length,4);
  }finally{runtime.dispose();}
 });
+
+test('first installation is not ready until the activated worker controls this page',async()=>{
+ const f=fixture(),service=f.globals.navigator.serviceWorker,worker=service.controller;
+ service.controller=null;let settled=false;
+ const runtime=installAssetCache({globals:f.globals});runtime.ready.then(()=>{settled=true;});
+ try {
+  await new Promise(resolve=>setImmediate(resolve));await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(settled,false);assert.equal(f.calls.some(call=>call.type==='tavern-sprint-assets-status'),false);
+  service.controller=worker;f.listeners.get('controllerchange')?.();
+  assert.equal(await runtime.ready,true);assert.equal(runtime.snapshot().active,true);
+ } finally {runtime.dispose();}
+});
+test('disposal, abort and a foreign controller release a first-install handoff',async()=>{
+ for(const stop of ['dispose','abort','foreign']){
+  const f=fixture(),service=f.globals.navigator.serviceWorker,abort=new AbortController();service.controller=null;
+  const runtime=installAssetCache({globals:f.globals,signal:abort.signal});
+  try {
+   await new Promise(resolve=>setImmediate(resolve));
+   if(stop==='dispose')runtime.dispose();else if(stop==='abort')abort.abort();else {service.controller={scriptURL:'https://st.test/foreign.js'};f.listeners.get('controllerchange')?.();}
+   assert.equal(await runtime.ready,false);assert.equal(f.calls.some(call=>call.type==='tavern-sprint-assets-status'),false);
+  } finally {runtime.dispose();}
+ }
+});
+
+test('a disconnected worker cannot prevent disposal from releasing startup',async()=>{
+ const f=fixture(),service=f.globals.navigator.serviceWorker,entered=deferred();
+ f.globals.setTimeout=(fn,ms)=>setTimeout(fn,ms===120000?100:ms);
+ service.controller.postMessage=(message)=>{if(message.type==='tavern-sprint-assets-status')entered.resolve();else throw new Error('Worker disconnected');};
+ const runtime=installAssetCache({globals:f.globals});
+ await entered.promise;
+ assert.doesNotThrow(()=>runtime.dispose());assert.equal(await runtime.ready,false);
+});
+test('a controller lost during status negotiation is not reported ready',async()=>{
+ const f=fixture(),service=f.globals.navigator.serviceWorker,entered=deferred();let reply;
+ service.controller.postMessage=(message,ports)=>{if(message.type==='tavern-sprint-assets-status'){reply=ports[0];entered.resolve();}};
+ const runtime=installAssetCache({globals:f.globals});
+ try {await entered.promise;service.controller=null;reply.postMessage({ok:true,enabled:true});assert.equal(await runtime.ready,false);assert.equal(runtime.snapshot().active,false);}
+ finally {runtime.dispose();}
+});
+
+test('post-startup core preparation uses only same-origin planned module paths and the versioned prepare route',async()=>{
+ const f=fixture(),runtime=installAssetCache({globals:f.globals});try{
+  await runtime.ready;
+  await runtime.prepare({core:['/script.js','/scripts/a.js?v=1','/scripts/a.js?v=2','https://other.test/scripts/a.js','/scripts/image.png'],providers:{assetCache:'tavern'}});
+  assert.deepEqual(f.calls.slice(1),[{type:'tavern-sprint-assets-prepare',urls:['/script.js','/scripts/a.js']}]);
+ }finally{runtime.dispose();}
+});

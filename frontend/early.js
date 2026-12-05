@@ -70,7 +70,33 @@ export function startPreloading(document, fetchImpl = globalThis.fetch, { global
         return current;
     });
     installExtensionInitApi({ globals, planPromise: rawPlan });
-    const coreWork = rawPlan.then(current => preloadModules(current.core, document));
+    const assetRuntime = rawPlan.then(async current => {
+        if (!ASSET_CACHE_FEATURES.some(name => current.providers[name] === 'tavern')) return null;
+        // Bound the entire optional connection, including a stalled module import or
+        // browser registration. Native startup and plan consumers never wait here.
+        const abort = new AbortController();
+        let timer;
+        const deadline = new Promise(resolve => {
+            timer = (globals.setTimeout || setTimeout)(() => { abort.abort(); resolve(null); }, 15000);
+        });
+        const connect = (async () => {
+            const { installAssetCache } = await importModule('./asset-cache.js');
+            if (abort.signal.aborted || !globals.__tavernSprintConsentAccepted) return null;
+            const runtime = installAssetCache({ globals, document, signal: abort.signal });
+            await runtime.ready;
+            return runtime;
+        })();
+        try { return await Promise.race([connect, deadline]); }
+        catch (error) { globals.console?.warn('[TavernSprint]', error); return null; }
+        finally { (globals.clearTimeout || clearTimeout)(timer); }
+    });
+    const coreWork = rawPlan.then(async current => {
+        // Preload only after the worker has bound this controlled page's authorized
+        // resource plan. With caching off, retain the immediate native path.
+        if (ASSET_CACHE_FEATURES.some(name => current.providers[name] === 'tavern')) await assetRuntime;
+        if (!globals.__tavernSprintConsentAccepted) return { requested: 0, failed: 0 };
+        return preloadModules(current.core, document);
+    });
     // Native consumers await this promise. Install private data interception before
     // releasing it, while critical module downloads proceed independently above.
     const plan = rawPlan.then(async current => {
@@ -128,11 +154,6 @@ export function startPreloading(document, fetchImpl = globalThis.fetch, { global
             && current.capabilities?.activeApiStatus?.supported === true;
         return current;
     });
-    const assetRuntime = rawPlan.then(async current => {
-        if (!ASSET_CACHE_FEATURES.some(name => current.providers[name] === 'tavern')) return null;
-        const { installAssetCache } = await importModule('./asset-cache.js');
-        return installAssetCache({ globals, document });
-    });
     const preload = rawPlan.then(async current => {
         const preloadExtensions = current.providers.extensionPreload === 'tavern' && current.capabilities.extensionPreload.supported;
         const discoverExtensions = preloadExtensions || ['silencePreload','littleWhiteBoxPreload'].some(name => current.providers[name] === 'tavern');
@@ -148,7 +169,7 @@ export function startPreloading(document, fetchImpl = globalThis.fetch, { global
             return runtime.prepare({ modules: extensions.extensions, styles: extensions.styles || [], providers: current.providers });
         }).catch(error => { globals.console?.warn('[TavernSprint]', error); });
         const required = new Set(current.core);
-        const [extra, styles] = preloadExtensions ? await Promise.all([
+        const [extra, styles] = preloadExtensions && globals.__tavernSprintConsentAccepted ? await Promise.all([
             preloadModules(extensions.extensions.filter(url => !required.has(url)), document),
             preloadStyles(extensions.styles || [], document),
         ]) : [{ requested: 0, failed: 0 }, { requested: 0, failed: 0 }];
