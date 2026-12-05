@@ -1,3 +1,4 @@
+import { consentFixture } from './helpers-consent.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -50,11 +51,12 @@ async function fixture(t){
  await put('users/a/quickreplies/A.json',JSON.stringify({version:2,name:'A/B',qrList:[{id:1,label:'Test',message:'/echo synthetic'}]}));
  await put('users/a/settings.json',JSON.stringify({saved:123}));
  await put('users/a/openAI_Settings/Example.json',JSON.stringify({name:'Example',prompt:'real body'}));
+ await consentFixture(root, [directories.root]);
  return {root,put,user:{directories}};
 }
 const response=()=>Object.assign(new PassThrough(),{headers:{},set(k,v){this.headers[k]=v;return this;},type(v){this.headers['content-type']=v;return this;},status(v){this.code=v;return this;},json(v){this.body=v;return this;},sendStatus(v){this.code=v;return this;},sendFile(v){this.file=v;return this;}});
 async function routerFixture(t){const f=await fixture(t),handlers=new Map();let middleware;
- const router={use(fn){middleware=fn;},get(url,fn){handlers.set('GET '+url,fn);},post(url,fn){handlers.set('POST '+url,fn);}};
+ const router={use(fn){middleware??=fn;},get(url,fn){handlers.set('GET '+url,fn);},post(url,fn){handlers.set('POST '+url,fn);}};
  const cwd=process.cwd();try{process.chdir(f.root);await init(router);}finally{process.chdir(cwd);}t.after(()=>exit());return {...f,handlers,middleware};}
 test('preset capability is independent of QR consumers and source changes force only affected mode off',async t=>{
  const f=await fixture(t);await fs.rm(path.join(f.root,'public/scripts/extensions/quick-reply'),{recursive:true});
@@ -100,6 +102,7 @@ test('aborted entity read publishes no body and different account cannot read an
  let res=response();await handlers.get('POST /catalog/entities/openai/get')({user,body:{id:'Example.json'},aborted:true},res);assert.equal(res.body?.body,undefined);
  const other={directories:{...user.directories,root:path.join(root,'users/b'),openAI_Settings:path.join(root,'users/b/openAI_Settings')}};
  await fs.mkdir(other.directories.openAI_Settings,{recursive:true});await put('users/b/settings.json','{}');
+ await consentFixture(root, [other.directories.root]);
  await handlers.get('POST /config')({user:other,body:{providers:{presetLazy:'tavern'}}},response());
  res=response();await handlers.get('POST /catalog/entities/openai/get')({user:other,body:{id:'Example.json'}},res);assert.equal(res.code,404);assert.equal(res.body.body,undefined);
 });

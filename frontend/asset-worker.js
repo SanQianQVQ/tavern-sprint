@@ -1,3 +1,5 @@
+// Standalone classic worker: kept aligned with shared/terms.js by regression tests.
+const CONSENT_VERSION = '2026-12-05';
 const API = '/api/plugins/tavern-sprint';
 const PREFIX = 'tavern-sprint-assets-v1-';
 const BINDINGS = `${PREFIX}clients`;
@@ -605,15 +607,18 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
         if(!opening.has(id))opening.set(id,(async()=>{
             const cache=await cacheStorage.open(BINDINGS);currentGeneration(generation);
             const stored=await cache.match(bindingKey(id));currentGeneration(generation);
+            if (stored && (await stored.clone().json()).consentSuspended) { missingPages.add(id); return null; }
             if (!stored && !await bindingCapacity(cache, generation)) return null;
             try {
                 // Worker restarts retain a page's code revision, not stale authentication.
                 const current=await readPlan();
+                if (current?.consent?.version !== CONSENT_VERSION || current.consent.accepted !== true || current.consent.deploymentAccepted !== true || current.consent.activation?.state !== 'active') { missingPages.add(id); return null; }
+                if (missingPages.has(id)) return null;
                 if(generation!==epoch)throw new Error('Asset cache identity changed');
                 if(current?.version!==1||!Array.isArray(current.assets)||typeof current.namespace!=='string')throw new Error('Invalid resource cache plan');
                 let plan=stored?await stored.json():current;currentGeneration(generation);
                 if(!stored) { const data=await inventory(current,generation); plan.networkOnly=current.assets.filter(item=>policyFor(data.state,descriptor(item.url)).behavior==='network-only').map(item=>item.url); }
-                if(plan.namespace!==current.namespace)plan=current;
+                if(plan.namespace!==current.namespace || plan.consent?.version !== CONSENT_VERSION || plan.consent?.accepted !== true)plan=current;
                 if(activeNamespace && activeNamespace!==current.namespace){
                     const nextGeneration=epoch+1;
                     if(!await invalidate({purge:true}))throw new Error('Old account cache could not be cleared');
@@ -1094,13 +1099,13 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
             // A tiny cold media Range must not wait for an entire MP3/video download.
             // Reuse complete cached bodies, otherwise retain the original native Range.
             let stored;try{const {cache,state}=await inventory(plan,generation),policy=policyFor(state,descriptor(item.url)),target=key(plan,item);if(policy.behavior!=='network-only'&&(state.storedAt[target]!=null&&now()-state.storedAt[target]<policy.ttlMs))stored=await cache.match(target);}catch{}
-            if(!stored || generation!==epoch)return network(request);
+            if(!stored || generation!==epoch || missingPages.has(event.clientId))return network(request);
             metrics.hits++;
             return rangeResponse(stored,request.headers.get('range'),request.headers.get('if-range'));
         }
         try {
             const response=await body(plan,item,{generation});
-            if(generation!==epoch)return network(request);
+            if(generation!==epoch || missingPages.has(event.clientId))return network(request);
             if(event.resultingClientId)await saveBinding(event.resultingClientId,plan,generation);
             return rangeResponse(response,request.headers.get('range'),request.headers.get('if-range'));
         }catch(error){
@@ -1155,14 +1160,17 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
             }
             if(type==='tavern-sprint-assets-manage'){const result=await management(id,event.data,generation,value=>{if(generation===epoch)port?.postMessage({type:'tavern-sprint-assets-progress',...value});});currentGeneration(generation);port?.postMessage({ok:true,managementVersion:1,...result});return;}
             if(type==='tavern-sprint-assets-clear'){const result=await management(id,{action:'remove',target:{level:'default'}},generation);currentGeneration(generation);port?.postMessage({ok:true,...result});return;}
-            if(type==='tavern-sprint-assets-dispose'){
+            if(type==='tavern-sprint-assets-dispose' || type==='tavern-sprint-consent-suspend'){
+                if(type==='tavern-sprint-consent-suspend') missingPages.add(id);
                 for (const owner of backgroundOwners.values()) if (owner.clientId === id) { owner.attempt.invalidated=true;owner.controller?.abort(); }
                 for (const [key,value] of compatibilityRequests) if (value.clientId === id) compatibilityRequests.delete(key);
                 const plan=bindings.get(id);const job=storageWrites.catch(()=>{}).then(async()=>{
                     currentGeneration(generation);const cache=await cacheStorage.open(BINDINGS);currentGeneration(generation);
-                    await cache.delete(bindingKey(id));currentGeneration(generation);bindings.delete(id);dropPins(id);
-                    if(plan){const data=await inventory(plan,generation);await collectDeferred(plan,data,await pins(plan,true,generation));}
-                });storageWrites=job;await job;currentGeneration(generation);port?.postMessage({ok:true});return;
+                    if (type==='tavern-sprint-consent-suspend') await cache.put(bindingKey(id),Response.json({consentSuspended:true}));
+                    else await cache.delete(bindingKey(id));
+                    currentGeneration(generation);bindings.delete(id);dropPins(id);
+                    if(plan && type!=='tavern-sprint-consent-suspend'){const data=await inventory(plan,generation);await collectDeferred(plan,data,await pins(plan,true,generation));}
+                });storageWrites=job;await job;currentGeneration(generation);port?.postMessage({ok:true,consentVersion:CONSENT_VERSION});return;
             }
             if(type==='tavern-sprint-assets-external-refresh'){await refreshObservedExternal(id,generation);currentGeneration(generation);port?.postMessage({ok:true});return;}
             if(type==='tavern-sprint-assets-refresh'){const result=await refresh(id,generation);currentGeneration(generation);port?.postMessage({ok:true,...result});return;}

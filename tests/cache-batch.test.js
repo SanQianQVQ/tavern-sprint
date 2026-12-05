@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { MessageChannel } from 'node:worker_threads';
 import { createAssetWorker } from '../frontend/asset-worker.js';
 import { installAssetCache } from '../frontend/asset-cache.js';
+import { TERMS_VERSION } from '../shared/terms.js';
 const tick = () => new Promise(resolve => setImmediate(resolve));
 async function until(predicate) { for (let i = 0; i < 200 && !predicate(); i++) await tick(); assert.ok(predicate(), 'operation did not reach expected checkpoint'); }
 function storage() {
@@ -14,7 +15,7 @@ async function fixture(t) {
  const caches = storage(), timers = new Map(), jobs = [], reads = [], listeners = new Map(); let time = 0, sequence = 0, paused = false, revision = 'v1';
  const assets = [1, 2, 3].map(i => ({ url: `/scripts/image${i}.png`, kind: 'image', revision, bytes: 4 }));
  const worker = createAssetWorker({ origin: 'https://st.test', cacheStorage: caches, clients: { async get() { return { url: 'https://st.test/', postMessage: data => listeners.get('message')?.({ data }) }; } }, fetchImpl: async input => {
-  const url = String(input?.url || input); if (url.includes('/plan')) return Response.json({ version: 1, namespace: 'alice', enabled: true, assets: assets.map(item => ({ ...item, revision })) });
+  const url = String(input?.url || input); if (url.includes('/plan')) return Response.json({ version: 1, namespace: 'alice', enabled: true, consent: { version: TERMS_VERSION, accepted: true, deploymentAccepted: true, scope: 'alice', activation: { state: 'active' } }, assets: assets.map(item => ({ ...item, revision })) });
   if (url.includes('/logout')) return new Response('logout');
   if (paused) await new Promise(resolve => reads.push({ url, release: resolve }));
   return new Response(revision === 'v1' ? 'old!' : 'new!');
