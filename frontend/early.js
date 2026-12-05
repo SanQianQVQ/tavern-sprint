@@ -1,3 +1,4 @@
+import { hasCurrentConsent, suspendConsentWorker } from './consent.js';
 import { ASSET_CACHE_FEATURES } from '../shared/features.js';
 import { installExtensionInitApi } from './extension-init-tasks.js';
 import { cacheCapability } from './cache-capabilities.js';
@@ -41,6 +42,7 @@ export const preloadModules = (urls, document, concurrency = 4) => preloadLinks(
 export const preloadStyles = (urls, document, concurrency = 2) => preloadLinks(urls, document, concurrency, true);
 export function startPreloading(document, fetchImpl = globalThis.fetch, { globals = globalThis, importModule = url => import(url) } = {}) {
     // Synchronous settings handlers retain native behavior until this page's plan is ready.
+    globals.__tavernSprintConsentAccepted = false;
     globals.__tavernSprintActiveApiStatus = false;
     globals.__tavernSprintChatDepth = false;
     globals.__tavernSprintMarkdownSpanScan = false;
@@ -52,7 +54,14 @@ export function startPreloading(document, fetchImpl = globalThis.fetch, { global
         if (!response.ok) throw Object.assign(new Error(`预加载计划读取失败 (${response.status})`), { status: response.status });
         return response.json();
     }
-    const rawPlan = readPlan('core').then(current => {
+    const rawPlan = readPlan('core').catch(async error => { await suspendConsentWorker(globals); throw error; }).then(async current => {
+        if (!hasCurrentConsent(current.consent)) {
+            current.providers = Object.fromEntries(Object.keys(current.providers || {}).map(name => [name, 'native']));
+            current.core = []; current.extensions = []; current.styles = [];
+            await suspendConsentWorker(globals);
+        }
+
+        globals.__tavernSprintConsentAccepted = hasCurrentConsent(current.consent);
         for (const name of ['worldCache','presetCache',...ASSET_CACHE_FEATURES]) {
             const capability = cacheCapability(name,current.capabilities?.[name],globals);
             if (capability) current.capabilities[name] = capability;

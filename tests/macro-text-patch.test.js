@@ -1,3 +1,4 @@
+import { consentFixture } from './helpers-consent.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -41,6 +42,8 @@ test('large plaintext and legacy trim keep complete 8 MiB strings without regex 
     assert.throws(() => baseline.trim('\n'.repeat(8 * 1024 * 1024)), RangeError);
     await api.installMacroTextPatch(root);
     const patched = await runtime(root, 'patched');
+    globalThis.__tavernSprintConsentAccepted=true;
+    t.after(()=>{delete globalThis.__tavernSprintConsentAccepted;});
     for (const input of ['x'.repeat(8 * 1024 * 1024), 'x{'.repeat(4 * 1024 * 1024), '😀'.repeat(2 * 1024 * 1024), 'x\r\n'.repeat(Math.floor(8 * 1024 * 1024 / 3)), 'x'.repeat(4 * 1024 * 1024) + '{{{user}}}' + 'x{'.repeat(2 * 1024 * 1024)]) {
         const lexed = patched.lexer.tokenize(input);
         assert.equal(lexed.errors.length, 0);
@@ -58,6 +61,8 @@ test('real lexer/parser preserve tokens, CST, errors and UTF-16 locations across
     const root = await fixture(t), baseline = await runtime(root, 'baseline');
     await api.installMacroTextPatch(root);
     const patched = await runtime(root, 'patched');
+    globalThis.__tavernSprintConsentAccepted=true;
+    t.after(()=>{delete globalThis.__tavernSprintConsentAccepted;});
     const corpus = ['', 'x', '{', '{{', '{{{', '{{{{', '{{{{{', 'x{y', 'x{{user}}z', '{{{user}}}', '{{{{user}}}}', 'x\r\ny\rz\nt\u2028u\u2029v{{user}}😀', '😀\ud800\udc00\ud800{{user}}\udc00', '{{foo::a::{{user}}}}', '{{.foo=bar}}', '{{.foo--}}', '{{// comment}}', '{{{😀}}', '{{foo::😀}}tail', '{{>foo::a|b}}', '{{foo x\ny}}'];
     const alphabet = ['x', '{', '}', '\r', '\n', '😀', '\ud800', '\udc00', ' ', ':'];
     let seed = 17;
@@ -66,7 +71,8 @@ test('real lexer/parser preserve tokens, CST, errors and UTF-16 locations across
         for (let j = 0; j < 1 + i % 64; j++) { seed = (seed * 1664525 + 1013904223) >>> 0; input += alphabet[seed % alphabet.length]; }
         corpus.push(input);
     }
-    for (const input of corpus) {
+    for (const accepted of [false, true]) for (const input of corpus) {
+        globalThis.__tavernSprintConsentAccepted=accepted;
         assert.deepEqual(canonical(patched.lexer.tokenize(input)), canonical(baseline.lexer.tokenize(input)), JSON.stringify(input));
         assert.deepEqual(canonical(patched.parser.parseDocument(input)), canonical(baseline.parser.parseDocument(input)), JSON.stringify(input));
     }
@@ -76,6 +82,8 @@ test('legacy trim preserves isolated CR, Unicode separators, case and adjacent m
     const root = await fixture(t), baseline = await runtime(root, 'baseline');
     await api.installMacroTextPatch(root);
     const patched = await runtime(root, 'patched');
+    globalThis.__tavernSprintConsentAccepted=true;
+    t.after(()=>{delete globalThis.__tavernSprintConsentAccepted;});
     const corpus = ['', '{{trim}}', 'x\n{{trim}}\r\ny', '\r{{trim}}\r', '\r\r\n{{TrIm}}\r\r\n', '\n{{trim}}\n{{trim}}\r\n', '\u2028{{trim}}\u2029', '😀\ud800\n{{TRIM}}\r\n\udc00'];
     const alphabet = ['x', '\n', '\r', '{{trim}}', '{{TRIM}}', '{{trim }}', '\u2028', '😀', '{{{trim}}}'];
     let seed = 19;
@@ -151,6 +159,7 @@ test('service exposes separate macroText status, refreshes both source identitie
     await fs.writeFile(path.join(root, 'public/index.html'), '<html><head></head><body><script type="module" src="script.js"></script></body></html>');
     await fs.writeFile(path.join(root, 'public/script.js'), 'export const unchanged = true;');
     await fs.writeFile(path.join(root, 'package.json'), '{"version":"1.19.1"}');
+    await consentFixture(root);
     const service = await createService(root);
     t.after(() => service.dispose());
     let status = await service.status();
@@ -174,9 +183,45 @@ test('prepare-startup installs macro sources even when unrelated adapters are un
     const { execFile } = await import('node:child_process');
     const { promisify } = await import('node:util');
     const root = await fixture(t);
+    await consentFixture(root);
     let result;
     try { result = await promisify(execFile)(process.execPath, [new URL('../tools/prepare-startup.js', import.meta.url).pathname, root]); }
     catch (error) { assert.equal(error.code, 1); result = error; }
     assert.equal(JSON.parse(result.stdout).macroText.supported, true);
     assert.equal((await api.macroTextPatchStatus(root)).supported, true);
+});
+
+test('macro optimizations stay native until account consent and revert when consent is lost', async t => {
+    const root=await fixture(t); await api.installMacroTextPatch(root);
+    const patched=await runtime(root,'consent-gate');
+    t.after(()=>{delete globalThis.__tavernSprintConsentAccepted;});
+    delete globalThis.__tavernSprintConsentAccepted;
+    const large='x'.repeat(8*1024*1024), newlines='\n'.repeat(8*1024*1024);
+    assert.throws(()=>patched.lexer.tokenize(large),RangeError);
+    assert.throws(()=>patched.trim(newlines),RangeError);
+    globalThis.__tavernSprintConsentAccepted=true;
+    assert.equal(patched.lexer.tokenize(large).tokens[0].image,large);
+    assert.equal(patched.trim(newlines),newlines);
+    globalThis.__tavernSprintConsentAccepted=false;
+    assert.throws(()=>patched.lexer.tokenize(large),RangeError);
+    assert.throws(()=>patched.trim(newlines),RangeError);
+});
+
+test('legacy macro adapters upgrade to consent-aware code and both generations uninstall exactly', async t => {
+    const previous=JSON.parse(await fs.readFile(new URL('./fixtures/macro-text-legacy.json',import.meta.url),'utf8'));
+    for (const upgrade of [false,true]) {
+        const root=await fixture(t);
+        for (const patch of previous) {
+            const file=path.join(root,patch.file);const source=await fs.readFile(file,'utf8');
+            await fs.writeFile(file,source.replace(patch.original,patch.replacement));
+        }
+        assert.equal((await api.macroTextPatchStatus(root)).supported,false);
+        if(upgrade) {
+            assert.equal((await api.installMacroTextPatch(root)).supported,true);
+            const patched=await runtime(root,'legacy-upgrade');
+            assert.throws(()=>patched.trim('\n'.repeat(8*1024*1024)),RangeError);
+        }
+        await api.removeMacroTextPatch(root);
+        for(const name of ['MacroLexer','MacroEngine'])assert.equal(await fs.readFile(file(root,name),'utf8'),originals[name]);
+    }
 });

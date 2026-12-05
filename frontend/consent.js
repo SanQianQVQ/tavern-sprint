@@ -1,0 +1,104 @@
+import { TERMS_VERSION } from '../shared/terms.js';
+import { createTransport } from './transport.js';
+
+const API = '/api/plugins/tavern-sprint';
+const hasCurrentAcceptance = value => value?.version === TERMS_VERSION && value.accepted === true && value.deploymentAccepted === true && typeof value.scope === 'string' && value.scope.length > 0;
+export const hasCurrentConsent = value => hasCurrentAcceptance(value) && value.activation?.state === 'active';
+const failure = () => new Error('无法确认使用条款状态。请检查连接或请管理员升级服务端，然后重试。');
+export async function readConsent({ fetchImpl = globalThis.fetch, context } = {}) {
+    const response = await fetchImpl(`${API}/consent`, { cache:'no-store' });
+    if (response.ok) {
+        const result = await response.json();
+        if (typeof result.accepted !== 'boolean' || typeof result.deploymentAccepted !== 'boolean' || typeof result.version !== 'string' || typeof result.scope !== 'string') throw failure();
+        return { ...result, accepted:hasCurrentAcceptance(result), mode:'server' };
+    }
+    if (response.status !== 404) throw failure();
+    // A legacy server is not a frontend-only installation. Never bypass its gate.
+    const health = await fetchImpl(`${API}/health`, { cache:'no-store' });
+    if (health.status !== 404) throw failure();
+    const record = context.extensionSettings?.tavernSprint?.consent;
+    return { version:TERMS_VERSION, accepted:record?.version === TERMS_VERSION && record.accepted === true && typeof record.acceptedAt === 'string' && Number.isFinite(Date.parse(record.acceptedAt)), mode:'frontend' };
+}
+export async function saveNativeConsent({ context, globals = globalThis, importNative = () => import('/script.js') }) {
+    const native = await importNative();
+    const signal = new AbortController().signal;
+    if (typeof native.tavernSprintSaveSettingsConfirmed === 'function') {
+        await native.tavernSprintSaveSettingsConfirmed(signal);
+        return;
+    }
+    if (typeof native.saveSettings !== 'function') throw new Error('酒馆未确认本次设置保存成功，请重试');
+    const original = globals.fetch;
+    const transport = createTransport({ fetch:original.bind(globals), origin:globals.location.origin });
+    const id = globals.crypto.randomUUID();
+    context.extensionSettings.tavernSprint.saveRequestId = id;
+    globals.fetch = transport.fetch;
+    try { await transport.confirmSettingsSave(id, () => native.saveSettings(), signal); }
+    finally { if (globals.fetch === transport.fetch) globals.fetch = original; await transport.dispose(); }
+}
+export async function acceptDeployment({state,context,fetchImpl = globalThis.fetch}) {
+    if (state.mode !== 'server' || state.isAdmin !== true) throw new Error('管理员尚未确认部署条款，请联系管理员后重试。');
+    const response = await fetchImpl(`${API}/consent/deployment`, {method:'POST',cache:'no-store',headers:context.getRequestHeaders(),body:JSON.stringify({version:TERMS_VERSION,accepted:true})});
+    if (!response.ok) throw failure();
+    const result = await response.json();
+    if (result.version !== TERMS_VERSION || result.deploymentAccepted !== true || result.scope !== state.scope) throw failure();
+    Object.assign(state,result);
+    return state;
+}
+export async function acceptConsent({ state, context, fetchImpl = globalThis.fetch, saveNative = () => saveNativeConsent({context}) }) {
+    if (state.mode === 'server') {
+        const post = path => fetchImpl(`${API}/consent${path}`, { method:'POST', cache:'no-store', headers:context.getRequestHeaders(), body:JSON.stringify({version:TERMS_VERSION,accepted:true}) });
+        let deploymentSaved = false;
+        if (!state.deploymentAccepted) {
+            await acceptDeployment({state,context,fetchImpl});
+            state.accepted = false;
+            deploymentSaved = true;
+        }
+        try {
+            const response = await post('');
+            if (!response.ok) throw failure();
+            const result = await response.json();
+            if (!hasCurrentAcceptance(result) || result.scope !== state.scope) throw failure();
+            return {...result,mode:'server'};
+        } catch (error) {
+            if (deploymentSaved) throw new Error('部署确认已保存，但个人确认未完成。请重试；个人优化仍未启用。', {cause:error});
+            throw error;
+        }
+    }
+    const settings = context.extensionSettings.tavernSprint ||= {};
+    const previous = settings.consent;
+    settings.consent = { version:TERMS_VERSION, accepted:true, acceptedAt:new Date().toISOString() };
+    try { await saveNative(); }
+    catch (error) { if (previous === undefined) delete settings.consent; else settings.consent = previous; throw error; }
+    return {version:TERMS_VERSION,accepted:true,mode:'frontend'};
+}
+
+/** Stop only TavernSprint-owned work; keep all user data and other plugins. */
+export async function stopConsentFeatures(globals = globalThis) {
+    delete globals.__tavernSprintConsent;
+    for (const name of ['ConsentAccepted','ActiveApiStatus','ChatDepth','MarkdownSpanScan','ChatRenderBatch','HelperEvents','HelperHtml']) globals[`__tavernSprint${name}`] = false;
+    const owners = [globals[Symbol.for('tavern-sprint.runtime')], globals[Symbol.for('tavern-sprint.startup-templates')], globals[Symbol.for('tavern-sprint.startup-read-ahead')],
+        ...['PrivateData','AssetCache','ChatRenderScheduler','ChatRenderStatus','PresetCatalog','QuickReplies','QuickReplyLifecycle','CharacterSearch','CharacterBackground','BackgroundGallery'].map(name => globals[`__tavernSprint${name}`])];
+    globals.tavernSprintInit?.disable?.();
+    await Promise.all(owners.map(owner => owner?.dispose?.()));
+}
+
+/** Suspend only our worker. A legacy worker needs a clean navigation boundary. */
+export async function suspendConsentWorker(globals = globalThis) {
+    const service = globals.navigator?.serviceWorker;
+    const worker = service?.controller;
+    const ours = value => value && new URL(value.scriptURL, globals.location.href).pathname === `${API}/asset-worker.js`;
+    if (!ours(worker)) return {reloadRequired:false};
+    const result = await new Promise(resolve => {
+        const channel = new globals.MessageChannel();
+        const timer = setTimeout(() => { channel.port1.close(); resolve(null); }, 1500);
+        channel.port1.onmessage = event => { clearTimeout(timer); channel.port1.close(); resolve(event.data); };
+        worker.postMessage({type:'tavern-sprint-consent-suspend'}, [channel.port2]);
+    });
+    if (result?.consentVersion === TERMS_VERSION && result.ok) return {reloadRequired:false};
+    const registrations = await service.getRegistrations();
+    for (const registration of registrations) {
+        if ([registration.active,registration.waiting,registration.installing].some(ours)
+            && [registration.active,registration.waiting,registration.installing].every(value => !value || ours(value))) await registration.unregister();
+    }
+    return {reloadRequired:true};
+}
