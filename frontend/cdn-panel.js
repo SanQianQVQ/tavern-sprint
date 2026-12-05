@@ -1,17 +1,20 @@
 import { getI18n } from './i18n.js';
 import { createSectionNavigation } from './workbench.js';
 
-export function createCdnPanel({container,fetchImpl=globalThis.fetch,getHeaders=()=>({}),toastr,signal,i18n=getI18n(container.ownerDocument.defaultView)}) {
+export function createCdnPanel({container,fetchImpl=globalThis.fetch,getHeaders=()=>({}),toastr,signal,expanded=false,i18n=getI18n(container.ownerDocument.defaultView)}) {
     const document=container.ownerDocument;
     const t=i18n.t;
     let state, visible=false, epoch=0, controller, busy=false, configDirty=false, credentialsDirty=false;
     container.innerHTML=`<p class="ts-cdn-status ts-note" role="status" aria-live="polite"></p><section class="ts-cdn-config"><div class="ts-cdn-fields"><label class="checkbox_label"><input name="enabled" type="checkbox">启用公共资源 CDN 策略</label><label>供应商<select name="provider" class="text_pole"><option value="cloudflare">Cloudflare</option><option value="aliyun">Aliyun</option><option value="edgeone">EdgeOne</option><option value="custom">自定义</option></select></label><label class="ts-cdn-custom">自定义名称<input name="customName" class="text_pole" maxlength="40"></label><label>公共源站<input name="publicOrigin" class="text_pole" type="url" placeholder="https://static.example.com"></label><label>公开资源路径（每行一个精确路径）<textarea name="publicPaths" class="text_pole" rows="4" placeholder="/scripts/example.js"></textarea></label><label>CDN 有效期（秒）<input name="edgeTtl" class="text_pole" type="number" min="60" max="2592000" step="1" value="3600"></label><label class="ts-cdn-zone">Zone ID<input name="zoneId" class="text_pole" maxlength="32" autocomplete="off"></label><label class="checkbox_label ts-cdn-risk"><input name="sharedRiskAccepted" type="checkbox">我确认这些路径仅包含公开静态资源，可由所有访问者共享，且不含角色、聊天、世界书或私人正文。</label></div><p class="ts-note">有效期为 1 分钟至 30 天。CDN 标记与真实命中不同；这里只设置明确列出的公共资源。凭据仅保存在服务端，不会回传浏览器。</p><button type="button" class="menu_button ts-cdn-save">保存 CDN 配置</button><p class="ts-cdn-config-feedback ts-note" role="status" aria-live="polite"></p></section><section class="ts-cdn-credentials"><p class="ts-cdn-credential-state ts-note"></p><div class="ts-cdn-credential-fields"><label>认证方式<select name="authMode" class="text_pole"><option value="token">API Token</option><option value="globalKey">Global API Key + Email</option></select></label><label class="ts-cdn-token">API Token<input name="token" type="password" class="text_pole" autocomplete="new-password"></label><label class="ts-cdn-email">Email<input name="email" type="email" class="text_pole" autocomplete="off"></label><label class="ts-cdn-key">Global API Key<input name="globalKey" type="password" class="text_pole" autocomplete="new-password"></label><div class="ts-update-actions"><button type="button" class="menu_button ts-cdn-save-credentials">保存凭据</button><button type="button" class="menu_button ts-cdn-delete-credentials">删除凭据</button><button type="button" class="menu_button ts-cdn-verify">验证连接</button></div></div><p class="ts-note">只写字段，留空不会显示已有凭据；更换认证方式时请重新填写。其他供应商暂不提供连接验证或远端清除 API。</p><p class="ts-cdn-credentials-feedback ts-note" role="status" aria-live="polite"></p></section><section class="ts-cdn-purge"><p class="ts-note">只清除已保存的公开路径，每次最多 30 项。服务商接受请求后仍需时间完成清除。</p><div class="ts-cdn-purge-paths"></div><button type="button" class="menu_button ts-cdn-purge-submit">清除所选 CDN 资源</button><p class="ts-cdn-purge-feedback ts-note" role="status" aria-live="polite"></p></section>`;
     i18n.translateTree(container);
-    createSectionNavigation({container,i18n,panes:[
+    const navigation = createSectionNavigation({container,i18n,expanded,variant:'inline',panes:[
         {id:'ts-cdn-config',label:'CDN 配置',element:container.querySelector('.ts-cdn-config')},
         {id:'ts-cdn-credentials',label:'连接凭据',element:container.querySelector('.ts-cdn-credentials')},
         {id:'ts-cdn-purge',label:'清除 CDN 资源',element:container.querySelector('.ts-cdn-purge')},
     ]});
+    for(const [selector,title] of [['.ts-cdn-config','CDN 配置'],['.ts-cdn-credentials','连接凭据'],['.ts-cdn-purge','清除 CDN 资源']]){
+        const heading=document.createElement('h4');heading.className='ts-flat-only';i18n.bindText(heading,()=>t(title));container.querySelector(selector).prepend(heading);
+    }
     const field=name=>container.querySelector(`[name="${name}"]`);
     for(const name of ['publicOrigin','publicPaths','zoneId','token','email','globalKey'])field(name).dir='ltr';
     const status=container.querySelector('.ts-cdn-status');
@@ -89,5 +92,5 @@ export function createCdnPanel({container,fetchImpl=globalThis.fetch,getHeaders=
         visible=false;epoch++;controller?.abort();
         for(const feedback of container.querySelectorAll('section [role=status][data-tone=processing]'))message('','off',feedback);
     }
-    signal?.addEventListener('abort',close,{once:true});sync();return {open,close};
+    signal?.addEventListener('abort',close,{once:true});sync();return {open,close,setExpanded:navigation.setExpanded};
 }

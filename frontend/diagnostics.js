@@ -1,22 +1,47 @@
 import { getI18n } from './i18n.js';
-import { createSectionNavigation } from './workbench.js';
+import { iconMarkup } from './workbench.js';
 import { mvuStatus } from './config.js';
 
 /** Read existing counters only; opening diagnostics must not start a disabled feature. */
 export function createDiagnostics({ container, read, globals = globalThis, i18n = getI18n(globals) }) {
     const document = container.ownerDocument;
     const t = i18n.t;
-    container.innerHTML = `<div class="ts-diagnostic-actions"><button type="button" class="menu_button ts-diagnostic-refresh">刷新详情</button></div><div class="ts-diagnostic-overview"></div><div class="ts-diagnostic-features" hidden></div><pre class="ts-diagnostic-json ts-metrics" hidden></pre>`;
+    container.innerHTML = `<div class="ts-diagnostic-head"><h3 id="ts-diagnostic-overview-title">概览</h3><button type="button" class="menu_button ts-icon-action ts-diagnostic-refresh">${iconMarkup('refresh')}</button></div><div class="ts-diagnostic-overview" role="region" aria-labelledby="ts-diagnostic-overview-title"></div><h3 class="ts-diagnostic-title" id="ts-diagnostic-features-title">功能接管</h3><div class="ts-diagnostic-features" role="region" aria-labelledby="ts-diagnostic-features-title"></div><div class="ts-diagnostic-head ts-diagnostic-json-head"><h3 id="ts-diagnostic-json-title">原始 JSON</h3><div class="ts-diagnostic-copy-actions"><span class="ts-diagnostic-copy-feedback" role="status"></span><button type="button" class="menu_button ts-icon-action ts-diagnostic-copy"></button></div></div><pre class="ts-diagnostic-json ts-metrics" role="region" aria-labelledby="ts-diagnostic-json-title"></pre>`;
     i18n.translateTree(container);
     const overview = container.querySelector('.ts-diagnostic-overview');
     const features = container.querySelector('.ts-diagnostic-features');
     const json = container.querySelector('.ts-diagnostic-json');
-    const navigation = createSectionNavigation({container,i18n,panes:[
-        {id:'ts-diagnostic-overview',label:'概览',element:overview},
-        {id:'ts-diagnostic-features',label:'功能接管',element:features},
-        {id:'ts-diagnostic-json',label:'原始 JSON',element:json},
-    ]});
-    navigation.buttons.forEach((button,index)=>{button.dataset.diagnosticView=['overview','features','json'][index];});
+    const refreshButton = container.querySelector('.ts-diagnostic-refresh');
+    const copyButton = container.querySelector('.ts-diagnostic-copy');
+    const copyFeedback = container.querySelector('.ts-diagnostic-copy-feedback');
+    i18n.bindAttribute(refreshButton,'aria-label',()=>t('刷新详情'));
+    i18n.bindAttribute(refreshButton,'title',()=>t('刷新详情'));
+    let copyState = 'idle', copyTimer, disposed = false;
+    const timers = document.defaultView;
+    function showCopyState(state) {
+        copyState = state;
+        copyButton.dataset.copied = String(state === 'success');
+        copyButton.innerHTML = iconMarkup(state === 'success' ? 'check' : 'copy');
+        copyFeedback.dataset.tone = state === 'error' ? 'error' : 'success';
+        i18n.bindText(copyFeedback,()=>copyState === 'error' ? t('复制失败，请手动选择文本复制') : copyState === 'success' ? t('已复制') : '');
+    }
+    i18n.bindAttribute(copyButton,'aria-label',()=>copyState === 'success' ? t('已复制') : t('复制 JSON'));
+    i18n.bindAttribute(copyButton,'title',()=>copyState === 'success' ? t('已复制') : t('复制 JSON'));
+    showCopyState('idle');
+    async function copyJson() {
+        timers.clearTimeout(copyTimer);
+        copyButton.disabled = true;
+        try {
+            await globals.navigator.clipboard.writeText(json.textContent);
+            if (!disposed) showCopyState('success');
+        } catch {
+            if (!disposed) showCopyState('error');
+        } finally {
+            if (!disposed) { copyButton.disabled = false; i18n.refresh(); }
+        }
+        if (!disposed && copyState === 'success') copyTimer = timers.setTimeout(()=>{ showCopyState('idle'); i18n.refresh(); },2500);
+    }
+    copyButton.addEventListener('click',copyJson);
     function section(title, rows, target=overview) {
         rows = rows.filter(([, value]) => value !== undefined);
         if (!rows.length) return;
@@ -59,18 +84,46 @@ export function createDiagnostics({ container, read, globals = globalThis, i18n 
         if (runtime.mvu) {
             const observation = runtime.mvu.observation;
             if (observation) {
-                const sourceLabels = { 'http-cache':'HTTP 缓存命中', 'cache-storage':'插件缓存命中', network:'已发生网络传输', revalidated:'联网校验后复用', unknown:'来源无法确认', failed:'失败' };
-                const rows = observation.loads.length ? observation.loads.map(load => [load.url, () => [
-                    t(sourceLabels[load.source] || '来源无法确认'),
-                    t(load.prewarmed ? '此前同址预热已完成' : '此前同址预热未完成'),
-                    load.transferBytes === null ? '' : t('实际传输：{0} B', load.transferBytes),
-                    t('耗时：{0} ms', Math.round(load.duration)),
-                ].filter(Boolean).join(' · ')]) : [['运行状态', observation.supported ? '尚未观察到实际加载' : '浏览器不支持加载观测']];
-                const loads = section('切卡后的 MVU 加载', rows); loads.classList.add('ts-mvu-resources','ts-mvu-loads');
-                for (const term of loads.querySelectorAll('dt')) term.dir = 'ltr';
-                const coverage = document.createElement('p'); coverage.className = 'ts-note';
-                i18n.bindText(coverage, () => t('仅记录可访问页面中的脚本加载；无记录不代表命中。同址预热先完成，不证明缓存一定由本次预热产生。'));
-                loads.append(coverage);
+                const sourceLabels = {
+                    'http-cache':['HTTP 缓存命中','running','M5 12l4 4L19 6'],
+                    'cache-storage':['插件缓存命中','running','M5 12l4 4L19 6'],
+                    network:['已发生网络传输','processing','M12 4v16m-6-6 6 6 6-6'],
+                    revalidated:['联网校验后复用','processing','M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5'],
+                    unknown:['来源无法确认','off','M9 8a3 3 0 1 1 5 2c-2 1-2 2-2 4m0 4h.01'],
+                    failed:['失败','error','M6 6l12 12M18 6 6 18'],
+                };
+                let loads;
+                if (observation.loads.length) {
+                    loads = document.createElement('section'); loads.className = 'ts-diagnostic-section'; overview.append(loads);
+                    const heading = document.createElement('h4'); i18n.bindText(heading,()=>t('切卡后的 MVU 加载')); loads.append(heading);
+                    const list = document.createElement('ul'); list.className = 'ts-mvu-load-list'; loads.append(list);
+                    for (const load of observation.loads) {
+                        const row = document.createElement('li'); row.className = 'ts-mvu-load-row';
+                        const head = document.createElement('div'); head.className = 'ts-mvu-load-head';
+                        const name = document.createElement('bdi'); name.className = 'ts-mvu-load-name';
+                        const url = new URL(load.url);
+                        name.textContent = url.pathname.split('/').filter(Boolean).pop() || url.hostname;
+                        const [label,tone,path] = sourceLabels[load.source] || sourceLabels.unknown;
+                        const source = document.createElement('span'); source.className = 'ts-mvu-load-source'; source.dataset.sourceTone = tone;
+                        source.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>`;
+                        const sourceText = document.createElement('span'); i18n.bindText(sourceText,()=>t(label)); source.append(sourceText);
+                        head.append(name,source);
+                        const address = document.createElement('div'); address.className = 'ts-mvu-load-address'; address.dir = 'ltr'; address.textContent = load.url;
+                        const facts = document.createElement('div'); facts.className = 'ts-mvu-load-facts';
+                        const transfer = document.createElement('span'), duration = document.createElement('span'), prewarmed = document.createElement('span');
+                        i18n.bindText(transfer,()=>load.transferBytes === null ? t('实际传输：未知') : t('实际传输：{0} B',load.transferBytes));
+                        i18n.bindText(duration,()=>t('耗时：{0} ms',Math.round(load.duration)));
+                        prewarmed.className = 'ts-mvu-load-prewarmed';
+                        i18n.bindText(prewarmed,()=>t(load.prewarmed ? '加载前预热已完成' : '加载前预热未完成'));
+                        facts.append(transfer,duration,prewarmed); row.append(head,address,facts); list.append(row);
+                    }
+                } else loads = section('切卡后的 MVU 加载', [['运行状态', observation.supported ? '尚未观察到实际加载' : '浏览器不支持加载观测']]);
+                loads.classList.add('ts-mvu-resources','ts-mvu-loads');
+                const notes = document.createElement('div'); notes.className = 'ts-mvu-load-notes';
+                for (const text of ['仅观察可访问页面中的脚本；未记录不代表缓存命中。','加载前完成预热，不代表此次缓存命中由预热带来。']) {
+                    const note = document.createElement('p'); note.className = 'ts-note'; i18n.bindText(note,()=>t(text)); notes.append(note);
+                }
+                loads.append(notes);
             }
             section('MVU 静态脚本预热', [['运行状态',()=>mvuStatus(runtime.mvu,t).label],['脚本中发现的地址',runtime.mvu.discovered],['已安排',runtime.mvu.scheduled],['已完成',runtime.mvu.completed],['失败',runtime.mvu.failed],['已跳过',runtime.mvu.skipped],['进行中',runtime.mvu.active],['已读取字节',runtime.mvu.bytes]]);
             const note = document.createElement('p'); note.className = 'ts-note';
@@ -106,9 +159,9 @@ export function createDiagnostics({ container, read, globals = globalThis, i18n 
         }
         json.textContent = JSON.stringify({ ...value, snapshots, startup }, null, 2);
     }
-    container.querySelector('.ts-diagnostic-refresh').addEventListener('click',refresh);
+    refreshButton.addEventListener('click',refresh);
     const changed = () => { if (container.isConnected && !container.closest('[hidden]')) refresh(); };
     const events = ['tavern-sprint:mvu-status','tavern-sprint:chat-render-status'];
     for (const event of events) globals.addEventListener?.(event, changed);
-    return { refresh, dispose() { for (const event of events) globals.removeEventListener?.(event, changed); navigation.dispose(); i18n.releaseTree(container); } };
+    return { refresh, dispose() { disposed = true; timers.clearTimeout(copyTimer); copyButton.removeEventListener('click',copyJson); refreshButton.removeEventListener('click',refresh); for (const event of events) globals.removeEventListener?.(event, changed); i18n.releaseTree(container); } };
 }

@@ -61,7 +61,8 @@ test('CDN feedback stays beside its controls and navigation remains usable for r
     const feedback=container.querySelector('.ts-cdn-credentials [role=status]');assert.ok(feedback);assert.equal(feedback.dataset.tone,'error');assert.equal(feedback.textContent,'bad credential');
     const readOnly=mount(async()=>Response.json({...state,capabilities:{canConfigure:false}}));t.after(()=>readOnly.dom.window.close());await readOnly.panel.open();
     for(const tab of readOnly.dom.window.document.querySelectorAll('[role=tab]'))assert.equal(tab.disabled,false);
-    assert.equal(readOnly.dom.window.document.querySelector('.ts-group-picker').disabled,false);
+    assert.equal(readOnly.dom.window.document.querySelector('.ts-group-picker'),null);
+    assert.equal(readOnly.dom.window.document.querySelectorAll('.ts-inline-nav button').length,3);
 });
 
 test('closing CDN cancels pending feedback and stale responses cannot clear a credential draft',async t=>{

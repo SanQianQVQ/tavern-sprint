@@ -1,4 +1,4 @@
-import { compactStatus, createSectionNavigation, installTheme } from './workbench.js';
+import { compactStatus, createSectionNavigation, installTheme, installLayout, iconMarkup } from './workbench.js';
 import { getI18n, LANGUAGES } from './i18n.js';
 import { installResourceProvenance } from './resource-provenance.js';
 import { createCacheManager } from './cache-manager.js';
@@ -62,7 +62,7 @@ const panel = document.createElement('section');
 panel.id = 'tavern-sprint-settings';
 panel.innerHTML = `<div class="inline-drawer"><div class="inline-drawer-toggle inline-drawer-header"><b>酒馆性能优化 · TavernSprint</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div><div class="inline-drawer-content ts-content">
     <div class="ts-overview"><b>TavernSprint</b><span class="ts-status" role="status"></span><button type="button" class="menu_button ts-refresh-status" title="重新检测服务器连接">检测连接</button></div>
-    <div class="ts-versions"><span>前端版本</span> <bdi class="ts-frontend-version"></bdi><span>服务端版本</span> <bdi class="ts-server-version"></bdi></div>
+    <div class="ts-versions"><span class="ts-version-pair"><span>前端版本</span><bdi class="ts-frontend-version"></bdi></span><span class="ts-version-pair"><span>服务端版本</span><bdi class="ts-server-version"></bdi></span></div>
     <p class="ts-connection-help ts-note" hidden></p><p class="ts-restart" hidden></p>
     <div class="ts-preferences"><div class="ts-language-row"><label for="ts-language">插件语言</label><select id="ts-language" class="text_pole"></select></div><div class="ts-language-row"><label for="ts-theme">界面主题</label><select id="ts-theme" class="text_pole"></select></div></div>
     <p class="ts-note ts-language-help" role="status"></p><p class="ts-note ts-theme-help" role="status"></p>
@@ -79,15 +79,18 @@ panel.innerHTML = `<div class="inline-drawer"><div class="inline-drawer-toggle i
       <div class="ts-compression-levels"><label for="ts-gzip-level">gzip 等级 <input id="ts-gzip-level" class="text_pole" type="number" min="1" max="9" step="1"></label><label for="ts-brotli-quality">Brotli 等级 <input id="ts-brotli-quality" class="text_pole" type="number" min="0" max="11" step="1"></label></div>
       <p class="ts-note">默认 gzip 6、Brotli 4。高等级会增加服务器 CPU 开销。由管理员统一设置，保存后用于新请求；首次安装压缩入口需重启服务器。CDN 可能独立重新压缩，关闭源站压缩不会关闭 CDN 压缩。</p>
     </section></div></section>
-    <section id="ts-panel-cache" role="tabpanel" aria-labelledby="ts-tab-cache" hidden><div class="ts-cache-inventory" id="ts-cache-resources"></div><section class="ts-cache-switches" id="ts-cache-switches"><div class="ts-cache-features"></div></section><section class="ts-cdn" id="ts-cache-cdn"><div class="ts-cdn-content"></div></section></section>
+    <section id="ts-panel-cache" role="tabpanel" aria-labelledby="ts-tab-cache" hidden><section class="ts-flat-region"><h3 class="ts-flat-title ts-flat-only">缓存资源</h3><div class="ts-cache-inventory" id="ts-cache-resources"></div></section><section class="ts-flat-region ts-cache-settings-region"><h3 class="ts-flat-title ts-flat-only">缓存功能开关</h3><div class="ts-cache-features"></div></section><section class="ts-cdn ts-flat-region" id="ts-cache-cdn"><h3 class="ts-flat-title ts-flat-only">CDN 与公共资源</h3><div class="ts-cdn-content"></div></section></section>
     <section id="ts-panel-maintenance" role="tabpanel" aria-labelledby="ts-tab-maintenance" hidden><section class="ts-updates">
-      <div class="ts-page-head"><h3 tabindex="-1">维护</h3><button type="button" class="menu_button ts-check-update">检查更新</button></div>
+      <div class="ts-page-head"><h3 tabindex="-1">版本与更新</h3><button type="button" class="menu_button ts-check-update">检查更新</button></div>
+      <div class="ts-update-summary"><div data-component="frontend"><strong class="ts-component-name">${iconMarkup('frontend')}<span>前端</span></strong><bdi class="ts-maintenance-frontend-version"></bdi><span class="ts-maintenance-frontend-state" role="status"></span></div><div data-component="server"><strong class="ts-component-name">${iconMarkup('server')}<span>服务端</span></strong><bdi class="ts-maintenance-server-version"></bdi><span class="ts-maintenance-server-state" role="status"></span></div></div>
       <p class="ts-update-status" role="status" aria-live="polite">尚未检查远端</p>
-      <div class="ts-version"><section><h4>前端版本</h4><div class="ts-version-row"><bdi class="ts-maintenance-frontend-version"></bdi><button type="button" class="menu_button ts-install-update">更新前端</button></div></section><section><h4>服务端版本</h4><div class="ts-version-row"><bdi class="ts-maintenance-server-version"></bdi><button type="button" class="menu_button ts-stage-update">准备服务端更新</button></div></section></div>
-      <h4>版本与更新</h4>
+      <div class="ts-update-operation"><div><h4>更新前端</h4><p class="ts-note">下载后刷新页面生效。</p><p class="ts-note ts-frontend-update-reason" hidden></p></div><button type="button" class="menu_button ts-install-update">更新前端</button></div>
+      <div class="ts-update-operation"><div><h4>准备服务端更新</h4><p class="ts-note">准备完成后，重启酒馆安装。</p><p class="ts-note ts-server-update-reason" hidden></p></div><button type="button" class="menu_button ts-stage-update">准备服务端更新</button></div>
+      <section class="ts-update-policy"><h4>自动更新</h4><div class="ts-update-policy-controls">
       <label class="checkbox_label"><input type="checkbox" class="ts-update-check-enabled">自动检测更新</label>
       <label class="checkbox_label"><input type="checkbox" class="ts-update-auto-enabled">自动下载更新</label>
-      <p class="ts-note">前端更新下载后需刷新；服务端更新准备完成后，重启酒馆才会安装。不会自动刷新页面或中断聊天。服务器更新由管理员管理。只装前端时请通过酒馆扩展管理器更新。</p>
+      </div><p class="ts-note">不会自动刷新页面或重启酒馆；关闭检测时也会关闭自动下载。</p></section>
+      <div class="ts-layout-preference"><div><label for="ts-layout">界面布局</label><p class="ts-note">即时切换，仅保存在当前浏览器；不提交功能设置。</p></div><select id="ts-layout" class="text_pole"></select></div><p class="ts-layout-feedback ts-note" role="status"></p>
     </section></section>
     <section id="ts-panel-runtime" role="tabpanel" aria-labelledby="ts-tab-runtime" hidden></section>
     <section id="ts-panel-about" role="tabpanel" aria-labelledby="ts-tab-about" hidden>
@@ -116,6 +119,17 @@ panel.innerHTML = `<div class="inline-drawer"><div class="inline-drawer-toggle i
 </div></div>`;
 i18n.translateTree(panel);
 const themeController = installTheme({panel,select:panel.querySelector('#ts-theme'),feedback:panel.querySelector('.ts-theme-help'),i18n});
+const layoutController = installLayout({panel,select:panel.querySelector('#ts-layout'),feedback:panel.querySelector('.ts-layout-feedback'),i18n,onChange:applyLayout});
+const actions = panel.querySelector('.ts-actions');
+function applyLayout() {
+    const expanded = layoutController.value === 'flat';
+    performanceNavigation?.setExpanded(expanded);
+    cacheNavigation?.setExpanded(expanded);
+    cdnPanel?.setExpanded(expanded);
+    updateSaveVisibility();
+    if (activeTab === 'ts-tab-cache') activateCacheView(cacheView);
+}
+
 let activeTab = 'ts-tab-performance';
 const pageFeedback = new Map();
 function showPageFeedback() {
@@ -129,7 +143,7 @@ function setPageFeedback(page, render, tone) {
     if (activeTab === page) showPageFeedback();
 }
 let cacheView = 'ts-cache-resources';
-let performanceNavigation, cacheFeatureNavigation;
+let performanceNavigation, cacheNavigation;
 function showConnection(value) {
     const labels = { online: '服务端在线', checking: '正在检测', missing: '服务端需安装或升级', auth: '需要登录', offline: '连接中断', unknown: '尚未检测' };
     const chip = panel.querySelector('.ts-status'); chip.dataset.state = value.state; chip.dataset.tone = statusTone(value.state); i18n.bindText(chip, () => t(labels[value.state]));
@@ -212,25 +226,25 @@ async function saveCompression(signal) {
 
 function updateSaveVisibility() {
     panel.querySelector('.ts-save').disabled = saving || (activeTab === 'ts-tab-maintenance' && !updatePolicyDirty);
-    panel.querySelector('.ts-actions').hidden = !['ts-tab-performance','ts-tab-maintenance'].includes(activeTab) && !(activeTab === 'ts-tab-cache' && cacheView === 'ts-cache-switches');
+    const flatCache = activeTab === 'ts-tab-cache' && layoutController.value === 'flat';
+    const parent = panel.querySelector(flatCache ? '.ts-cache-settings-region' : '.ts-content');
+    if (actions.parentElement !== parent) parent.append(actions);
+    i18n.bindText(panel.querySelector('.ts-save'),()=>flatCache ? t('保存设置')+' · '+t('缓存功能开关') : t('保存设置'));
+    actions.hidden = !['ts-tab-performance','ts-tab-maintenance'].includes(activeTab) && !(activeTab === 'ts-tab-cache' && (flatCache || ['ts-group-5','ts-group-6'].includes(cacheView)));
 }
 function activateCacheView(id) {
     cacheView = id; updateSaveVisibility();
     if (activeTab !== 'ts-tab-cache') return;
-    if (id === 'ts-cache-resources') {
+    const expanded = layoutController.value === 'flat';
+    if (expanded || id === 'ts-cache-resources') {
         if (!cachePanel) { cacheManager = createCacheManager({i18n,globals:globalThis,getHeaders:()=>context.getRequestHeaders()}); cachePanel = createCachePanel({i18n,container:panel.querySelector('.ts-cache-inventory'),manager:cacheManager,toastr:globalThis.toastr,signal:managementLifetime.signal}); }
-        void cachePanel.open(); cdnPanel?.close();
-    } else if (id === 'ts-cache-cdn') {
-        cachePanel?.close();
-        cdnPanel ||= createCdnPanel({i18n,container:panel.querySelector('.ts-cdn-content'),fetchImpl:(...args)=>fetch(...args),getHeaders:()=>context.getRequestHeaders(),toastr:globalThis.toastr,signal:managementLifetime.signal});
-        void cdnPanel.open();
-    } else { cachePanel?.close(); cdnPanel?.close(); }
+        void cachePanel.open();
+    } else cachePanel?.close();
+    if (expanded || id === 'ts-cache-cdn') {
+        cdnPanel ||= createCdnPanel({i18n,expanded,container:panel.querySelector('.ts-cdn-content'),fetchImpl:(...args)=>fetch(...args),getHeaders:()=>context.getRequestHeaders(),toastr:globalThis.toastr,signal:managementLifetime.signal});
+        cdnPanel.setExpanded(expanded); void cdnPanel.open();
+    } else cdnPanel?.close();
 }
-const cacheNavigation = createSectionNavigation({container:panel.querySelector('#ts-panel-cache'),i18n,onSelect:activateCacheView,panes:[
-    {id:'ts-cache-resources',label:'缓存资源',element:panel.querySelector('.ts-cache-inventory')},
-    {id:'ts-cache-switches',label:'缓存功能开关',element:panel.querySelector('.ts-cache-switches')},
-    {id:'ts-cache-cdn',label:'CDN 连接与公共资源',element:panel.querySelector('.ts-cdn')},
-]});
 const cacheStatusChanged = () => {
     const observed = readCapabilities(activationSettled);
     for (const name of ASSET_CACHE_FEATURES) {
@@ -258,13 +272,13 @@ function ownersFor(name) {
     return Object.fromEntries(Object.entries(capabilities[name]?.providerAvailability || {}).map(([provider, state]) => [provider, state.available]));
 }
 const groups = [
-    ['实验性功能（默认关闭）', Object.keys(FEATURES).filter(name => FEATURES[name].experimental), false],
-    ['内容按需读取', ['characterCatalog', 'presetLazy', 'quickReplyLazy', 'chatIndex', 'worldNames'], true],
-    ['启动与请求', ['activeApiStatus', 'corePreload', 'extensionPreload', 'startupParallel', 'parallelBackgrounds', 'readCoalescing', 'saveQueue'], false],
-    ['界面与内存', ['lazyAvatars', 'chatRendering', 'presetMemoryCleanup'], false],
-    ['完整兼容读取', ['settingsStreaming', 'characterStreaming', 'quickReplyRead'], false],
-    ['私人正文', ['worldCache', 'presetCache'], true, 'cache'],
-    ['扩展静态资源', [...ASSET_CACHE_FEATURES.filter(name => !FEATURES[name].experimental), 'mvuPreload'], true, 'cache'],
+    {id:'ts-group-1',title:'内容按需读取',description:'角色、预设与快速回复',icon:'read',names:['characterCatalog','presetLazy','quickReplyLazy','chatIndex','worldNames']},
+    {id:'ts-group-2',title:'启动与请求',description:'模块预加载与请求调度',icon:'start',names:['activeApiStatus','corePreload','extensionPreload','startupParallel','parallelBackgrounds','readCoalescing','saveQueue']},
+    {id:'ts-group-3',title:'界面与内存',description:'头像、消息与资源回收',icon:'ui',names:['lazyAvatars','chatRendering','presetMemoryCleanup']},
+    {id:'ts-group-4',title:'完整兼容读取',description:'保留完整内容与原生行为',icon:'compat',names:['settingsStreaming','characterStreaming','quickReplyRead']},
+    {id:'ts-group-0',title:'实验性功能',description:'默认关闭 · 按需试用',icon:'lab',names:Object.keys(FEATURES).filter(name=>FEATURES[name].experimental)},
+    {id:'ts-group-5',title:'私人正文缓存',description:'世界书与预设',icon:'lock',area:'cache',names:['worldCache','presetCache']},
+    {id:'ts-group-6',title:'扩展资源缓存',description:'静态资源与 MVU 预热',icon:'ui',area:'cache',names:[...ASSET_CACHE_FEATURES.filter(name=>!FEATURES[name].experimental),'mvuPreload']},
 ];
 let diagnosticFeatures = [];
 function updateStatuses() {
@@ -295,17 +309,20 @@ function updateStatuses() {
     }
 }
 function renderControls() {
+    const compression = panel.querySelector('.ts-compression');
+    panel.querySelector('.ts-performance-groups').append(compression);
     const containers = [...panel.querySelectorAll('.ts-features, .ts-cache-features')];
     const drafts = new Map([...panel.querySelectorAll('select[data-feature]')].map(select=>[select.dataset.feature,select.value]));
-    const perfSelected = performanceNavigation?.selected, cacheSelected = cacheFeatureNavigation?.selected;
-    performanceNavigation?.dispose(); cacheFeatureNavigation?.dispose();
+    const perfSelected = performanceNavigation?.selected;
+    performanceNavigation?.dispose(); cacheNavigation?.dispose();
     const performancePanes = [], cachePanes = [];
     for (const container of containers) { i18n.releaseTree(container); container.replaceChildren(); }
     const selected = normalizeProviders(providers, capabilities);
-    for (const [groupIndex, [title, names, open, area]] of groups.entries()) {
+    for (const {id,title,description,icon,names,area} of groups) {
         const container = panel.querySelector(area === 'cache' ? '.ts-cache-features' : '.ts-features');
         const section = document.createElement('section'); section.className = 'ts-feature-group'; section.dataset.group = title;
-        (area === 'cache' ? cachePanes : performancePanes).push({id:`ts-group-${groupIndex}`,label:title,element:section});
+        (area === 'cache' ? cachePanes : performancePanes).push({id,label:title,description,icon,element:section});
+        const heading = document.createElement('h3'); heading.className = 'ts-module-title'; i18n.bindText(heading,()=>t(title)); section.append(heading);
         for (const name of names) {
             const feature = FEATURES[name];
             const row = document.createElement('div'); row.className = 'ts-feature';
@@ -357,9 +374,14 @@ function renderControls() {
         }
         container.append(section);
     }
-    performancePanes.push({id:'ts-compression',label:'传输压缩',element:panel.querySelector('.ts-compression')});
-    performanceNavigation = createSectionNavigation({container:panel.querySelector('.ts-performance-groups'),panes:performancePanes,selected:perfSelected || 'ts-group-1',i18n});
-    cacheFeatureNavigation = createSectionNavigation({container:panel.querySelector('.ts-cache-features'),panes:cachePanes,selected:cacheSelected,i18n});
+    performancePanes.at(-1).element.before(compression);
+    performancePanes.splice(performancePanes.length-1,0,{id:'ts-compression',label:'传输压缩',description:'Brotli 与 gzip',icon:'zip',element:panel.querySelector('.ts-compression')});
+    performanceNavigation = createSectionNavigation({container:panel.querySelector('.ts-performance-groups'),panes:performancePanes,selected:perfSelected || 'ts-group-1',variant:'cards',expanded:layoutController.value === 'flat',i18n});
+    cacheNavigation = createSectionNavigation({container:panel.querySelector('#ts-panel-cache'),i18n,variant:'cards',expanded:layoutController.value === 'flat',selected:cacheView,onSelect:activateCacheView,panes:[
+        {id:'ts-cache-resources',label:'缓存资源',description:'查看、搜索与清理',icon:'cache',element:panel.querySelector('.ts-cache-inventory')},
+        ...cachePanes,
+        {id:'ts-cache-cdn',label:'CDN 与公共资源',description:'连接、凭据与缓存清理',icon:'net',element:panel.querySelector('.ts-cdn')},
+    ]});
     updateStatuses();
 }
 panel.addEventListener('change', event => { if (event.target.matches('select[data-feature]')) updateStatuses(); });
@@ -449,10 +471,10 @@ panel.querySelector('.ts-save').addEventListener('click', async event => {
         if (savingPerformance) { compressionDirty = false; syncCompression(); }
         if (savingMaintenance) { savedUpdatePolicy = updatePolicy; if (updatePolicyChanged) updatePolicyInitialized = true; updatePolicyDirty = false; }
         updateStatuses();
-        const savedMessage = () => Object.values({ ...server?.capabilities, compression:compressionState || {} }).some(capability => capability.requiresRestart)
+        const savedMessage = () => savingMaintenance ? t('策略已保存') : Object.values({ ...server?.capabilities, compression:compressionState || {} }).some(capability => capability.requiresRestart)
             ? t('配置已保存。刷新页面后应用已可用的选项；标记为需要重启的功能仍需管理员重启酒馆服务器后启用。')
             : t('配置已保存。刷新页面后启用新的接管方式，无需重启酒馆服务器。');
-        setPageFeedback(savingPage, savedMessage, 'warning');
+        setPageFeedback(savingPage, savedMessage, savingMaintenance ? 'running' : 'warning');
         globalThis.toastr.success(savedMessage(), 'TavernSprint');
     } catch (error) {
         const failureMessage = () => t`保存未完成：${t(error.message)}${remoteWritten && error.name !== 'AbortError' ? t('。部分服务器配置可能已保存，请在刷新前重试。') : ''}`;
@@ -481,6 +503,29 @@ let updatePolicyDirty = false;
 let updatePolicyInitialized = false;
 let updateServer = null;
 let updateBusy = false;
+let frontendUpdateState = 'unchecked';
+let frontendDownloaded = false;
+let serverUpdateFailed = false;
+function syncUpdateSummary() {
+    const frontendState = frontendDownloaded ? 'downloaded' : frontendUpdateState;
+    const value = updateServer?.server;
+    const serverState = !server ? 'offline' : value?.requiresRestart || value?.state === 'staged' ? 'staged'
+        : serverUpdateFailed || value?.state === 'failed' ? 'failed' : value?.updateAvailable ? 'available' : value?.checkedAt ? 'current' : 'unchecked';
+    const states = { unchecked:['尚未检查远端','off'], offline:['未连接','off'], downloaded:['待刷新','warning'], staged:['待重启','warning'], failed:['失败','error'], available:['有更新','warning'], current:['已是最新','running'] };
+    for (const [component,state] of [['frontend',frontendState],['server',serverState]]) {
+        const node = panel.querySelector(`.ts-maintenance-${component}-state`);
+        const [label,tone] = states[state]; node.dataset.tone = tone; i18n.bindText(node,()=>t(label));
+    }
+    const frontendReason = !server ? '未连接服务器插件，请通过酒馆扩展管理器更新前端。'
+        : !updateTarget ? '无法确认前端安装目录，请通过酒馆扩展管理器检查更新'
+        : updateServer?.capabilities?.frontend?.canUpdate === false ? updateServer.capabilities.frontend.reason || '前端更新当前不可用，请检查服务器运行环境' : '';
+    const serverReason = !server ? '未连接' : updateServer && !updateServer.capabilities?.canStage
+        ? updateServer.capabilities?.reason || '服务端更新需要管理员和可用的更新适配' : '';
+    for (const [component,reason] of [['frontend',frontendReason],['server',serverReason]]) {
+        const node = panel.querySelector(`.ts-${component}-update-reason`);
+        node.hidden = !reason; i18n.bindText(node,()=>t(reason));
+    }
+}
 function syncUpdateButtons() {
     const unavailable = saving || updateBusy || !server;
     const frontend = updateServer?.capabilities?.frontend;
@@ -489,6 +534,7 @@ function syncUpdateButtons() {
     panel.querySelector('.ts-check-update').disabled = unavailable || (!canCheckFrontend && !canCheckServer);
     panel.querySelector('.ts-install-update').disabled = unavailable || !canCheckFrontend || frontend?.canUpdate === false;
     panel.querySelector('.ts-stage-update').disabled = unavailable || Boolean(updateServer && !updateServer.capabilities?.canStage);
+    syncUpdateSummary();
 }
 syncUpdateButtons();
 const checkToggle = panel.querySelector('.ts-update-check-enabled');
@@ -512,8 +558,12 @@ for (const toggle of [checkToggle, autoToggle]) toggle.addEventListener('change'
 });
 async function readUpdateStatus(applyWhileSaving = false) {
     if (!server) return null;
-    updateServer = await updateClient().serverStatus();
-    if (!updateServer?.server || !updateServer?.policy) throw new Error(t('服务器更新接口不可用，请先按安装说明升级服务器插件'));
+    try {
+        const status = await updateClient().serverStatus();
+        if (!status?.server || !status?.policy) throw new Error(t('服务器更新接口不可用，请先按安装说明升级服务器插件'));
+        updateServer = status;
+        serverUpdateFailed = false;
+    } catch (error) { serverUpdateFailed = true; throw error; }
     if (updateServer.isAdmin && !updatePolicyDirty && !updatePolicyInitialized && (!saving || applyWhileSaving)) {
         updatePolicyInitialized = true;
         savedUpdatePolicy = { ...updateServer.policy };
@@ -535,12 +585,14 @@ function serverUpdateMessage(status) {
     if (value.message) return t(value.message);
     return value.updateAvailable ? t('服务器有更新可准备。') : t`服务器 ${value.currentVersion || server.version}，${value.checkedAt ? t('已完成检查') : t('尚未检查远端')}。`;
 }
-async function updateAction(action) {
+async function updateAction(action, component) {
     if (updateBusy || saving) return;
     updateBusy = true;
     syncUpdateButtons();
     try { await action(); }
     catch (error) {
+        if (component === 'frontend') frontendUpdateState = 'failed';
+        if (component === 'server') serverUpdateFailed = true;
         const unavailable = ['GIT_UNAVAILABLE', 'NPM_UNAVAILABLE', 'FRONTEND_UPDATE_UNAVAILABLE'].includes(error.code);
         if (unavailable && server) { try { await readUpdateStatus(); } catch {} }
         updateMessage(error.message, error.name !== 'AbortError' && !unavailable);
@@ -565,6 +617,9 @@ panel.querySelector('.ts-check-update').addEventListener('click', () => void upd
         })(),
     ]);
     const unavailable = results.some(result => result.status === 'rejected' && ['GIT_UNAVAILABLE', 'NPM_UNAVAILABLE', 'FRONTEND_UPDATE_UNAVAILABLE'].includes(result.reason.code));
+    const frontendResult = results[0];
+    frontendUpdateState = frontendResult.status === 'rejected' ? 'failed' : frontendResult.value.unavailable ? 'unchecked' : frontendResult.value.isUpToDate ? 'current' : 'available';
+    serverUpdateFailed = results[1].status === 'rejected';
     if (unavailable) await readUpdateStatus();
     const messages = () => results.map((result, index) => result.status === 'rejected'
         ? t`${index === 0 ? t('前端') : t('服务器')}：${t(result.reason.message)}`
@@ -575,19 +630,22 @@ panel.querySelector('.ts-install-update').addEventListener('click', () => void u
     if (!updateServer) await readUpdateStatus();
     updateMessage(() => t('正在更新前端…'), false, 'processing');
     const result = await updateClient().updateFrontend();
+    frontendDownloaded ||= result.updated === true;
+    frontendUpdateState = result.isUpToDate ? 'current' : 'available';
     const message = () => result.updated ? t`前端 ${result.currentCommitHash.slice(0, 7)} 已下载。${updateServer?.server?.requiresRestart ? serverUpdateMessage(updateServer) : t('保存当前工作后刷新生效。')}` : t('前端已是最新版本。');
     updateMessage(message);
     globalThis.toastr.success(message(), t('TavernSprint 更新'), { escapeHtml: true });
-}));
+}, 'frontend'));
 panel.querySelector('.ts-stage-update').addEventListener('click', () => void updateAction(async () => {
     const state = await readUpdateStatus();
     if (!state?.isAdmin || !state.capabilities?.canStage) throw new Error(state?.capabilities?.reason || t('服务端更新需要管理员和可用的更新适配'), false, 'processing');
     updateMessage(() => t('正在准备服务端更新…'), false, 'processing');
     updateServer = await updateClient().stageServer();
+    serverUpdateFailed = false;
     const message = () => serverUpdateMessage(updateServer);
     updateMessage(message);
     globalThis.toastr.success(message(), t('TavernSprint 更新'), { escapeHtml: true });
-}));
+}, 'server'));
 
 // Update checks run after application readiness, never on the module startup path.
 let idleUpdate;
@@ -601,13 +659,17 @@ const scheduleUpdates = () => {
             }
             if (updateServer?.capabilities?.frontend?.canCheck === false) { updateMessage(() => serverUpdateMessage(updateServer)); return; }
             const result = await updateClient().automatic(savedUpdatePolicy, () => savedUpdatePolicy.checkEnabled && savedUpdatePolicy.autoUpdate);
+            if (result && !result.unavailable) {
+                frontendDownloaded ||= result.installed === true;
+                frontendUpdateState = result.isUpToDate ? 'current' : 'available';
+            }
             if (result?.unavailable) updateMessage(result.reason);
             else if (result?.installed) {
                 updateMessage(() => t('前端更新已下载，保存当前工作后刷新生效。'));
                 globalThis.toastr.success(t('前端更新已下载，刷新后生效。'), 'TavernSprint', { escapeHtml: true });
             } else if (result && !result.isUpToDate) updateMessage(() => t('发现前端更新，可点击“更新前端”。'));
             else if (updateServer) updateMessage(() => serverUpdateMessage(updateServer));
-        });
+        }, 'frontend');
     };
     void (async () => {
         if (!server || !updateTarget) return;
@@ -634,7 +696,7 @@ globalThis.addEventListener('pagehide', () => {
     globalThis.removeEventListener('tavern-sprint:asset-cache-status', cacheStatusChanged);
     globalThis.removeEventListener('tavern-sprint:runtime-status', updateStatuses);
     globalThis.removeEventListener('tavern-sprint:mvu-status', updateStatuses);
-    diagnostics.dispose(); themeController.dispose(); performanceNavigation?.dispose(); cacheFeatureNavigation?.dispose(); cacheNavigation.dispose();
+    diagnostics.dispose(); themeController.dispose(); layoutController.dispose(); performanceNavigation?.dispose(); cacheNavigation?.dispose();
     if (typeof globalThis.cancelIdleCallback === 'function') globalThis.cancelIdleCallback(idleUpdate);
     else globalThis.clearTimeout(idleUpdate);
 }, { once: true });
