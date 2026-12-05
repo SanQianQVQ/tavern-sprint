@@ -138,3 +138,13 @@ test('helper HTML preprocessing reports actual use and is independently opt-in',
     globals.__tavernSprintHelperHtml=false;
     assert.equal(featureStatus({...base,globals}).state,'inactive');
 });
+
+test('unchecked helper capabilities remain selectable without being presented as confirmed compatibility', () => {
+    const capability={supported:null,checked:false};
+    for(const name of ['helperEvents','helperHtml']){
+        assert.equal(providerOptions(name,capability,{}).find(option=>option.value==='tavern').disabled,false);
+        assert.equal(normalizeProviders({[name]:'tavern'},{[name]:capability})[name],'tavern');
+        assert.equal(featureStatus({name,draft:'native',saved:'native',boot:'native',capability}).label,'尚未检测');
+        assert.equal(featureStatus({name,draft:'tavern',saved:'native',boot:'native',capability}).state,'unsaved');
+    }
+});
