@@ -135,7 +135,7 @@ test('external policy separates refresh from retention and opaque rows disclose 
 test('cache categories wrap inside narrow host panels and allow long translated labels', async t => {
     const { readFile } = await import('node:fs/promises');
     const { dom, panel } = mount({
-        summary: async () => ({ categories: ['worlds', 'presets', 'extensions', 'static', 'external'].map(id => ({ id, available: true })) }),
+        summary: async () => ({ categories: ['worlds', 'presets', 'extensions', 'static', 'external', 'thumbnails'].map(id => ({ id, available: true })) }),
         list: async () => ({ items: [], total: 0 }),
     });
     t.after(() => { panel.close(); dom.window.close(); });
