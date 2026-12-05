@@ -43,7 +43,7 @@ export function createDebugExport({container,read,environment,log,getContext,sig
             const link=document.createElement('a');link.href=url;link.download=bundle.filename;link.hidden=true;document.body.append(link);
             try {link.click();} finally {link.remove();urls.set(url,globals.setTimeout(()=>{globals.URL.revokeObjectURL(url);urls.delete(url);},60000));}
             recorder.setRecording(false);inputs.forEach(input=>{input.checked=false;});
-            message(bundle.manifest.server.status==='included'?'已生成 ZIP 并请求下载；分享前请检查文件。':'已生成 ZIP；服务端诊断不可用，原因已写入包内。','success');
+            message(bundle.manifest.server.status==='included'?'已生成 ZIP 并请求下载；分享前请检查文件。':'已生成 ZIP；服务端诊断不可用，原因已写入包内。',bundle.manifest.server.status==='included'?'running':'warning');
         } catch(error) {
             if(!disposed)message(controller.signal.aborted?'导出已取消。':'导出失败，请重试。','error');
             log?.record('debug-export',error);
