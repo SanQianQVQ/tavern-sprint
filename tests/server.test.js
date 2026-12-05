@@ -388,3 +388,43 @@ test('new startup experiments are persisted off and incompatible host adapters c
         assert.ok(enabled.reasons[name], name);
     }
 });
+
+test('helper detection is opt-in across config reads, saves and plans, with independent selections and disabled extensions', {
+    skip:!process.env.TAVERN_HELPER_TEST_ROOT||!process.env.SILLYTAVERN_TEST_ROOT,
+}, async t => {
+    const f=await fixture(t);
+    const { gunzipSync }=await import('node:zlib');
+    const routing=JSON.parse(gunzipSync(await fs.readFile(new URL('./fixtures/static-routing-native.json.gz',import.meta.url))));
+    for(const [name,source]of Object.entries(routing))await f.put(name,source);
+    await fs.symlink(path.join(process.env.SILLYTAVERN_TEST_ROOT,'node_modules'),path.join(f.root,'node_modules'));
+    for(const name of ['manifest.json','dist/index.js'])await f.put(`public/scripts/extensions/third-party/helper/${name}`,await fs.readFile(path.join(process.env.TAVERN_HELPER_TEST_ROOT,name)));
+    globalThis.__tavernSprintHelperResourceHook={version:1,root:f.root};
+    globalThis.__tavernSprintHelperPrivateHook={version:1};
+    t.after(()=>{delete globalThis.__tavernSprintHelperResourceHook;delete globalThis.__tavernSprintHelperPrivateHook;});
+    const service=await api.createService(f.root);t.after(()=>service.dispose());
+    const scans=[],reads=[],readdir=fs.readdir,readFile=fs.readFile;
+    t.mock.method(fs,'readdir',async function(file,...args){scans.push(String(file));return readdir.call(this,file,...args);});
+    t.mock.method(fs,'readFile',async function(file,...args){reads.push(String(file));return readFile.call(this,file,...args);});
+    for(const result of [await service.getConfig(f.user),await service.saveConfig(f.user,{providers:{corePreload:'native',extensionPreload:'native'}}),await service.plan(f.user)]){
+        assert.equal(result.providers.helperEvents,'native');assert.equal(result.capabilities.helperEvents.supported,null);assert.equal(result.capabilities.helperEvents.checked,false);
+    }
+    assert.equal(scans.length,0);
+    assert.equal(reads.filter(file=>file.endsWith('/manifest.json')||file.endsWith('/helper/dist/index.js')||file.endsWith('/settings.json')).length,0);
+    const enabled=await service.saveConfig(f.user,{providers:{helperEvents:'tavern',helperHtml:'tavern'}});
+    assert.equal(enabled.providers.helperEvents,'tavern');assert.equal(enabled.providers.helperHtml,'tavern');
+    assert.equal(scans.filter(file=>file.endsWith('/third-party')).length,1);
+    reads.length=0;scans.length=0;
+    await service.getConfig(f.user);
+    assert.equal(reads.filter(file=>file.endsWith('/manifest.json')||file.endsWith('/helper/dist/index.js')).length,0);
+    await service.saveConfig(f.user,{providers:{helperHtml:'tavern'}});
+    const independent=await service.getConfig(f.user);
+    assert.equal(independent.capabilities.helperEvents.checked,false);assert.equal(independent.capabilities.helperHtml.supported,true);
+    await service.saveConfig(f.user,{providers:{}});scans.length=0;
+    await service.getConfig(f.user);assert.equal(scans.length,0);
+    assert.equal((await service.saveConfig(f.user,{providers:{helperEvents:'tavern'}})).providers.helperEvents,'tavern');
+    await f.put('users/a/settings.json','{"extension_settings":{"disabledExtensions":["third-party/helper"]}}');
+    const disabled=await service.getConfig(f.user);assert.equal(disabled.providers.helperEvents,'native');assert.equal(disabled.capabilities.helperEvents.supported,false);
+    assert.ok(disabled.reasons.helperEvents);
+    await f.put('users/a/settings.json','{}');
+    assert.equal((await service.saveConfig(f.user,{providers:{helperEvents:'tavern'}})).providers.helperEvents,'tavern');
+});
