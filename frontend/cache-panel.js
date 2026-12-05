@@ -1,6 +1,6 @@
 import { getI18n } from './i18n.js';
 
-const CATEGORY_LABELS = { worlds:'世界书', presets:'预设', extensions:'扩展资源', static:'静态资源', external:'外部资源' };
+const CATEGORY_LABELS = { worlds:'世界书', presets:'预设', extensions:'扩展资源', static:'静态资源', external:'外部资源', thumbnails:'缩略图' };
 const RESOURCE_SOURCES = { all:'全部来源', character:'角色卡引用', page:'普通页面资源', shared:'共用资源', unknown:'来源未知' };
 const PROVIDERS = {none:'不标记',cloudflare:'Cloudflare',aliyun:'Aliyun',edgeone:'EdgeOne',custom:'自定义'};
 const SOURCE_LABELS = {default:'默认策略',category:'分类策略',item:'单项覆盖'};
