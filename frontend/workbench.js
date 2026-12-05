@@ -23,7 +23,7 @@ const MODULE_ICONS = {
 };
 
 /** Peer sections share the same keyboard model and never replace their draft-bearing DOM. */
-export function createSectionNavigation({ container, panes, selected = panes[0]?.id, onSelect, variant = 'tabs', i18n = getI18n(container.ownerDocument.defaultView) }) {
+export function createSectionNavigation({ container, panes, selected = panes[0]?.id, onSelect, variant = 'tabs', expanded = false, i18n = getI18n(container.ownerDocument.defaultView) }) {
     const document = container.ownerDocument;
     const nav = document.createElement('div'); nav.className = variant === 'cards' ? 'ts-module-nav' : variant === 'inline' ? 'ts-group-nav ts-inline-nav' : 'ts-group-nav'; nav.setAttribute('role','tablist'); nav.dataset.count = panes.length;
     const picker = variant === 'tabs' ? document.createElement('select') : null;
@@ -32,7 +32,7 @@ export function createSectionNavigation({ container, panes, selected = panes[0]?
     if (picker) i18n.bindAttribute(picker,'aria-label',()=>i18n.t('设置分组'));
     const buttons = panes.map(pane => {
         const button = document.createElement('button'); button.type = 'button'; button.id = `${pane.id}-tab`; button.setAttribute('role','tab'); button.setAttribute('aria-controls',pane.id);
-        pane.element.id = pane.id; pane.element.setAttribute('role','tabpanel'); pane.element.setAttribute('aria-labelledby',button.id);
+        pane.element.id = pane.id;
         if (variant === 'cards') {
             const icon = document.createElementNS('http://www.w3.org/2000/svg','svg'); icon.setAttribute('viewBox','0 0 24 24'); icon.setAttribute('aria-hidden','true'); icon.setAttribute('class','ts-module-icon'); icon.innerHTML = MODULE_ICONS[pane.icon];
             const copy = document.createElement('span'); copy.className = 'ts-module-copy';
@@ -50,7 +50,14 @@ export function createSectionNavigation({ container, panes, selected = panes[0]?
     function select(id) {
         const index = panes.findIndex(pane=>pane.id === id);
         if (index < 0) return;
-        for (const [i,pane] of panes.entries()) { pane.element.hidden = i !== index; buttons[i].setAttribute('aria-selected',String(i === index)); buttons[i].tabIndex = i === index ? 0 : -1; }
+        for (const [i,pane] of panes.entries()) {
+            pane.element.hidden = !expanded && i !== index;
+            pane.element.setAttribute('role',expanded ? 'region' : 'tabpanel');
+            pane.element.setAttribute('aria-label',i18n.t(pane.label));
+            if (expanded) pane.element.removeAttribute('aria-labelledby');
+            else pane.element.setAttribute('aria-labelledby',buttons[i].id);
+            buttons[i].setAttribute('aria-selected',String(i === index)); buttons[i].tabIndex = i === index ? 0 : -1;
+        }
         if (picker) picker.value = id;
         if (variant === 'cards') buttons.forEach((button,i)=>{button.querySelector('.ts-module-marker').textContent = i === index ? '●' : '›';});
         const changed = current !== id; current = id;
@@ -65,8 +72,10 @@ export function createSectionNavigation({ container, panes, selected = panes[0]?
     });
     picker?.addEventListener('change',()=>select(picker.value));
     container.prepend(nav,...(picker ? [picker] : []));
+    nav.hidden = expanded; if (picker) picker.hidden = expanded;
     select(panes.some(pane=>pane.id === selected) ? selected : panes[0]?.id);
-    return { buttons, get selected() { return current; }, select, dispose() { i18n.releaseTree(nav); nav.remove(); if (picker) { i18n.releaseTree(picker); picker.remove(); } } };
+    const unsubscribeLanguage = i18n.subscribe(()=>select(current));
+    return { buttons, get selected() { return current; }, select, setExpanded(value) { expanded = value; nav.hidden = value; if (picker) picker.hidden = value; select(current); }, dispose() { unsubscribeLanguage(); i18n.releaseTree(nav); nav.remove(); if (picker) { i18n.releaseTree(picker); picker.remove(); } } };
 }
 
 export function installTheme({ panel, select, feedback, globals = globalThis, i18n = getI18n(globals) }) {
@@ -90,4 +99,37 @@ export function installTheme({ panel, select, feedback, globals = globalThis, i1
     const observer = new globals.MutationObserver(contrast);
     for (const node of [panel.ownerDocument.documentElement,panel.ownerDocument.body]) if (node) observer.observe(node,{attributes:true,attributeFilter:['style','class']});
     return { refresh:contrast, dispose() { observer.disconnect(); select.removeEventListener('change',change); } };
+}
+
+
+const ACTION_ICONS = {
+    refresh:'<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5"/>',
+    copy:'<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>',
+    check:'<path d="m5 12 4 4L19 6"/>',
+    frontend:'<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/>',
+    server:'<rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01"/>',
+};
+export function iconMarkup(name) {
+    return `<svg viewBox="0 0 24 24" aria-hidden="true">${ACTION_ICONS[name]}</svg>`;
+}
+
+/** Layout is an immediate browser preference, independent of feature configuration saves. */
+export function installLayout({ panel, select, feedback, onChange, globals = globalThis, i18n = getI18n(globals) }) {
+    const key = 'tavernSprint.layout';
+    select.replaceChildren();
+    for (const [value,label] of [['cards','卡片布局'],['flat','页内平铺']]) {
+        const option = panel.ownerDocument.createElement('option'); option.value = value;
+        i18n.bindText(option,()=>i18n.t(label)); select.append(option);
+    }
+    let value = 'cards';
+    try { if (globals.localStorage?.getItem(key) === 'flat') value = 'flat'; } catch { /* Defaults work without browser storage. */ }
+    panel.dataset.layout = value; select.value = value;
+    function change() {
+        value = select.value; panel.dataset.layout = value;
+        try { globals.localStorage.setItem(key,value); i18n.bindText(feedback,()=> ''); }
+        catch { feedback.dataset.tone = 'warning'; i18n.bindText(feedback,()=>i18n.t('布局设置未能保存；当前页面已应用。')); }
+        onChange?.(value);
+    }
+    select.addEventListener('change',change);
+    return { get value() { return value; }, dispose() { select.removeEventListener('change',change); } };
 }

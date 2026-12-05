@@ -13,21 +13,27 @@ test('diagnostics uses flat private counters and live startup counters without i
     assert.match(get('快速回复').textContent,/Unavailable/);dom.window.close();
 });
 
-test('diagnostics has three RTL-aware peer tabs with feature takeover separate from full raw status',async t=>{
+test('diagnostics is one visible console and copies the complete current JSON with accessible success/error feedback',async t=>{
     const {createI18n}=await import('../frontend/i18n.js');
     const dom=new JSDOM('<section></section>');t.after(()=>dom.window.close());const container=dom.window.document.querySelector('section');
-    const i18n=createI18n({globals:dom.window,loadLocale:async()=>({})});let reads=0;
+    const i18n=createI18n({globals:dom.window,loadLocale:async()=>({})});let reads=0,copied='',denied=false;
+    Object.defineProperty(dom.window.navigator,'clipboard',{value:{writeText:async text=>{if(denied)throw Error('denied');copied=text;}}});
     const raw={runtime:{active:true,metrics:{readsCoalesced:3}},features:[{label:'角色索引',status:{state:'ready',label:'已就绪 · 等待扩展注册'},renderStatus:()=>i18n.t('已就绪'),tone:'running'}]};
     const diagnostics=createDiagnostics({container,i18n,globals:dom.window,read:()=>{reads++;return raw;}});t.after(()=>diagnostics.dispose());diagnostics.refresh();
-    const tabs=[...container.querySelectorAll('[role=tab]')];assert.equal(tabs.length,3);
-    assert.deepEqual(tabs.map(tab=>tab.textContent),['概览','功能接管','原始 JSON']);
+    assert.equal(container.querySelectorAll('[role=tab],select').length,0);
+    for(const node of container.querySelectorAll('.ts-diagnostic-overview,.ts-diagnostic-features,.ts-diagnostic-json'))assert.equal(node.hidden,false);
     assert.doesNotMatch(container.querySelector('.ts-diagnostic-overview').textContent,/角色索引/);
     assert.match(container.querySelector('.ts-diagnostic-features').textContent,/角色索引已就绪/);
-    tabs[0].dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));assert.equal(tabs[1].getAttribute('aria-selected'),'true');
-    await i18n.setLanguage('ar');tabs[1].dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));assert.equal(tabs[0].getAttribute('aria-selected'),'true');
-    tabs[0].dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'End',bubbles:true}));assert.equal(tabs[2].getAttribute('aria-selected'),'true');
-    assert.equal(reads,1);assert.equal(JSON.parse(container.querySelector('pre').textContent).features[0].status.label,'已就绪 · 等待扩展注册');
-    diagnostics.refresh();assert.equal(tabs[2].getAttribute('aria-selected'),'true');
+    assert.ok(container.querySelector('.ts-diagnostic-head .ts-diagnostic-refresh svg'));
+    const button=container.querySelector('.ts-diagnostic-copy');
+    assert.ok(button.getAttribute('aria-label'));button.click();await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(copied,container.querySelector('pre').textContent);assert.equal(button.dataset.copied,'true');
+    assert.equal(JSON.parse(copied).features[0].status.label,'已就绪 · 等待扩展注册');
+    raw.runtime.metrics.readsCoalesced=7;container.querySelector('.ts-diagnostic-refresh').click();button.click();await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(JSON.parse(copied).runtime.metrics.readsCoalesced,7);assert.equal(reads,2);
+    denied=true;button.click();await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(container.querySelector('.ts-diagnostic-copy-feedback').dataset.tone,'error');assert.equal(button.disabled,false);
+    await i18n.setLanguage('ar');assert.equal(container.querySelectorAll('[role=tab]').length,0);
 });
 test('chat batch diagnostics show actual progress in both the overview and raw JSON', t => {
     const dom = new JSDOM('<section></section>');
@@ -102,4 +108,20 @@ test('helper HTML diagnostics expose real counts and keep disabled state grey', 
     globals.__tavernSprintHelperHtml=false;diagnostics.refresh();
     assert.equal(section().querySelector('dd').dataset.tone,'off');
     assert.equal(section().querySelector('dd').textContent,'本页未启用');
+});
+
+test('MVU load observations keep full addresses, separate facts, and one semantic source icon',t=>{
+    const dom=new JSDOM('<section></section>');t.after(()=>dom.window.close());const container=dom.window.document.querySelector('section');
+    const sources=['http-cache','cache-storage','network','revalidated','unknown','failed'];
+    const loads=sources.map((source,i)=>({url:'https://example.test/mvu/script'+i+'.js?version=1',source,prewarmed:i<2,transferBytes:i===4?null:i*1024,duration:2.4}));
+    const diagnostics=createDiagnostics({container,globals:dom.window,read:()=>({runtime:{mvu:{phase:'complete',observation:{supported:true,loads},resources:[]}}})});t.after(()=>diagnostics.dispose());diagnostics.refresh();
+    const rows=[...container.querySelectorAll('.ts-mvu-load-row')];assert.equal(rows.length,6);
+    for(const [i,row] of rows.entries()){
+        assert.equal(row.querySelector('.ts-mvu-load-address').textContent,loads[i].url);
+        assert.equal(row.querySelector('.ts-mvu-load-name').textContent,'script'+i+'.js');
+        assert.equal(row.querySelectorAll('.ts-mvu-load-source svg').length,1);
+        assert.equal(row.querySelector('.ts-mvu-load-source').hasAttribute('data-tone'),false);
+    }
+    assert.match(rows[0].textContent,/0 B/);assert.doesNotMatch(rows[4].textContent,/0 B/);
+    assert.match(container.querySelector('.ts-mvu-loads').textContent,/未记录不代表缓存命中/);
 });

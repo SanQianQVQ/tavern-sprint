@@ -728,5 +728,18 @@
   "自动更新": "Pembaruan otomatis",
   "下载后刷新页面生效。": "Setelah diunduh, muat ulang halaman untuk menerapkan.",
   "准备完成后，重启酒馆安装。": "Setelah siap, mulai ulang SillyTavern untuk memasang.",
-  "不会自动刷新页面或重启酒馆；关闭检测时也会关闭自动下载。": "Halaman tidak dimuat ulang dan SillyTavern tidak dimulai ulang secara otomatis; menonaktifkan pemeriksaan pembaruan juga menonaktifkan unduhan otomatis."
+  "不会自动刷新页面或重启酒馆；关闭检测时也会关闭自动下载。": "Halaman tidak dimuat ulang dan SillyTavern tidak dimulai ulang secara otomatis; menonaktifkan pemeriksaan pembaruan juga menonaktifkan unduhan otomatis.",
+  "界面布局": "Tata letak antarmuka",
+  "卡片布局": "Kartu modul",
+  "页内平铺": "Buka halaman ini",
+  "即时切换，仅保存在当前浏览器；不提交功能设置。": "Perubahan langsung diterapkan hanya di browser ini; pengaturan fitur tidak disimpan.",
+  "布局设置未能保存；当前页面已应用。": "Tata letak tidak dapat disimpan; sudah diterapkan di halaman ini.",
+  "实际传输：未知": "Data ditransfer: tidak diketahui",
+  "复制 JSON": "Salin JSON",
+  "已复制": "Disalin",
+  "复制失败，请手动选择文本复制": "Gagal menyalin. Pilih dan salin teks secara manual.",
+  "加载前预热已完成": "Pemanasan selesai sebelum pemuatan",
+  "加载前预热未完成": "Belum dipanaskan sebelum pemuatan",
+  "仅观察可访问页面中的脚本；未记录不代表缓存命中。": "Hanya skrip di halaman yang dapat diakses yang diamati; tanpa catatan tidak berarti cache ditemukan.",
+  "加载前完成预热，不代表此次缓存命中由预热带来。": "Pemanasan sebelumnya tidak membuktikan bahwa cache ini berasal dari pemanasan tersebut."
 }

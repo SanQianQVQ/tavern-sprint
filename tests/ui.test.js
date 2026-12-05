@@ -45,11 +45,11 @@ async function mount({ indexedDB, frontendVersion = null, serverVersion, languag
         }
     } } : {};
     if (legacyNative) { w.__native.saveSettings = () => w.__nativeSave(); w.__nativeSave = w.__native.tavernSprintSaveSettingsConfirmed.bind(null, new AbortController().signal); delete w.__native.tavernSprintSaveSettingsConfirmed; }
-    w.__testDeps={...workbench,installTheme:options=>workbench.installTheme({...options,globals:w}),installResourceProvenance:options=>installResourceProvenance({...options,globals:w}),getI18n:()=>localization,LANGUAGES,createCachePanel,createCdnPanel,createCacheManager:()=>({summary:async()=>({categories:[],entries:0,bytes:0}),dispose(){}}),createDiagnostics: options => createDiagnostics({...options,globals:w}),cacheCapability:(name,capability)=>cacheCapability(name,capability,w),createConnectionMonitor,...features,...config,...runtime,...updates,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,settingsOwnershipTarget,installRuntime: options => runtime.installRuntime({...options,globals:w,document:w.document})};
+    w.__testDeps={...workbench,installTheme:options=>workbench.installTheme({...options,globals:w}),installLayout:options=>workbench.installLayout({...options,globals:w}),installResourceProvenance:options=>installResourceProvenance({...options,globals:w}),getI18n:()=>localization,LANGUAGES,createCachePanel,createCdnPanel,createCacheManager:()=>({summary:async()=>({categories:[],entries:0,bytes:0}),dispose(){}}),createDiagnostics: options => createDiagnostics({...options,globals:w}),cacheCapability:(name,capability)=>cacheCapability(name,capability,w),createConnectionMonitor,...features,...config,...runtime,...updates,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,settingsOwnershipTarget,installRuntime: options => runtime.installRuntime({...options,globals:w,document:w.document})};
     w.__registry={findExtension:()=>null,getExtensionManifest:()=>frontendVersion ? {version:frontendVersion} : null,extensionTypes:{'third-party/tavern-sprint':'local'}};
     let source=await fs.readFile(new URL('../frontend/index.js',import.meta.url),'utf8');
     source=source.replace(/^import .+;\n/gm,'').replace("await import('/scripts/extensions.js')",'globalThis.__registry').replace("await import('/script.js')", 'globalThis.__native').replaceAll('import.meta.url', '"http://localhost/scripts/extensions/third-party/tavern-sprint/frontend/index.js"');
-    await w.eval(`(async()=>{const {compactStatus,createSectionNavigation,installTheme,installResourceProvenance,getI18n,LANGUAGES,createCachePanel,createCdnPanel,createCacheManager,createDiagnostics,statusTone,cacheCapability,createConnectionMonitor,ASSET_CACHE_FEATURES,FEATURES,defaultProviders,normalizeProviders,providerOptions,featureStatus,extensionUpdateTarget,createUpdateClient,waitForUpdateReadiness,detectCapabilities,installRuntime,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,settingsOwnershipTarget}=globalThis.__testDeps;\n${source}\nawait languageInitialization;\n})()`);
+    await w.eval(`(async()=>{const {compactStatus,createSectionNavigation,installTheme,installLayout,iconMarkup,installResourceProvenance,getI18n,LANGUAGES,createCachePanel,createCdnPanel,createCacheManager,createDiagnostics,statusTone,cacheCapability,createConnectionMonitor,ASSET_CACHE_FEATURES,FEATURES,defaultProviders,normalizeProviders,providerOptions,featureStatus,extensionUpdateTarget,createUpdateClient,waitForUpdateReadiness,detectCapabilities,installRuntime,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,settingsOwnershipTarget}=globalThis.__testDeps;\n${source}\nawait languageInitialization;\n})()`);
     return {w,calls,listeners,context,toasts,localization,runIdle:()=>idle.shift()?.(),dispose:()=>dom.window.close()};
 }
 const flush = () => new Promise(resolve=>setImmediate(resolve));
@@ -571,7 +571,7 @@ test('successful server staging produces a string toast and retains restart inst
     assert.equal(env.toasts.at(-1).type,'success');
 });
 
-test('runtime details have a fourth tab and a separate raw JSON view', async () => {
+test('runtime details have a dedicated page with all console sections visible', async () => {
     const env = await mount();
     const doc = env.w.document;
     assert.equal(doc.querySelector('#ts-tab-cache').textContent.trim(),'缓存管理');
@@ -579,8 +579,7 @@ test('runtime details have a fourth tab and a separate raw JSON view', async () 
     doc.querySelector('#ts-tab-runtime').click(); await flush();
     assert.equal(doc.querySelector('#ts-panel-runtime').hidden,false);
     assert.ok(doc.querySelector('.ts-diagnostic-overview dl'));
-    assert.equal(doc.querySelector('.ts-diagnostic-json').hidden,true);
-    doc.querySelector('[data-diagnostic-view="json"]').click();
+    assert.equal(doc.querySelector('[data-diagnostic-view]'),null);
     assert.equal(doc.querySelector('.ts-diagnostic-json').hidden,false);
     env.dispose();
 });
@@ -946,4 +945,49 @@ test('manual and automatic frontend failures replace an old successful result',a
         assert.equal(d.querySelector('.ts-maintenance-frontend-state').dataset.tone,'error');
         assert.match(d.querySelector('.ts-update-status').textContent,/Network unavailable/);
     });
+});
+
+test('layout expands only performance/cache, retains drafts, and keeps fixed consoles',async()=>{
+    const env=await mount();const d=env.w.document, select=d.querySelector('#ts-layout');
+    assert.ok(select);assert.equal(select.value,'cards');assert.equal(d.querySelector('#tavern-sprint-settings').dataset.layout,'cards');
+    const feature=d.querySelector('#ts-readCoalescing');feature.value='tavern';
+    d.querySelector('#ts-tab-maintenance').click();await flush();
+    select.value='flat';select.dispatchEvent(new env.w.Event('change'));
+    assert.equal(env.w.localStorage.getItem('tavernSprint.layout'),'flat');
+    assert.equal(d.querySelectorAll('.ts-tabs [aria-selected=true]').length,1);
+    assert.equal(d.querySelector('#ts-panel-performance').hidden,true);
+    d.querySelector('#ts-tab-performance').click();
+    assert.ok([...d.querySelectorAll('#ts-panel-performance .ts-feature-group,.ts-compression')].every(node=>!node.hidden));
+    assert.equal(feature.value,'tavern');
+    d.querySelector('#ts-tab-cache').click();await flush();
+    assert.ok([...d.querySelectorAll('#ts-group-5,#ts-group-6,#ts-cache-resources,#ts-cache-cdn')].every(node=>!node.hidden));
+    assert.equal(d.querySelector('.ts-save').closest('.ts-cache-settings-region')!==null,true);
+    assert.ok(env.calls.some(call=>call.url==='/api/plugins/tavern-sprint/cdn'));
+    d.querySelector('#ts-tab-runtime').click();
+    assert.equal(d.querySelector('#ts-panel-cache').hidden,true);assert.equal(d.querySelector('#ts-panel-runtime [role=tablist]'),null);
+    assert.equal(d.querySelector('.ts-diagnostic-json').hidden,false);
+    d.querySelector('#ts-tab-maintenance').click();select.value='cards';select.dispatchEvent(new env.w.Event('change'));
+    d.querySelector('#ts-tab-performance').click();assert.equal(d.querySelector('#ts-readCoalescing').value,'tavern');
+    assert.equal(d.querySelector('.ts-module-nav').hidden,false);assert.equal(d.querySelector('.ts-save').closest('.ts-cache-settings-region'),null);
+    assert.equal(env.calls.filter(call=>call.options?.method==='POST').length,0);
+    env.dispose();
+});
+
+test('flat cache save retains page scope and independent CDN drafts across layout/language changes',async()=>{
+    const env=await mount({providers:{readCoalescing:'native'},requestResponse:(url)=>url==='/api/plugins/tavern-sprint/cdn'?Response.json({config:{enabled:false,provider:'cloudflare',publicOrigin:'https://example.test',publicPaths:[],edgeTtl:3600},credentials:{configured:false},capabilities:{canConfigure:true}}):undefined});
+    const d=env.w.document;d.querySelector('#ts-layout').value='flat';d.querySelector('#ts-layout').dispatchEvent(new env.w.Event('change'));
+    d.querySelector('#ts-readCoalescing').value='tavern';
+    d.querySelector('#ts-tab-cache').click();await flush();
+    const origin=d.querySelector('[name=publicOrigin]');origin.value='https://draft.example.test';origin.dispatchEvent(new env.w.Event('input',{bubbles:true}));
+    d.querySelector('#ts-worldCache').value='tavern';d.querySelector('#ts-mvu-refresh-mode').value='reload';d.querySelector('#ts-mvu-refresh-mode').dispatchEvent(new env.w.Event('change'));
+    d.querySelector('.ts-save').click();await flush();await flush();
+    const saved=env.calls.find(call=>call.url.endsWith('/config')&&call.options?.method==='POST');assert.ok(saved);
+    const providers=JSON.parse(saved.options.body).providers;assert.equal(providers.worldCache,'tavern');assert.equal(providers.readCoalescing,'native');
+    assert.equal(env.context.extensionSettings.tavernSprint.mvuRefreshMode,'reload');
+    assert.equal(env.calls.some(call=>call.url==='/api/plugins/tavern-sprint/cdn/config'),false);
+    d.querySelector('#ts-layout').value='cards';d.querySelector('#ts-layout').dispatchEvent(new env.w.Event('change'));
+    await env.localization.setLanguage('ar');
+    d.querySelector('#ts-layout').value='flat';d.querySelector('#ts-layout').dispatchEvent(new env.w.Event('change'));await flush();
+    assert.equal(origin.value,'https://draft.example.test');assert.equal(d.querySelector('#ts-readCoalescing').value,'tavern');
+    env.dispose();
 });

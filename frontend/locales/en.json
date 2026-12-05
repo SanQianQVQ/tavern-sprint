@@ -728,5 +728,18 @@
   "自动更新": "Automatic updates",
   "下载后刷新页面生效。": "Refresh the page after downloading to apply.",
   "准备完成后，重启酒馆安装。": "Once ready, restart SillyTavern to install.",
-  "不会自动刷新页面或重启酒馆；关闭检测时也会关闭自动下载。": "The page will not refresh and SillyTavern will not restart automatically; turning off update checks also disables automatic downloads."
+  "不会自动刷新页面或重启酒馆；关闭检测时也会关闭自动下载。": "The page will not refresh and SillyTavern will not restart automatically; turning off update checks also disables automatic downloads.",
+  "界面布局": "Interface layout",
+  "卡片布局": "Module cards",
+  "页内平铺": "Expand current page",
+  "即时切换，仅保存在当前浏览器；不提交功能设置。": "Changes apply immediately in this browser only; feature settings are not submitted.",
+  "布局设置未能保存；当前页面已应用。": "Layout could not be saved; it is applied on this page.",
+  "实际传输：未知": "Transferred: unknown",
+  "复制 JSON": "Copy JSON",
+  "已复制": "Copied",
+  "复制失败，请手动选择文本复制": "Copy failed. Select and copy the text manually.",
+  "加载前预热已完成": "Prewarmed before loading",
+  "加载前预热未完成": "Not prewarmed before loading",
+  "仅观察可访问页面中的脚本；未记录不代表缓存命中。": "Only scripts in accessible pages are observed; no record does not imply a cache hit.",
+  "加载前完成预热，不代表此次缓存命中由预热带来。": "Earlier prewarming does not prove it caused this cache hit."
 }
