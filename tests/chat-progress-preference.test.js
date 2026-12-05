@@ -7,18 +7,20 @@ function setup(t) {
     t.after(() => dom.window.close());
     return { dom, globals: dom.window, select: dom.window.document.querySelector('select'), feedback: dom.window.document.querySelector('p') };
 }
-test('progress preference defaults to C and offers all three modes without saving feature settings', t => {
+test('progress preference defaults to C and offers A/B/C plus off without saving feature settings', t => {
     assert.equal(typeof api.installChatProgressPreference, 'function');
     const env = setup(t), events = [];
     env.globals.addEventListener('tavern-sprint:chat-progress-style', e => events.push(e.detail));
     const control = api.installChatProgressPreference(env);t.after(() => control.dispose());
     assert.equal(env.select.value, 'overlay');
-    assert.deepEqual([...env.select.options].map(x => x.value), ['inline', 'toast', 'overlay']);
+    assert.deepEqual([...env.select.options].map(x => x.value), ['inline', 'toast', 'overlay', 'off']);
     env.select.value = 'toast';env.select.dispatchEvent(new env.globals.Event('change'));
     assert.equal(env.globals.localStorage.getItem('tavernSprint.chatProgressStyle'), 'toast');
     assert.equal(api.readChatProgressStyle(env.globals), 'toast');
     assert.deepEqual(events, ['toast']);
     assert.equal(env.globals.localStorage.length, 1);
+    env.select.value = 'off'; env.select.dispatchEvent(new env.globals.Event('change'));
+    assert.equal(api.readChatProgressStyle(env.globals), 'off');
 });
 test('invalid or blocked storage uses C; an unsaved selection still applies and is reported', t => {
     assert.equal(typeof api.readChatProgressStyle, 'function');

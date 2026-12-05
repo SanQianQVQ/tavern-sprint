@@ -768,5 +768,10 @@
   "缩略图": "Miniatures",
   "缩略图本地缓存": "Cache local des miniatures",
   "按账号缓存已加载的角色、Persona 和背景缩略图；可设置期限、手动清理，本站换图后自动失效。": "Met en cache les miniatures chargées des personnages, personas et arrière-plans par compte. Durée configurable, suppression manuelle et invalidation lors des changements d’image sur ce site.",
-  "预热失败": "Échec du préchargement"
+  "预热失败": "Échec du préchargement",
+  "加载成功 · 本次用时 {0} 秒": "Chargement réussi · Durée : {0} s",
+  "界面设置": "Paramètres d’interface",
+  "运行详情已更新": "Détails d’exécution actualisés",
+  "运行详情刷新失败，请重试": "Impossible d’actualiser les détails d’exécution. Réessayez.",
+  "关闭进度显示": "Masquer la progression du chargement"
 }
