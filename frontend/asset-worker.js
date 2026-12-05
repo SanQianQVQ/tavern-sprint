@@ -12,11 +12,23 @@ const MAX_CLIENTS = 64;
 const MAX_EXTERNAL_WRITES = 4;
 const MAX_OPAQUE_ENTRIES = 16;
 const MAX_BACKGROUND_UPDATES = 32;
-const EXTERNAL_REVISION = /^external-v2:(immutable|character):(omit|same-origin):([a-z]+):(\d+)$/;
+const EXTERNAL_REVISION = /^external-v2:(immutable|character|mvu):(omit|same-origin):([a-z]+):(\d+)$/;
 const LEGACY_EXTERNAL_PATH = /\.(?:m?js|css|woff2?|ttf|m4a|mp3|ogg|wav|webm|png|jpe?g|webp|svg|gif)$/i;
 const AUTH_QUERY = /^(?:authorization|(?:access[_-]?|auth[_-]?)?token|api[_-]?key|jwt|signature|sig|(?:x-amz|x-goog|x-oss)-(?:signature|credential|security-token))$/i;
 const NATIVE_EXTERNAL_HEADERS = new Set(['accept', 'accept-language', 'accept-encoding', 'origin', 'referer', 'priority', 'user-agent', 'dnt']);
 const CHARACTER_KINDS = new Set(['image', 'script', 'style', 'font', 'html']);
+
+// The preloader and native imports share only these public, anonymous CORS bundles.
+function mvuUrl(value) {
+    try {
+        const url = new URL(value);
+        if (url.protocol !== 'https:' || url.port || url.username || url.password || url.search || url.hash) return null;
+        const cdn = /^(?:cdn|testingcf|fastly|gcore)\.jsdelivr\.net$/.test(url.hostname)
+            && /^\/gh\/MagicalAstrogy\/MagVarUpdate(?:@[^/]+)?\/artifact\/bundle\.js$/.test(url.pathname);
+        const raw = url.hostname === 'raw.githubusercontent.com' && /^\/MagicalAstrogy\/MagVarUpdate\/[^/]+\/artifact\/bundle\.js$/.test(url.pathname);
+        return cdn || raw ? url.href : null;
+    } catch { return null; }
+}
 
 function externalCandidate(request) {
     // Keep no-store and application-specific request headers entirely native.
@@ -84,7 +96,7 @@ function externalRecord(address) {
     const match = EXTERNAL_REVISION.exec(revision);
     if (!match) return null;
     const [, tier, credentials, kind, expiresAt] = match;
-    return { tier, credentials, kind, expiresAt: Number(expiresAt), variant: `${credentials}:${kind}` };
+    return { tier, credentials, kind, expiresAt: Number(expiresAt), variant: tier === 'mvu' ? 'mvu' : `${credentials}:${kind}` };
 }
 
 export function rangeResponse(response, header, ifRange) {
@@ -101,7 +113,7 @@ export function rangeResponse(response, header, ifRange) {
         return new Response(body.slice(start,end+1),{status:206,headers});
     })();
 }
-async function boundedBody(response, limit, { sizeOnly = false } = {}) {
+async function boundedBody(response, limit, { sizeOnly = false, onBytes } = {}) {
     const reader = response.body?.getReader();
     const chunks = [];
     let length = 0;
@@ -110,7 +122,7 @@ async function boundedBody(response, limit, { sizeOnly = false } = {}) {
             while (true) {
                 const { done, value } = await reader.read();
                 if (done) break;
-                length += value.length;
+                length += value.length;onBytes?.(length);
                 if (length > limit) {
                     // A teed clone must not wait for its sibling stream to be consumed.
                     void reader.cancel().catch(() => {});
@@ -140,7 +152,7 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
     const bindings=new Map(),opening=new Map(),reading=new Map(),inventories=new Map(),externalAttempts=new Map(),preparations=new Map(),metrics={hits:0,misses:0,bytes:0};
     // A bounded, in-memory journal for actual MVU requests. Never infer a hit
     // from outer ServiceWorker timing; inspect this worker's own fetch timing.
-    const mvuLoads = [], mvuActive = new Map();
+    const mvuLoads = [], mvuActive = new Map(), mvuPending = new Map();
     function mvuTrace(event) {
         const request = event.request, url = new URL(request.url);
         const cdn = /^(?:cdn|testingcf|fastly|gcore)\.jsdelivr\.net$/.test(url.hostname)
@@ -311,7 +323,7 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
             return { url: url.href, sources, truncated: entry.truncated === true };
         }).filter(Boolean);
         const plan = await getBinding(id);currentGeneration(generation);
-        if (!plan?.enabled || (!plan.external && !plan.characterResources)) return;
+        if (!plan?.enabled || (!plan.external && !plan.characterResources && !plan.mvu)) return;
         const write = storageWrites.catch(() => {}).then(async () => {
             currentGeneration(generation);const data = await inventory(plan, generation);
             for (const entry of normalized) {
@@ -791,7 +803,7 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
         retirement=Promise.allSettled([unregister,clearBodies()]);
         return retirement;
     }
-    const tierEnabled = (plan, tier) => tier === 'immutable' ? plan.external === true : plan.characterResources === true;
+    const tierEnabled = (plan, tier) => tier === 'mvu' ? plan.mvu === true : tier === 'immutable' ? plan.external === true : plan.characterResources === true;
     function externalTier(response, candidate, plan, freshness) {
         if (tierEnabled(plan, 'immutable') && candidate.immutable && freshness.immutable) return 'immutable';
         if (tierEnabled(plan, 'character') && matchesExternalType(response, candidate.kind)) return 'character';
@@ -846,7 +858,7 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
             const variant = `${candidate.credentials}:${candidate.kind}`;
             let changed = false;
             for (const address of [...(data.sources.get(candidate.url) || [])]) {
-                if (![variant, 'compat:' + candidate.compatibilityVariant].includes(externalRecord(address)?.variant)) continue;
+                if (![variant, 'compat:' + candidate.compatibilityVariant, ...(mvuUrl(candidate.url) ? ['mvu'] : [])].includes(externalRecord(address)?.variant)) continue;
                 await removeEntry(data, address);
                 changed = true;
             }
@@ -1001,7 +1013,7 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
                 bodyGeneration = data.state.generation;
                 for (const address of data.sources.get(candidate.url) || []) {
                     const record = externalRecord(address), storedAt = data.state.storedAt[address];
-                    if (!record || candidate.credentials !== record.credentials || candidate.kind !== record.kind || storedAt == null) continue;
+                    if (!record || record.tier === 'mvu' || candidate.credentials !== record.credentials || candidate.kind !== record.kind || storedAt == null) continue;
                     if (now() >= Math.min(record.expiresAt, storedAt + policy.ttlMs)) continue;
                     if (record.compatibility) {
                         if (!plan.characterResources || record.variant !== 'compat:' + candidate.compatibilityVariant) continue;
@@ -1040,10 +1052,118 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
             return response;
         } finally { if (!storageTask) attempt.finish(); }
     }
+    // MVU responses keep their native URL and CORS type, including relative imports.
+    // An explicit MVU opt-in permits a bounded local TTL when freshness headers are
+    // hidden, but never overrides a readable origin prohibition or request bypass.
+    function mvuExpiry(response, url, receivedAt) {
+        if (response.status !== 200 || response.type !== 'cors' || response.redirected || response.url !== url || !matchesExternalType(response,'script')) return null;
+        const headers = response.headers, control = headers.get('cache-control') || '';
+        if (/(?:^|,)\s*(?:private|no-store|no-cache)(?:\s*(?:=|,|$))/i.test(control)) return null;
+        if ((headers.get('vary') || '').split(',').some(value=>value.trim() && value.trim().toLowerCase() !== 'accept-encoding')) return null;
+        const ages = control.split(',').map(value=>value.trim()).filter(value=>/^max-age\s*=/i.test(value));
+        if (!ages.length) return receivedAt + 86400000;
+        const age = headers.get('age') || '0', match = ages.length === 1 && /^max-age\s*=\s*(\d+)$/i.exec(ages[0]);
+        if (!match || !/^\d+$/.test(age)) return null;
+        const date = headers.get('date'), apparentAge = date ? Math.max(0,receivedAt-Date.parse(date)) : 0;
+        const expiresAt = receivedAt + Number(match[1])*1000 - Math.max(Number(age)*1000,apparentAge);
+        return Number.isSafeInteger(expiresAt) && expiresAt > receivedAt ? expiresAt : null;
+    }
+    async function mvuResource(plan,url,{request,force=false,trace,generation=epoch,expectedMutation,clientId,byteBudget=8*1024*1024,operationSignal}={}) {
+        operationSignal?.throwIfAborted();
+        const data = await inventory(plan,generation), mutation = data.state.generation;
+        if (expectedMutation !== undefined && mutation !== expectedMutation) throw new Error('缓存已被其他操作修改，该批更新已停止');
+        const policy = policyFor(data.state,descriptor(url));
+        if (policy.behavior === 'network-only') throw new Error('该项目策略为不保留缓存');
+        let previous;
+        for (const address of data.sources.get(url) || []) {
+            const record = externalRecord(address), storedAt = data.state.storedAt[address];
+            if (record?.tier !== 'mvu' || storedAt == null) continue;
+            const stored = await data.cache.match(address);currentGeneration(generation);
+            if (data.state.generation !== mutation) throw new Error('缓存已被其他操作修改，该批更新已停止');
+            if (!stored) continue;
+            previous = stored;
+            if (!force && now() < Math.min(record.expiresAt,storedAt+policy.ttlMs)) {
+                metrics.hits++;if (trace) trace.cached=true;
+                return {response:stored,stored:true,cacheHit:true,bytes:data.entries.get(address),receivedBytes:0};
+            }
+        }
+        const pendingKey = JSON.stringify([generation,plan.namespace,url,mutation]);
+        const pending = mvuPending.get(pendingKey);
+        if (pending) {
+            // A full-download request cannot be satisfied by an earlier automatic
+            // read. Native callers recheck storage after a shared warmup finishes;
+            // a cancelled/failed warmup must never cancel the author's own request.
+            if (request || (force && !pending.force)) {
+                await pending.task.catch(()=>{});
+                return mvuResource(plan,url,{request,force,trace,generation,expectedMutation,clientId,byteBudget,operationSignal});
+            }
+            const result = await pending.task;currentGeneration(generation);
+            return {...result,response:result.response.clone()};
+        }
+        const candidate = {url,credentials:'omit',kind:'script'}, attempt = trackExternal(plan,candidate);
+        const controller = request ? null : new AbortController();
+        const abort = ()=>controller?.abort();
+        operationSignal?.addEventListener('abort',abort,{once:true});
+        if (operationSignal?.aborted) abort();
+        const timeout = controller ? timing.setTimeout(abort,15000) : null;
+        if (controller) backgroundControllers.add(controller);
+        backgroundOwners.set(pendingKey,{clientId,attempt,controller});
+        const task = (async()=>{
+            metrics.misses++;
+            const input = request || new Request(url,{mode:'cors',credentials:'omit',cache:force?'reload':'no-cache',priority:'low',signal:controller.signal});
+            let response, receivedBytes=0;
+            try { response = trace ? await trace.fetch(input) : await fetchImpl(input); }
+            catch (error) { error.mvuFetchStarted=true;throw error; }
+            try {
+                currentGeneration(generation);
+                const expiresAt = mvuExpiry(response,url,now());
+                if (!expiresAt) {
+                    await invalidateExternal(plan,candidate,generation);
+                    return {response,stored:false,cacheHit:false,bytes:0,receivedBytes:0};
+                }
+                const bytes = await boundedBody(response.clone(),Math.min(8*1024*1024,byteBudget),{onBytes:value=>{receivedBytes=value;}});
+                let changed = false;
+                if (previous) {
+                    const before = await boundedBody(previous,8*1024*1024);
+                    changed = before.length !== bytes.length || before.some((value,index)=>value !== bytes[index]);
+                }
+                if (changed) await notifyExternal(plan,candidate,'changed',generation,'updating');
+                let stored;
+                try {
+                    stored = bytes.length > 0 && await put(plan,{url,revision:`external-v2:mvu:omit:script:${expiresAt}`,bytes:bytes.length},response.clone(),generation,mutation,attempt);
+                } catch (error) {
+                    if (changed) await notifyExternal(plan,candidate,'changed',generation,'failed');
+                    throw error;
+                }
+                if (changed) await notifyExternal(plan,candidate,'changed',generation,stored?'updated':'failed');
+                return {response,stored,cacheHit:false,bytes:bytes.length,receivedBytes};
+            } catch (error) {
+                // Storage is optional for native requests: preserve the successful
+                // response instead of retrying it or failing the author's import.
+                if (request) return {response,stored:false,cacheHit:false,bytes:0,receivedBytes};
+                controller.abort();
+                if (response.body) void response.body.cancel().catch(()=>{});
+                error.receivedBytes=receivedBytes;throw error;
+            }
+        })().finally(()=>{
+            operationSignal?.removeEventListener('abort',abort);timing.clearTimeout(timeout);if (controller) backgroundControllers.delete(controller);
+            backgroundOwners.delete(pendingKey);attempt.finish();mvuPending.delete(pendingKey);
+        });
+        mvuPending.set(pendingKey,{task,force});
+        const result = await task;currentGeneration(generation);
+        return {...result,response:result.response.clone()};
+    }
+
     async function refreshExternal(url, plan, data, generation, expectedMutation) {
         const records = [...(data.sources.get(url) || [])].map(address => [address, externalRecord(address)])
             .filter(([, record]) => record && (tierEnabled(plan, record.tier) || (record.tier === 'immutable' && plan.characterResources && CHARACTER_KINDS.has(record.kind))));
         if (!records.length) throw new Error('缓存未保存');
+        if (records.some(([,record])=>record.tier === 'mvu')) {
+            const result = await mvuResource(plan,url,{force:true,generation,expectedMutation});
+            if (result.response.body) void result.response.body.cancel().catch(()=>{});
+            if (!result.stored) throw new Error('MVU 资源未保存到插件缓存');
+            return true;
+        }
         let reload = false;
         for (const [address, record] of records) {
             currentGeneration(generation);
@@ -1106,6 +1226,18 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
             return new Response('Resource cache identity could not be confirmed; refresh SillyTavern',{status:error.status||503});
         }
         if(generation!==epoch||!plan?.enabled)return network(request);
+        if (!local && plan.mvu && mvuUrl(request.url) && request.destination === 'script' && !candidate.opaque) {
+            if (request.cache !== 'default' || candidate.revalidate) {
+                const response = await network(request);
+                // Explicit reloads supersede the warmed representation even when
+                // general external caching is off, fencing older in-flight writes.
+                try { await invalidateExternal(plan,{url:request.url,credentials:'omit',kind:'script'},generation); }
+                catch { metrics.storageFailures=(metrics.storageFailures||0)+1; }
+                return response;
+            }
+            try { return (await mvuResource(plan,request.url,{request,trace,generation,clientId:event.clientId})).response; }
+            catch (error) { if (error.mvuFetchStarted) throw error;return network(request); }
+        }
         if(!local)return external(request,plan,event,candidate,generation,trace);
         const item=assetMap(plan).get(url.pathname);if(!item)return network(request);
         if((plan.networkOnly||[]).includes(item.url))return network(request);
@@ -1163,10 +1295,12 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
         const generation=epoch;
         const id=event.source?.id,port=event.ports?.[0];if(!id)return;
         const {type,urls=[]}=event.data||{};
-        // Register cancellable ownership before client validation or binding can
-        // yield. A concurrent dispose/suspend must see even a not-yet-started job.
-        const preparation=type==='tavern-sprint-assets-prepare'?{invalidated:false}:null;
+        // Register both background owners before client validation or binding.
+        const preparation=['tavern-sprint-assets-prepare','tavern-sprint-mvu-prepare'].includes(type)
+            ? {invalidated:false,controller:type==='tavern-sprint-mvu-prepare'?new AbortController():null} : null;
         if(preparation){if(!preparations.has(id))preparations.set(id,new Set());preparations.get(id).add(preparation);}
+        if (preparation?.controller && port) port.onmessage=event=>{if(event.data?.cancel===true){preparation.invalidated=true;preparation.controller.abort();}};
+
         try {
             if(!await validClient(id))return;
             currentGeneration(generation);
@@ -1182,7 +1316,7 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
             if(type==='tavern-sprint-assets-manage'){const result=await management(id,event.data,generation,value=>{if(generation===epoch)port?.postMessage({type:'tavern-sprint-assets-progress',...value});});currentGeneration(generation);port?.postMessage({ok:true,managementVersion:1,...result});return;}
             if(type==='tavern-sprint-assets-clear'){const result=await management(id,{action:'remove',target:{level:'default'}},generation);currentGeneration(generation);port?.postMessage({ok:true,...result});return;}
             if(type==='tavern-sprint-assets-dispose' || type==='tavern-sprint-consent-suspend'){
-                for(const preparation of preparations.get(id)||[])preparation.invalidated=true;
+                for(const preparation of preparations.get(id)||[]){preparation.invalidated=true;preparation.controller?.abort();}
                 if(type==='tavern-sprint-consent-suspend') missingPages.add(id);
                 for (const owner of backgroundOwners.values()) if (owner.clientId === id) { owner.attempt.invalidated=true;owner.controller?.abort(); }
                 for (const [key,value] of compatibilityRequests) if (value.clientId === id) compatibilityRequests.delete(key);
@@ -1199,6 +1333,15 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
             if(type==='tavern-sprint-assets-sources'){await recordSources(id,event.data.entries,generation);currentGeneration(generation);port?.postMessage({ok:true});return;}
             const plan=await getBinding(id);
             if(generation!==epoch)throw new Error('Asset cache identity changed');
+            if (type === 'tavern-sprint-mvu-prepare') {
+                const url = mvuUrl(event.data.url), byteBudget=event.data.byteBudget ?? 8*1024*1024;
+                if (!Number.isInteger(byteBudget) || byteBudget <= 0 || byteBudget > 16*1024*1024) throw new Error('无效的 MVU 预热预算');
+                if (!plan?.enabled || !plan.mvu || !url || !['auto','reload'].includes(event.data.refreshMode || 'auto')) throw new Error('MVU 插件缓存未启用或地址不受支持');
+                const result = await mvuResource(plan,url,{force:event.data.refreshMode==='reload',generation,clientId:id,byteBudget,operationSignal:preparation.controller.signal});
+                if (result.response.body) void result.response.body.cancel().catch(()=>{});
+                if (!result.stored) throw Object.assign(new Error('MVU 资源未保存到插件缓存'),{receivedBytes:result.receivedBytes});
+                port?.postMessage({ok:true,stored:true,bytes:result.bytes,receivedBytes:result.receivedBytes,cacheHit:result.cacheHit});return;
+            }
             if(type==='tavern-sprint-assets-prepare' && plan?.enabled) {
                 const requested=new Set(urls.slice(0,2048)),queue=plan.assets.filter(item=>requested.has(item.url));
                 const worker=async()=>{while(queue.length&&!preparation.invalidated){try{await body(plan,queue.shift(),{generation,attempt:preparation});}catch{}}};
@@ -1206,9 +1349,14 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
             }
             const data=plan?await inventory(plan,generation):null;
             currentGeneration(generation);
-            port?.postMessage({ok:true,sourceTracking:Boolean(plan?.external || plan?.characterResources),enabled:plan?.enabled,...metrics,bytes:data?[...data.entries.values()].reduce((sum,bytes)=>sum+bytes,0):0});
-        }catch(error){port?.postMessage({ok:false,error:generation!==epoch?'用户身份已变化，请刷新页面后重试':error.message});}
-        finally{if(preparation){const pending=preparations.get(id);pending?.delete(preparation);if(!pending?.size)preparations.delete(id);}}
+
+            port?.postMessage({ok:true,mvuCacheVersion:1,sourceTracking:Boolean(plan?.external || plan?.characterResources || plan?.mvu),enabled:plan?.enabled,...metrics,bytes:data?[...data.entries.values()].reduce((sum,bytes)=>sum+bytes,0):0});
+        }catch(error){port?.postMessage({ok:false,...(Number.isFinite(error.receivedBytes)?{receivedBytes:error.receivedBytes}:{}),error:generation!==epoch?'用户身份已变化，请刷新页面后重试':error.message});}
+        finally {
+            if (preparation?.controller && port) port.onmessage=null;
+            if(preparation){const pending=preparations.get(id);pending?.delete(preparation);if(!pending?.size)preparations.delete(id);}
+        }
+
     }
     return {handle,message,refresh,invalidate,metrics};
 }

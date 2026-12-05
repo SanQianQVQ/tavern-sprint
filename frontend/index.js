@@ -7,6 +7,7 @@ import { createCdnPanel } from './cdn-panel.js';
 import { createDiagnostics } from './diagnostics.js';
 import { cacheCapability } from './cache-capabilities.js';
 import { applyStartupOwnership, reconcileCharacterOwnership, reconcileSettingsOwnership, settingsOwnershipTarget } from './startup.js';
+import { installAssetCache } from './asset-cache.js';
 import { createConnectionMonitor } from './connection.js';
 import { ASSET_CACHE_FEATURES, FEATURES, defaultProviders } from '../shared/features.js';
 import { normalizeProviders, providerOptions, featureStatus, statusTone } from './config.js';
@@ -52,6 +53,7 @@ let cacheManager, cachePanel, cdnPanel;
 let saving = false;
 let preloadMetrics;
 let capabilities = readCapabilities();
+if (server && providers.mvuPreload === 'tavern') installAssetCache();
 let runtime = installRuntime({ providers, capabilities, registry, configurationWrites: true, mvuRefreshMode: bootMvuRefreshMode });
 function watchManagementIdentity() {
     runtime.configurationSignal.addEventListener('abort', () => { if (!replacingRuntime) { managementLifetime.abort(); cacheManager?.dispose(); } }, { once:true });
@@ -355,13 +357,13 @@ function renderControls() {
                 const refreshRow = document.createElement('div'); refreshRow.className = 'ts-feature';
                 const refreshLabel = document.createElement('label'); refreshLabel.htmlFor = 'ts-mvu-refresh-mode'; i18n.bindText(refreshLabel, () => t('MVU 启动刷新'));
                 const refresh = document.createElement('select'); refresh.id = refreshLabel.htmlFor; refresh.className = 'text_pole';
-                for (const [value, text] of [['auto', '自动（遵循 HTTP 缓存）'], ['reload', '每次启动完整下载']]) {
+                for (const [value, text] of [['auto', '自动（到期更新）'], ['reload', '每次启动完整下载']]) {
                     const option = document.createElement('option'); option.value = value; i18n.bindText(option, () => t(text)); refresh.append(option);
                 }
                 refresh.value = draftMvuRefreshMode;
                 const refreshStatus = document.createElement('span'); refreshStatus.id = 'ts-mvu-refresh-status'; refreshStatus.className = 'ts-feature-status'; refreshStatus.dataset.tone = 'warning';
                 const refreshHelp = document.createElement('small'); refreshHelp.id = 'ts-mvu-refresh-help'; refreshHelp.className = 'ts-feature-help';
-                i18n.bindText(refreshHelp, () => t('自动复用有效 HTTP 缓存，过期时由浏览器校验；完整下载会增加流量。仅在 MVU 预热启用时生效，保存并刷新后应用。'));
+                i18n.bindText(refreshHelp, () => t('有效期内复用插件缓存，到期校验更新；可在缓存资源中调整期限、立即更新或清理。完整下载模式每次启动重新获取。'));
                 refresh.setAttribute('aria-describedby', refreshHelp.id);
                 refresh.addEventListener('change', () => { draftMvuRefreshMode = refresh.value; updateStatuses(); });
                 const description = document.createElement('div'); description.className = 'ts-feature-description'; description.hidden = true;
