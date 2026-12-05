@@ -163,3 +163,35 @@ test('a failed deployment preparation can be retried by the same native administ
     assert.equal(calls,1);assert.equal(state.activation.state,'restart-required');
     await assert.rejects(acceptDeployment({state:{...state,isAdmin:false},context:{},fetchImpl:()=>assert.fail('non-admin request')}));
 });
+
+test('server installation does not treat frontend-only receipt as server account or deployment consent',async()=>{
+    const {readConsent}=await load();
+    const context={extensionSettings:{tavernSprint:{consent:{version:TERMS_VERSION,accepted:true,acceptedAt:new Date().toISOString()}}}};
+    const state=await readConsent({context,fetchImpl:async()=>Response.json({...accepted,accepted:false,deploymentAccepted:false})});
+    assert.equal(state.mode,'server');assert.equal(state.accepted,false);assert.equal(state.deploymentAccepted,false);
+});
+
+test('consent dialog displays activation failure detail as text and clears it after successful retry',async()=>{
+    const {createConsentUi}=await import('../frontend/consent-ui.js');
+    const dom=new JSDOM('<body></body>'),{document}=dom.window;
+    const reason='UPDATE_LOCK_BUSY: <img src=x onerror=alert(1)>';
+    const ui=createConsentUi({document,i18n:{t:value=>value,direction:'ltr',locale:'zh-CN'},onAccept:async()=>({...accepted,isAdmin:true,activation:{state:'failed',reason}})});
+    ui.open();document.querySelector('.ts-consent-check').click();document.querySelector('.ts-consent-accept').click();
+    await new Promise(resolve=>setImmediate(resolve));
+    const detail=document.querySelector('.ts-consent-reason');
+    assert.equal(detail?.textContent,reason);assert.equal(detail.hidden,false);assert.equal(detail.querySelector('img'),null);
+    assert.equal(document.querySelector('.ts-consent-deployment-retry').hidden,false);
+    ui.setState({confirmed:true,reloadRequired:true});assert.equal(detail.hidden,true);assert.equal(detail.textContent,'');
+    dom.window.close();
+});
+
+test('startup shows the returned activation reason without requiring another agreement',async()=>{
+    const {bootConsent}=await import('../frontend/consent-bootstrap.js');const {createI18n}=await import('../frontend/i18n.js');
+    const dom=new JSDOM('<body></body>',{url:'https://st.test/'}),w=dom.window;
+    w[Symbol.for('tavernSprint.i18n')]=createI18n({globals:w,loadLocale:async()=>({})});
+    w.SillyTavern={getContext:()=>({extensionSettings:{}})};w.fetch=async()=>Response.json({});
+    await bootConsent({globals:w,read:async()=>({...accepted,mode:'server',isAdmin:true,activation:{state:'failed',reason:'EACCES: /host/source.js'}}),suspend:async()=>({reloadRequired:false}),activate:()=>assert.fail('must remain disabled')});
+    assert.equal(w.document.querySelector('.ts-consent-reason')?.textContent,'EACCES: /host/source.js');
+    assert.equal(w.document.querySelector('.ts-consent-accept').hidden,true);
+    dom.window.close();
+});

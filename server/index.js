@@ -55,7 +55,7 @@ export const info = {id:'tavern-sprint', name:'TavernSprint', description:'é…’é¦
 let activeService;
 let activeUpdates;
 let ownedRuntimeLease;
-const PLUGIN_VERSION = '0.1.17';
+const PLUGIN_VERSION = '0.1.18';
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const assetNames = ['frontend/i18n.js', ...['en','zh-CN','zh-TW','hi','es','ar','fr','bn','pt','id','ur','ru'].map(locale => `frontend/locales/${locale}.json`), 'frontend/workbench.js','frontend/cache-panel.js','frontend/cdn-panel.js','frontend/diagnostics.js','frontend/cache-manager.js','frontend/cache-policy.js','frontend/mvu-preload.js','shared/cdn.js','frontend/cache-capabilities.js','frontend/asset-cache.js','frontend/resource-provenance.js','frontend/private-data.js','frontend/private-store.js','frontend/early.js','frontend/startup-parallel.js','frontend/runtime.js','frontend/transport.js','frontend/config.js','frontend/startup.js','frontend/character-catalog.js','frontend/character-background.js','frontend/character-search.js','frontend/entity-catalog.js','frontend/preset-catalog.js','frontend/quick-reply-catalog.js','frontend/baibai-sortable-cleanup.js','shared/features.js'];
 function badRequest(message) { return Object.assign(new Error(message), {status:400}); }
@@ -420,21 +420,7 @@ export async function init(router) {
         if (service) return res.json(await consentStatus(req.user));
         preparation ||= (async () => {
             await consent.acceptForDeployment(req.user, req.body);
-            try {
-                await ensureUpdateDirectory(root);
-                if (!hasRuntimeUpdateLease(root)) {
-                    ownedRuntimeLease = acquireUpdateLock(root);
-                    ownedRuntimeLease.record('runtime.json');
-                }
-                const outcomes = await prepareStartup(root);
-                if (!outcomes.prepared) {
-                    const failures = Object.values(outcomes).filter(value => value && typeof value === 'object' && (value.failureKind === 'error' || value === outcomes.updates && !value.supported));
-                    activation = {state:'failed', requiresRestart:false, reason:failures.map(value => value.reason).filter(Boolean).join('; ') || 'DEPLOYMENT_PREPARATION_FAILED'};
-                    return;
-                }
-                await startService();
-            } catch (error) { activation = {state:'failed', requiresRestart:false, reason:error.code || error.message}; }
-            finally { if (!service) { ownedRuntimeLease?.release(); ownedRuntimeLease = null; } }
+            await prepareService();
         })();
         try { await preparation; } finally { preparation = null; }
         res.json(await consentStatus(req.user));
@@ -464,6 +450,29 @@ export async function init(router) {
         catch (error) { res.status(error.status || 500).json({code:error.code || 'CONSENT_CHECK_FAILED'}); }
     });
     if (startPreparedService) await startService();
+    // A prior confirmation may have saved consent before preparation failed.
+    // Recover only under a real lease registered by the current startup runner.
+    else if (deployed && hasRuntimeUpdateLease(root)) await prepareService();
+    async function prepareService() {
+        try {
+            await ensureUpdateDirectory(root);
+            if (!hasRuntimeUpdateLease(root)) {
+                ownedRuntimeLease = acquireUpdateLock(root);
+                ownedRuntimeLease.record('runtime.json');
+            }
+            const outcomes = await prepareStartup(root);
+            if (!outcomes.prepared) {
+                const failures = Object.values(outcomes).filter(value => value && typeof value === 'object' && (value.failureKind === 'error' || value === outcomes.updates && !value.supported));
+                activation = {state:'failed', requiresRestart:false, reason:failures.map(value => value.reason).filter(Boolean).join('; ') || 'DEPLOYMENT_PREPARATION_FAILED'};
+                return;
+            }
+            await startService();
+        } catch (error) {
+            activation = {state:'failed', requiresRestart:false, reason:error.code ? `${error.code}: ${error.message}` : error.message};
+        } finally {
+            if (!service) { ownedRuntimeLease?.release(); ownedRuntimeLease = null; }
+        }
+    }
     async function startService() {
         // Normal startup retains the external bootstrap lease, including published
         // runners without the in-process registry. Live activation acquires above.
