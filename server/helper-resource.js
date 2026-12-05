@@ -4,7 +4,8 @@ import { createRequire } from 'node:module';
 import { adaptHelperEvents, HELPER_EVENT_ADAPTER_VERSION } from './helper-event-adapter.js';
 import { adaptHelperHtml, HELPER_HTML_ADAPTER_VERSION } from './helper-html-adapter.js';
 import { safeFile } from './graph.js';
-import { helperResourcePatchStatus } from './helper-resource-patch.js';
+import { helperResourcePatchStatus, HELPER_RESOURCE_PATCH_FILES } from './helper-resource-patch.js';
+import { CapabilityCache } from './capability-cache.js';
 
 const PREFIX='/scripts/extensions/third-party/';
 const LIMIT=8*1024*1024, CACHE_LIMIT=16*1024*1024;
@@ -24,7 +25,7 @@ async function readManifest(manifestFile) {
 function isHelperManifest(manifest) {
     return manifest.js==='dist/index.js'&&manifest.homePage==='https://github.com/N0VI028/JS-Slash-Runner';
 }
-async function manifestFor(file) {
+async function manifestFor(file,readManifest) {
     if(!candidate(file))return null;
     const record=await readManifest(path.resolve(path.dirname(file),'../manifest.json'));
     if(!record||!isHelperManifest(record.manifest))return null;
@@ -43,6 +44,28 @@ export function adaptHelperEntry(source) {
 export async function createHelperResourceService(root,{globals=globalThis,userExtensionsEnabled=()=>false}={}) {
     root=path.resolve(root);
     const cached=new Map(),inflight=new Map(),adapterLoadedAt=Date.now();let cacheBytes=0,closed=false;
+    const manifests=new Map(),manifestJobs=new Map(),scans=new Map();
+    const patchStatus=new CapabilityCache(HELPER_RESOURCE_PATCH_FILES.map(file=>path.join(root,file)),()=>helperResourcePatchStatus(root));
+    // Validate metadata on demand, including negative parses. No watcher event is
+    // needed to notice an in-place edit, atomic replacement, or permission change.
+    async function cachedManifest(file) {
+        let stat;
+        try {stat=await fs.lstat(file,{bigint:true});}
+        catch(error){if(['ENOENT','ENOTDIR'].includes(error.code)){manifests.delete(file);return null;}throw error;}
+        const key=helperSourceRevision(stat);
+        const existing=manifests.get(file);if(existing?.key===key)return existing.value;
+        const jobKey=`${file}\0${key}`;if(manifestJobs.has(jobKey))return manifestJobs.get(jobKey);
+        const job=(async()=>{
+            const value=await readManifest(file);
+            if(helperSourceRevision(await fs.lstat(file,{bigint:true}))!==key)throw changed();
+            if(!closed){
+                if(manifests.size>=1024)manifests.delete(manifests.keys().next().value);
+                manifests.set(file,{key,value});
+            }
+            return value;
+        })().finally(()=>manifestJobs.delete(jobKey));
+        manifestJobs.set(jobKey,job);return job;
+    }
     let nativeSend;
     try {nativeSend=createRequire(path.join(root,'package.json'))('send');}
     catch(error){if(error.code!=='MODULE_NOT_FOUND')throw error;}
@@ -59,7 +82,7 @@ export async function createHelperResourceService(root,{globals=globalThis,userE
     async function read(file,{stat,body}={}) {
         if(closed)throw Object.assign(Error('Helper resource service is closed'),{status:503});
         if(!canSend||!loaded())return null;
-        const manifest=await manifestFor(file);if(!manifest)return null;
+        const manifest=await manifestFor(file,cachedManifest);if(!manifest)return null;
         const current=await fs.stat(file,{bigint:true});
         if(stat&&helperSourceRevision(stat)!==helperSourceRevision(current))throw changed();
         stat=current;
@@ -135,36 +158,66 @@ export async function createHelperResourceService(root,{globals=globalThis,userE
         };
         stream.pipe(res);return true;
     }
-    async function status(user,{disabledExtensions=[],feature='helperEvents'}={}) {
-        const installed=await helperResourcePatchStatus(root);
-        if(!installed.supported)return {...installed,entries:[]};
-        const ready=loaded();
-        if(!ready||!canSend)return {supported:false,requiresRestart:!ready,reason:!ready?'酒馆助手资源入口尚未在本进程载入，请重启酒馆':'原生静态文件发送接口不兼容',entries:[]};
-        if(!user)return {supported:true,reason:'',scope:'native-route',entries:[]};
-        const publicRoot=path.join(root,'public/scripts/extensions/third-party'), directories=[publicRoot];
-        if(await userExtensionsEnabled(user))directories.push(user.directories.extensions);
-        const seen=new Set(),entries=[];
-        for(const directory of directories){
-            let folders;try{folders=await fs.readdir(directory,{withFileTypes:true});}catch(error){if(error.code==='ENOENT')continue;throw error;}
-            for(const folder of folders){
-                if(!folder.isDirectory()||seen.has(folder.name))continue;
-                if(disabledExtensions.includes(`third-party/${folder.name}`))continue;
-                const manifestFile=await safeFile(directory,`${folder.name}/manifest.json`);if(!manifestFile)continue;
-                const record=await readManifest(manifestFile);if(!record)continue;
-                seen.add(folder.name);
-                const {manifest}=record;
-                if(!isHelperManifest(manifest))continue;
-                const relative=`${folder.name}/dist/index.js`;
-                const file=await safeFile(publicRoot,relative)||(await userExtensionsEnabled(user)?await safeFile(user.directories.extensions,relative):null);
-                const value=file?await metadata(file):null;
-                const capability=value?.features?.[feature];
-                entries.push({extension:`third-party/${folder.name}`,version:manifest.version,supported:capability?.supported===true,reason:capability?capability.reason:value?value.reason:(!file?'酒馆助手入口文件不存在':'酒馆助手入口身份不匹配')});
+    async function discover(user,disabledExtensions) {
+        const publicRoot=path.join(root,'public/scripts/extensions/third-party');
+        const privateEnabled=await userExtensionsEnabled(user);
+        const directories=privateEnabled?[publicRoot,user.directories.extensions]:[publicRoot];
+        const key=JSON.stringify([path.resolve(user.directories.root),directories, [...disabledExtensions].sort()]);
+        if(scans.has(key))return scans.get(key);
+        const job=(async()=>{
+            const seen=new Set(),entries=[];
+            for(const directory of directories){
+                let folders;try{folders=await fs.readdir(directory,{withFileTypes:true});}catch(error){if(error.code==='ENOENT')continue;throw error;}
+                const records=await Promise.all(folders.filter(folder=>folder.isDirectory()&&!seen.has(folder.name)&&!disabledExtensions.includes(`third-party/${folder.name}`)).map(async folder=>{
+                    // Resolve the current path before consulting cached contents;
+                    // a cached manifest must never bypass symlink containment.
+                    const file=await safeFile(directory,`${folder.name}/manifest.json`);
+                    return {name:folder.name,record:file?await cachedManifest(file):null};
+                }));
+                for(const {name,record} of records){
+                    if(!record)continue;
+                    seen.add(name);
+                    const {manifest}=record;
+                    if(!isHelperManifest(manifest))continue;
+                    const relative=`${name}/dist/index.js`;
+                    const file=await safeFile(publicRoot,relative)||(privateEnabled?await safeFile(user.directories.extensions,relative):null);
+                    const value=file?await metadata(file):null;
+                    entries.push({extension:`third-party/${name}`,version:manifest.version,features:value?.features,
+                        reason:value?value.reason:(!file?'酒馆助手入口文件不存在':'酒馆助手入口身份不匹配')});
+                }
             }
-        }
-        const supported=entries.length>0&&entries.every(entry=>entry.supported);
-        return {supported,reason:supported?'':entries.find(entry=>!entry.supported)?.reason||'当前用户未安装可适配的酒馆助手',entries};
+            return entries;
+        })().finally(()=>scans.delete(key));
+        scans.set(key,job);return job;
     }
-    const service={metadata,read,send,public:publicMiddleware,status,dispose(){closed=true;cached.clear();cacheBytes=0;if(globals.__tavernSprintHelperResource===service)delete globals.__tavernSprintHelperResource;}};
+    async function capabilities(user,{disabledExtensions=[],features=['helperEvents','helperHtml']}={}) {
+        if(closed)throw Object.assign(Error('Helper resource service is closed'),{status:503});
+        const result=Object.fromEntries(['helperEvents','helperHtml'].map(feature=>[feature,{supported:null,checked:false,reason:'尚未检测',entries:[]}]));
+        if(!features.length)return result;
+        // Preserve the patch adapter's unavailable result for unreadable host paths.
+        const installed=await patchStatus.get().catch(()=>helperResourcePatchStatus(root));
+        const ready=loaded();
+        const unavailable=!installed.supported?installed:!ready||!canSend
+            ?{supported:false,requiresRestart:!ready,reason:!ready?'酒馆助手资源入口尚未在本进程载入，请重启酒馆':'原生静态文件发送接口不兼容'}:null;
+        if(unavailable||!user){
+            for(const feature of features)result[feature]={...(unavailable||{supported:true,reason:'',scope:'native-route'}),checked:true,entries:[]};
+            return result;
+        }
+        const discovered=await discover(user,disabledExtensions);
+        for(const feature of features){
+            const entries=discovered.map(entry=>{
+                const capability=entry.features?.[feature];
+                return {extension:entry.extension,version:entry.version,supported:capability?.supported===true,reason:capability?capability.reason:entry.reason};
+            });
+            const supported=entries.length>0&&entries.every(entry=>entry.supported);
+            result[feature]={supported,checked:true,reason:supported?'':entries.find(entry=>!entry.supported)?.reason||'当前用户未安装可适配的酒馆助手',entries};
+        }
+        return result;
+    }
+    async function status(user,{disabledExtensions=[],feature='helperEvents'}={}) {
+        return (await capabilities(user,{disabledExtensions,features:[feature]}))[feature];
+    }
+    const service={metadata,read,send,public:publicMiddleware,status,capabilities,dispose(){closed=true;cached.clear();manifests.clear();cacheBytes=0;if(globals.__tavernSprintHelperResource===service)delete globals.__tavernSprintHelperResource;}};
     globals.__tavernSprintHelperResource=service;
     return service;
 }

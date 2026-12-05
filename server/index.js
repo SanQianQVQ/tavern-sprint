@@ -307,8 +307,14 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
         const providers = validateConfig(input || previous);
         const current = await status();
         const {capabilities} = current;
-        for (const feature of ['helperEvents', 'helperHtml']) {
-            if (capabilities[feature].supported) capabilities[feature] = await helperResources.status(user, { feature });
+        const helperFeatures=['helperEvents','helperHtml'];
+        const selectedHelpers=helperFeatures.filter(feature=>providers[feature]==='tavern'&&capabilities[feature].supported);
+        const settings=selectedHelpers.length?await readUserJson(user,'settings.json',{}):null;
+        const helperCapabilities=await helperResources.capabilities(user,{
+            features:selectedHelpers,disabledExtensions:settings?.extension_settings?.disabledExtensions||[],
+        });
+        for(const feature of helperFeatures){
+            if(capabilities[feature].supported)capabilities[feature]=helperCapabilities[feature];
         }
         const reasons = {};
         for (const [key, capability] of Object.entries(capabilities)) {
