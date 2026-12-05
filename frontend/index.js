@@ -44,6 +44,7 @@ function readCapabilities(activationSettled = false) {
     return applyStartupOwnership(result, globalThis);
 }
 const bootProviders = { ...providers };
+const bootCore = server?.core || [];
 let activationSettled = false;
 let replacingRuntime = false;
 const managementLifetime = new AbortController();
@@ -681,6 +682,15 @@ const scheduleUpdates = () => {
     })().catch(error => { if (error.name !== 'AbortError') updateMessage(error.message); });
 };
 if (context.eventTypes?.APP_READY) context.eventSource?.once?.(context.eventTypes.APP_READY, () => {
+    // The host replays APP_READY for late listeners. Keep this background fill out
+    // of its awaited event handlers and behind all critical preload downloads.
+    if (bootProviders.assetCache === 'tavern' && bootCore.length) {
+        globalThis.__tavernSprintCoreCacheWarmup = (async () => {
+            await globalThis.__tavernSprintEarly;
+            if (!globalThis.__tavernSprintConsentAccepted) return;
+            await globalThis.__tavernSprintAssetCache?.prepare({ core: bootCore, providers: bootProviders });
+        })().catch(error => console.warn('[TavernSprint] Core cache preparation failed', error));
+    }
     capabilities.mvuPreload = readCapabilities(true).mvuPreload;
     const select = panel.querySelector('select[data-feature="mvuPreload"]');
     const wasDisabled = select.disabled;

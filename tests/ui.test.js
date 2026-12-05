@@ -18,7 +18,7 @@ import { installAssetCache } from '../frontend/asset-cache.js';
 import { createConnectionMonitor } from '../frontend/connection.js';
 import { applyStartupOwnership, reconcileCharacterOwnership, reconcileSettingsOwnership, settingsOwnershipTarget } from '../frontend/startup.js';
 
-async function mount({ indexedDB, frontendVersion = null, serverVersion, language = 'zh-CN', preference, compression, providers = {}, bridge, early = true, fastConfigResponse, requestResponse, nativeSave, nativeAvailable = true, legacyNative = false, appReady = false, extensionSettings = {} } = {}) {
+async function mount({ indexedDB, frontendVersion = null, serverVersion, language = 'zh-CN', preference, compression, providers = {}, bridge, early = true, fastConfigResponse, requestResponse, nativeSave, nativeAvailable = true, legacyNative = false, appReady = false, appReadyAlready = false, core = [], assetRuntime, earlyWork, extensionSettings = {} } = {}) {
     const dom = new JSDOM('<head></head><body><div id="extensions_settings2"></div><div id="chat"></div><div id="character_template"><img></div><div id="user_avatar_template"><img></div><div id="inline_avatar_template"><img></div></body>', {url:'http://localhost/',runScripts:'outside-only'});
     if (bridge && typeof bridge.settingsAccelerationEnabled === 'boolean' && !bridge.setSettingsAccelerationEnabled) bridge.setSettingsAccelerationEnabled = function (enabled) { this.settingsAccelerationEnabled = enabled; if (!enabled) this.lazyThemeLoadingEnabled = false; };
     dom.window.localStorage.setItem('language', language);
@@ -28,10 +28,11 @@ async function mount({ indexedDB, frontendVersion = null, serverVersion, languag
     if (appReady) { w.requestIdleCallback = callback => { idle.push(callback); return idle.length; }; w.cancelIdleCallback = () => {}; }
     Object.assign(w,{Request,Response,Headers,structuredClone,indexedDB,CSS:{supports:()=>true},__baibaokuEarlyBridge:bridge});
     Object.defineProperty(w.HTMLImageElement.prototype,'loading',{configurable:true,value:'eager'});
-    const payload = {version:serverVersion,compression,providers:{...features.defaultProviders(),...providers},baseline:'1.19.1',capabilities:Object.fromEntries(Object.entries(features.FEATURES).filter(([,v])=>v.server).map(([k])=>[k,{supported:true,reason:''}]))};
+    const payload = {version:serverVersion,compression,core,providers:{...features.defaultProviders(),...providers},baseline:'1.19.1',capabilities:Object.fromEntries(Object.entries(features.FEATURES).filter(([,v])=>v.server).map(([k])=>[k,{supported:true,reason:''}]))};
     w.fetch=async (url, options) => { if (url instanceof Request) { options = { method: url.method, headers: Object.fromEntries(url.headers), body: await url.clone().text(), signal: url.signal }; url = new URL(url.url).pathname; } calls.push({url,options}); if (requestResponse) { const result = requestResponse(url, options); if (result) return result; } if (url.endsWith('/updates/status')) return Response.json({policy:{checkEnabled:true,autoUpdate:false},isAdmin:true,server:{currentVersion:'0.1.1'},capabilities:{canCheck:true,canStage:true}}); if (url.endsWith('/updates/policy')) return Response.json({policy:JSON.parse(options.body),isAdmin:true,server:{currentVersion:'0.1.1'},capabilities:{canCheck:true,canStage:true}}); return url.includes('fast-config') && fastConfigResponse ? fastConfigResponse() : Response.json(url.includes('fast-config') ? {ok:true,data:JSON.parse(options.body)} : url.endsWith('/config') && options?.method === 'POST' ? {...payload,providers:JSON.parse(options.body).providers} : url === '/api/settings/save' ? {result:'ok'} : payload); };
     if(early) w.__tavernSprintPlan=Promise.resolve(payload);
-    const context={extensionSettings,eventTypes:{EXTENSION_SETTINGS_LOADED:'settled',...(appReady?{APP_READY:'ready'}:{})},eventSource:{once:(name,callback)=>listeners.set(name,callback)},getRequestHeaders:()=>({'Content-Type':'application/json','X-CSRF-Token':'test'}),saveSettingsDebounced:()=>{}};
+    w.__tavernSprintAssetCache=assetRuntime?{snapshot:()=>({active:true,sourceTracking:false}),...assetRuntime}:undefined;w.__tavernSprintEarly=earlyWork;
+    const context={extensionSettings,eventTypes:{EXTENSION_SETTINGS_LOADED:'settled',...(appReady?{APP_READY:'ready'}:{})},eventSource:{once:(name,callback)=>{listeners.set(name,callback);if(appReadyAlready&&name==='ready')callback();}},getRequestHeaders:()=>({'Content-Type':'application/json','X-CSRF-Token':'test'}),saveSettingsDebounced:()=>{}};
     w.SillyTavern={getContext:()=>context};
     // index.js is reached only after the separate consent bootstrap has verified acceptance.
     w.__tavernSprintConsentAccepted = true;
@@ -991,4 +992,27 @@ test('flat cache save retains page scope and independent CDN drafts across layou
     d.querySelector('#ts-layout').value='flat';d.querySelector('#ts-layout').dispatchEvent(new env.w.Event('change'));await flush();
     assert.equal(origin.value,'https://draft.example.test');assert.equal(d.querySelector('#ts-readCoalescing').value,'tavern');
     env.dispose();
+});
+
+test('core cache fill starts only after APP_READY and completed preloads without blocking the event',async()=>{
+ let release;const earlyWork=new Promise(resolve=>{release=resolve;}),prepared=[];
+ const f=await mount({appReady:true,core:['/script.js'],providers:{assetCache:'tavern'},earlyWork,assetRuntime:{prepare:async value=>prepared.push(value)}});
+ try{
+  assert.equal(prepared.length,0);assert.equal(f.listeners.get('ready')(),undefined);
+  await new Promise(resolve=>setImmediate(resolve));assert.equal(prepared.length,0);
+  release();await f.w.__tavernSprintCoreCacheWarmup;
+  assert.equal(prepared.length,1);assert.deepEqual(prepared[0].core,['/script.js']);
+ }finally{release();f.dispose();}
+});
+test('replayed APP_READY starts late-loaded core cache fill, but disabled or revoked caching does not',async()=>{
+ for(const mode of ['late','disabled','revoked']){
+  let prepared=0;
+  const f=await mount({appReady:true,appReadyAlready:mode==='late',core:['/script.js'],providers:{assetCache:mode==='disabled'?'native':'tavern'},assetRuntime:{prepare:async()=>{prepared++;}}});
+  try{
+   if(mode==='revoked')f.w.__tavernSprintConsentAccepted=false;
+   if(mode!=='late')f.listeners.get('ready')();
+   await f.w.__tavernSprintCoreCacheWarmup;
+   assert.equal(prepared,mode==='late'?1:0);
+  }finally{f.dispose();}
+ }
 });

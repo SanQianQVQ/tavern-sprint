@@ -34,6 +34,7 @@ export function featureStatus({ name, draft, saved, boot, capability = {}, runti
     if (saved !== boot) return { state: 'reload', label: t('已保存 · 待刷新') };
     const external = Object.entries(capability.providerAvailability || {}).find(([, state]) => state.active)?.[0];
     if (external) return { state: 'external', label: t`${t(PROVIDER_LABELS[external])}运行中` };
+    if (capability.checked === false) return { state: 'unchecked', label: t('尚未检测') };
     if (boot !== 'tavern') return { state: 'inactive', label: t('TavernSprint 未接管') };
     if (capability.pending) return { state: 'pending', label: t('等待扩展就绪') };
     if (capability.supported === false) return { state: 'unavailable', label: t('当前不可用') };

@@ -50,7 +50,7 @@ export class ModuleAnalysis {
 }
 export async function extensionEntries(root, user, settings, version) {
     const disabled = new Set(settings.extension_settings?.disabledExtensions || []);
-    const manifests = new Map();
+    const manifests = new Map(), directories = new Map();
     const groups = [
         [path.join(root,'public/scripts/extensions'), ''],
         [path.join(root,'public/scripts/extensions/third-party'), 'third-party/'],
@@ -66,11 +66,11 @@ export async function extensionEntries(root, user, settings, version) {
             if (disabled.has(name) || manifests.has(name)) continue;
             const file = await safeFile(directory, `${folder.name}/manifest.json`);
             if (!file) continue;
-            try { manifests.set(name, JSON.parse(await fs.readFile(file,'utf8'))); }
+            try { manifests.set(name, JSON.parse(await fs.readFile(file,'utf8'))); directories.set(name,path.dirname(file)); }
             catch (error) { if (!(error instanceof SyntaxError)) throw error; }
         }
     }
-    const entries = [], styles = [];
+    const entries = [], styles = [], managementEntries = [];
     const allowed = new Set();
     for (const [name, manifest] of [...manifests].sort((a,b) => (Number(a[1].loading_order) || 0) - (Number(b[1].loading_order) || 0))) {
         // Extras modules and minimum client versions require browser-side negotiation.
@@ -83,8 +83,19 @@ export async function extensionEntries(root, user, settings, version) {
         const url = moduleUrl(`./${manifest.js}`, base);
         if (!url || !new URL(url, ORIGIN).pathname.startsWith(base)) continue;
         allowed.add(name); entries.push(url);
+        // Our consent entry imports management only after fresh authorization.
+        // Preload that known dynamic boundary without executing it, then let the
+        // normal graph walker discover its current static imports at native URLs.
+        if (manifest.js === 'frontend/consent-entry.js') {
+            const packageFile = await safeFile(directories.get(name),'package.json');
+            if (packageFile) {
+                try {
+                    if (JSON.parse(await fs.readFile(packageFile,'utf8')).name === 'tavern-sprint') managementEntries.push(`${base}frontend/index.js`);
+                } catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+            }
+        }
     }
-    return {entries, styles, allowed};
+    return {entries, styles, allowed, managementEntries};
 }
 export async function buildGraph({root, user, entries, allowed, analysis, byteBudget = Infinity, extensionOnly = false}) {
     const queue = [...entries]; const entrySet = new Set(entries); const seen = new Set();
