@@ -6,7 +6,7 @@
   "js": "frontend/consent-entry.js",
   "css": "frontend/style.css",
   "author": "SanQianQVQ",
-  "version": "0.1.21",
+  "version": "0.1.22",
   "homePage": "https://github.com/sanqianqvq/tavern-sprint",
   "auto_update": false
 }

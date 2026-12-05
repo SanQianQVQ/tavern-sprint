@@ -764,5 +764,8 @@
   "加载详情": "Detalles de carga",
   "本阶段 {0} 秒 · 累计 {1} 秒": "Esta etapa: {0} s · Total: {1} s",
   "本次显示 {0} 条 · 历史共 {1} 条": "Esta vista: {0} mensajes · Historial completo: {1}",
-  "待处理": "Pendiente"
+  "待处理": "Pendiente",
+  "缩略图": "Miniaturas",
+  "缩略图本地缓存": "Caché local de miniaturas",
+  "按账号缓存已加载的角色、Persona 和背景缩略图；可设置期限、手动清理，本站换图后自动失效。": "Guarda por cuenta las miniaturas cargadas de personajes, personas y fondos. Permite ajustar la duración y borrarlas; los cambios de imagen en este sitio invalidan la caché."
 }
