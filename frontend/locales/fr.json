@@ -728,5 +728,18 @@
   "自动更新": "Mises à jour automatiques",
   "下载后刷新页面生效。": "Après le téléchargement, actualisez la page pour appliquer.",
   "准备完成后，重启酒馆安装。": "Une fois prêt, redémarrez SillyTavern pour installer.",
-  "不会自动刷新页面或重启酒馆；关闭检测时也会关闭自动下载。": "La page ne sera pas actualisée et SillyTavern ne redémarrera pas automatiquement ; désactiver la recherche de mises à jour désactive aussi les téléchargements automatiques."
+  "不会自动刷新页面或重启酒馆；关闭检测时也会关闭自动下载。": "La page ne sera pas actualisée et SillyTavern ne redémarrera pas automatiquement ; désactiver la recherche de mises à jour désactive aussi les téléchargements automatiques.",
+  "界面布局": "Disposition de l’interface",
+  "卡片布局": "Cartes de modules",
+  "页内平铺": "Déployer cette page",
+  "即时切换，仅保存在当前浏览器；不提交功能设置。": "Le changement est immédiat dans ce navigateur uniquement ; les réglages des fonctions ne sont pas enregistrés.",
+  "布局设置未能保存；当前页面已应用。": "Impossible d’enregistrer la disposition ; elle est appliquée sur cette page.",
+  "实际传输：未知": "Transfert : inconnu",
+  "复制 JSON": "Copier JSON",
+  "已复制": "Copié",
+  "复制失败，请手动选择文本复制": "Échec de la copie. Sélectionnez et copiez le texte manuellement.",
+  "加载前预热已完成": "Préchauffage effectué avant chargement",
+  "加载前预热未完成": "Pas de préchauffage avant chargement",
+  "仅观察可访问页面中的脚本；未记录不代表缓存命中。": "Seuls les scripts des pages accessibles sont observés ; aucune trace ne signifie pas un accès au cache.",
+  "加载前完成预热，不代表此次缓存命中由预热带来。": "Un préchauffage antérieur ne prouve pas qu’il a causé cet accès au cache."
 }

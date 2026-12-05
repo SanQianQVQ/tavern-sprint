@@ -57,3 +57,31 @@ test('inline subnavigation never creates a mobile picker',()=>{
     const nav=createSectionNavigation({container,variant:'inline',panes:[{id:'a',label:'A',element:container.firstElementChild}]});
     assert.equal(container.querySelector('select'),null);assert.ok(container.querySelector('.ts-inline-nav'));nav.dispose();dom.window.close();
 });
+
+test('expanded navigation reveals peer panes without losing selection or input identity',()=>{
+    const dom=new JSDOM('<section><div id="a"><input></div><div id="b"></div></section>');
+    const container=dom.window.document.querySelector('section'), input=container.querySelector('input');
+    const nav=createSectionNavigation({container,variant:'cards',panes:[{id:'a',label:'A',description:'A',icon:'read',element:container.querySelector('#a')},{id:'b',label:'B',description:'B',icon:'cache',element:container.querySelector('#b')}]});
+    input.value='draft';nav.select('b');nav.setExpanded(true);
+    assert.equal(container.querySelector('[role=tablist]').hidden,true);
+    assert.ok([...container.querySelectorAll('#a,#b')].every(node=>!node.hidden && node.getAttribute('role')==='region'));
+    nav.setExpanded(false);assert.equal(nav.selected,'b');assert.equal(container.querySelector('#a').hidden,true);
+    assert.equal(container.querySelector('input'),input);assert.equal(input.value,'draft');
+    nav.dispose();dom.window.close();
+});
+
+test('layout defaults to cards, persists locally, and reports denied storage without blocking the applied mode',async()=>{
+    const {installLayout}=await import('../frontend/workbench.js');
+    const dom=new JSDOM('<section><select></select><p></p></section>',{url:'https://example.test'});
+    const panel=dom.window.document.querySelector('section'), select=panel.querySelector('select'),feedback=panel.querySelector('p');
+    const modes=[], layout=installLayout({panel,select,feedback,globals:dom.window,onChange:mode=>modes.push(mode)});
+    assert.equal(layout.value,'cards');select.value='flat';select.dispatchEvent(new dom.window.Event('change'));
+    assert.equal(layout.value,'flat');assert.equal(dom.window.localStorage.getItem('tavernSprint.layout'),'flat');
+    layout.dispose();
+    const restored=installLayout({panel,select,feedback,globals:dom.window});assert.equal(restored.value,'flat');restored.dispose();
+    Object.defineProperty(dom.window,'localStorage',{get(){throw Error('blocked');}});
+    const blocked=installLayout({panel,select,feedback,globals:dom.window});assert.equal(blocked.value,'cards');
+    select.value='flat';select.dispatchEvent(new dom.window.Event('change'));
+    assert.equal(blocked.value,'flat');assert.equal(feedback.dataset.tone,'warning');assert.ok(feedback.textContent);
+    blocked.dispose();dom.window.close();
+});

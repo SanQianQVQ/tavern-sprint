@@ -1,4 +1,4 @@
-import { compactStatus, createSectionNavigation, installTheme } from './workbench.js';
+import { compactStatus, createSectionNavigation, installTheme, installLayout, iconMarkup } from './workbench.js';
 import { getI18n, LANGUAGES } from './i18n.js';
 import { installResourceProvenance } from './resource-provenance.js';
 import { createCacheManager } from './cache-manager.js';
@@ -62,7 +62,7 @@ const panel = document.createElement('section');
 panel.id = 'tavern-sprint-settings';
 panel.innerHTML = `<div class="inline-drawer"><div class="inline-drawer-toggle inline-drawer-header"><b>酒馆性能优化 · TavernSprint</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div><div class="inline-drawer-content ts-content">
     <div class="ts-overview"><b>TavernSprint</b><span class="ts-status" role="status"></span><button type="button" class="menu_button ts-refresh-status" title="重新检测服务器连接">检测连接</button></div>
-    <div class="ts-versions"><span>前端版本</span> <bdi class="ts-frontend-version"></bdi><span>服务端版本</span> <bdi class="ts-server-version"></bdi></div>
+    <div class="ts-versions"><span class="ts-version-pair"><span>前端版本</span><bdi class="ts-frontend-version"></bdi></span><span class="ts-version-pair"><span>服务端版本</span><bdi class="ts-server-version"></bdi></span></div>
     <p class="ts-connection-help ts-note" hidden></p><p class="ts-restart" hidden></p>
     <div class="ts-preferences"><div class="ts-language-row"><label for="ts-language">插件语言</label><select id="ts-language" class="text_pole"></select></div><div class="ts-language-row"><label for="ts-theme">界面主题</label><select id="ts-theme" class="text_pole"></select></div></div>
     <p class="ts-note ts-language-help" role="status"></p><p class="ts-note ts-theme-help" role="status"></p>
@@ -79,10 +79,10 @@ panel.innerHTML = `<div class="inline-drawer"><div class="inline-drawer-toggle i
       <div class="ts-compression-levels"><label for="ts-gzip-level">gzip 等级 <input id="ts-gzip-level" class="text_pole" type="number" min="1" max="9" step="1"></label><label for="ts-brotli-quality">Brotli 等级 <input id="ts-brotli-quality" class="text_pole" type="number" min="0" max="11" step="1"></label></div>
       <p class="ts-note">默认 gzip 6、Brotli 4。高等级会增加服务器 CPU 开销。由管理员统一设置，保存后用于新请求；首次安装压缩入口需重启服务器。CDN 可能独立重新压缩，关闭源站压缩不会关闭 CDN 压缩。</p>
     </section></div></section>
-    <section id="ts-panel-cache" role="tabpanel" aria-labelledby="ts-tab-cache" hidden><div class="ts-cache-inventory" id="ts-cache-resources"></div><div class="ts-cache-features"></div><section class="ts-cdn" id="ts-cache-cdn"><div class="ts-cdn-content"></div></section></section>
+    <section id="ts-panel-cache" role="tabpanel" aria-labelledby="ts-tab-cache" hidden><section class="ts-flat-region"><h3 class="ts-flat-title ts-flat-only">缓存资源</h3><div class="ts-cache-inventory" id="ts-cache-resources"></div></section><section class="ts-flat-region ts-cache-settings-region"><h3 class="ts-flat-title ts-flat-only">缓存功能开关</h3><div class="ts-cache-features"></div></section><section class="ts-cdn ts-flat-region" id="ts-cache-cdn"><h3 class="ts-flat-title ts-flat-only">CDN 与公共资源</h3><div class="ts-cdn-content"></div></section></section>
     <section id="ts-panel-maintenance" role="tabpanel" aria-labelledby="ts-tab-maintenance" hidden><section class="ts-updates">
       <div class="ts-page-head"><h3 tabindex="-1">版本与更新</h3><button type="button" class="menu_button ts-check-update">检查更新</button></div>
-      <div class="ts-update-summary"><div><strong><span>前端</span> <bdi class="ts-maintenance-frontend-version"></bdi></strong><span class="ts-maintenance-frontend-state" role="status"></span></div><div><strong><span>服务端</span> <bdi class="ts-maintenance-server-version"></bdi></strong><span class="ts-maintenance-server-state" role="status"></span></div></div>
+      <div class="ts-update-summary"><div data-component="frontend"><strong class="ts-component-name">${iconMarkup('frontend')}<span>前端</span></strong><bdi class="ts-maintenance-frontend-version"></bdi><span class="ts-maintenance-frontend-state" role="status"></span></div><div data-component="server"><strong class="ts-component-name">${iconMarkup('server')}<span>服务端</span></strong><bdi class="ts-maintenance-server-version"></bdi><span class="ts-maintenance-server-state" role="status"></span></div></div>
       <p class="ts-update-status" role="status" aria-live="polite">尚未检查远端</p>
       <div class="ts-update-operation"><div><h4>更新前端</h4><p class="ts-note">下载后刷新页面生效。</p><p class="ts-note ts-frontend-update-reason" hidden></p></div><button type="button" class="menu_button ts-install-update">更新前端</button></div>
       <div class="ts-update-operation"><div><h4>准备服务端更新</h4><p class="ts-note">准备完成后，重启酒馆安装。</p><p class="ts-note ts-server-update-reason" hidden></p></div><button type="button" class="menu_button ts-stage-update">准备服务端更新</button></div>
@@ -90,6 +90,7 @@ panel.innerHTML = `<div class="inline-drawer"><div class="inline-drawer-toggle i
       <label class="checkbox_label"><input type="checkbox" class="ts-update-check-enabled">自动检测更新</label>
       <label class="checkbox_label"><input type="checkbox" class="ts-update-auto-enabled">自动下载更新</label>
       </div><p class="ts-note">不会自动刷新页面或重启酒馆；关闭检测时也会关闭自动下载。</p></section>
+      <div class="ts-layout-preference"><div><label for="ts-layout">界面布局</label><p class="ts-note">即时切换，仅保存在当前浏览器；不提交功能设置。</p></div><select id="ts-layout" class="text_pole"></select></div><p class="ts-layout-feedback ts-note" role="status"></p>
     </section></section>
     <section id="ts-panel-runtime" role="tabpanel" aria-labelledby="ts-tab-runtime" hidden></section>
     <section id="ts-panel-about" role="tabpanel" aria-labelledby="ts-tab-about" hidden>
@@ -118,6 +119,17 @@ panel.innerHTML = `<div class="inline-drawer"><div class="inline-drawer-toggle i
 </div></div>`;
 i18n.translateTree(panel);
 const themeController = installTheme({panel,select:panel.querySelector('#ts-theme'),feedback:panel.querySelector('.ts-theme-help'),i18n});
+const layoutController = installLayout({panel,select:panel.querySelector('#ts-layout'),feedback:panel.querySelector('.ts-layout-feedback'),i18n,onChange:applyLayout});
+const actions = panel.querySelector('.ts-actions');
+function applyLayout() {
+    const expanded = layoutController.value === 'flat';
+    performanceNavigation?.setExpanded(expanded);
+    cacheNavigation?.setExpanded(expanded);
+    cdnPanel?.setExpanded(expanded);
+    updateSaveVisibility();
+    if (activeTab === 'ts-tab-cache') activateCacheView(cacheView);
+}
+
 let activeTab = 'ts-tab-performance';
 const pageFeedback = new Map();
 function showPageFeedback() {
@@ -214,19 +226,24 @@ async function saveCompression(signal) {
 
 function updateSaveVisibility() {
     panel.querySelector('.ts-save').disabled = saving || (activeTab === 'ts-tab-maintenance' && !updatePolicyDirty);
-    panel.querySelector('.ts-actions').hidden = !['ts-tab-performance','ts-tab-maintenance'].includes(activeTab) && !(activeTab === 'ts-tab-cache' && ['ts-group-5','ts-group-6'].includes(cacheView));
+    const flatCache = activeTab === 'ts-tab-cache' && layoutController.value === 'flat';
+    const parent = panel.querySelector(flatCache ? '.ts-cache-settings-region' : '.ts-content');
+    if (actions.parentElement !== parent) parent.append(actions);
+    i18n.bindText(panel.querySelector('.ts-save'),()=>flatCache ? t('保存设置')+' · '+t('缓存功能开关') : t('保存设置'));
+    actions.hidden = !['ts-tab-performance','ts-tab-maintenance'].includes(activeTab) && !(activeTab === 'ts-tab-cache' && (flatCache || ['ts-group-5','ts-group-6'].includes(cacheView)));
 }
 function activateCacheView(id) {
     cacheView = id; updateSaveVisibility();
     if (activeTab !== 'ts-tab-cache') return;
-    if (id === 'ts-cache-resources') {
+    const expanded = layoutController.value === 'flat';
+    if (expanded || id === 'ts-cache-resources') {
         if (!cachePanel) { cacheManager = createCacheManager({i18n,globals:globalThis,getHeaders:()=>context.getRequestHeaders()}); cachePanel = createCachePanel({i18n,container:panel.querySelector('.ts-cache-inventory'),manager:cacheManager,toastr:globalThis.toastr,signal:managementLifetime.signal}); }
-        void cachePanel.open(); cdnPanel?.close();
-    } else if (id === 'ts-cache-cdn') {
-        cachePanel?.close();
-        cdnPanel ||= createCdnPanel({i18n,container:panel.querySelector('.ts-cdn-content'),fetchImpl:(...args)=>fetch(...args),getHeaders:()=>context.getRequestHeaders(),toastr:globalThis.toastr,signal:managementLifetime.signal});
-        void cdnPanel.open();
-    } else { cachePanel?.close(); cdnPanel?.close(); }
+        void cachePanel.open();
+    } else cachePanel?.close();
+    if (expanded || id === 'ts-cache-cdn') {
+        cdnPanel ||= createCdnPanel({i18n,expanded,container:panel.querySelector('.ts-cdn-content'),fetchImpl:(...args)=>fetch(...args),getHeaders:()=>context.getRequestHeaders(),toastr:globalThis.toastr,signal:managementLifetime.signal});
+        cdnPanel.setExpanded(expanded); void cdnPanel.open();
+    } else cdnPanel?.close();
 }
 const cacheStatusChanged = () => {
     const observed = readCapabilities(activationSettled);
@@ -292,6 +309,8 @@ function updateStatuses() {
     }
 }
 function renderControls() {
+    const compression = panel.querySelector('.ts-compression');
+    panel.querySelector('.ts-performance-groups').append(compression);
     const containers = [...panel.querySelectorAll('.ts-features, .ts-cache-features')];
     const drafts = new Map([...panel.querySelectorAll('select[data-feature]')].map(select=>[select.dataset.feature,select.value]));
     const perfSelected = performanceNavigation?.selected;
@@ -355,9 +374,10 @@ function renderControls() {
         }
         container.append(section);
     }
+    performancePanes.at(-1).element.before(compression);
     performancePanes.splice(performancePanes.length-1,0,{id:'ts-compression',label:'传输压缩',description:'Brotli 与 gzip',icon:'zip',element:panel.querySelector('.ts-compression')});
-    performanceNavigation = createSectionNavigation({container:panel.querySelector('.ts-performance-groups'),panes:performancePanes,selected:perfSelected || 'ts-group-1',variant:'cards',i18n});
-    cacheNavigation = createSectionNavigation({container:panel.querySelector('#ts-panel-cache'),i18n,variant:'cards',selected:cacheView,onSelect:activateCacheView,panes:[
+    performanceNavigation = createSectionNavigation({container:panel.querySelector('.ts-performance-groups'),panes:performancePanes,selected:perfSelected || 'ts-group-1',variant:'cards',expanded:layoutController.value === 'flat',i18n});
+    cacheNavigation = createSectionNavigation({container:panel.querySelector('#ts-panel-cache'),i18n,variant:'cards',expanded:layoutController.value === 'flat',selected:cacheView,onSelect:activateCacheView,panes:[
         {id:'ts-cache-resources',label:'缓存资源',description:'查看、搜索与清理',icon:'cache',element:panel.querySelector('.ts-cache-inventory')},
         ...cachePanes,
         {id:'ts-cache-cdn',label:'CDN 与公共资源',description:'连接、凭据与缓存清理',icon:'net',element:panel.querySelector('.ts-cdn')},
@@ -676,7 +696,7 @@ globalThis.addEventListener('pagehide', () => {
     globalThis.removeEventListener('tavern-sprint:asset-cache-status', cacheStatusChanged);
     globalThis.removeEventListener('tavern-sprint:runtime-status', updateStatuses);
     globalThis.removeEventListener('tavern-sprint:mvu-status', updateStatuses);
-    diagnostics.dispose(); themeController.dispose(); performanceNavigation?.dispose(); cacheNavigation?.dispose();
+    diagnostics.dispose(); themeController.dispose(); layoutController.dispose(); performanceNavigation?.dispose(); cacheNavigation?.dispose();
     if (typeof globalThis.cancelIdleCallback === 'function') globalThis.cancelIdleCallback(idleUpdate);
     else globalThis.clearTimeout(idleUpdate);
 }, { once: true });
