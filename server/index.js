@@ -1,3 +1,5 @@
+import { prepareStartup } from './prepare-startup.js';
+import { createConsentService, deploymentAccepted, deploymentPrepared, nativeConfig } from './consent.js';
 import { installChatRenderPatch, removeChatRenderPatch, chatRenderPatchStatus, normalizeChatRenderPatch, CHAT_RENDER_PATCH_FILES } from './chat-render-patch.js';
 import { createHelperResourceService } from './helper-resource.js';
 import { installHelperResourcePatch, helperResourcePatchStatus, HELPER_RESOURCE_PATCH_FILES } from './helper-resource-patch.js';
@@ -14,7 +16,7 @@ import { loadPrivateDataAdapter, privateDataScope, createPrivateDataService, mou
 import { installPrivateDataPatch, privateDataPatchStatus } from './private-data-patch.js';
 import { STARTUP_PARALLEL_PATCH_FILES, installStartupParallelPatch, startupParallelPatchStatus } from './startup-parallel-patch.js';
 import { createUpdateService, mountUpdateRoutes } from './updates.js';
-import { installMacroTextPatch, macroTextPatchStatus, MACRO_TEXT_PATCH_FILES } from './macro-text-patch.js';
+import { installMacroTextPatch, retireLegacyMacroTextPatch, macroTextPatchStatus, MACRO_TEXT_PATCH_FILES } from './macro-text-patch.js';
 import { settingsSavePatchStatus } from './settings-save-patch.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -50,11 +52,11 @@ export { installPatch, removePatch };
 export const info = {id:'tavern-sprint', name:'TavernSprint', description:'酒馆性能优化'};
 let activeService;
 let activeUpdates;
-const PLUGIN_VERSION = '0.1.15';
+const PLUGIN_VERSION = '0.1.16';
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const assetNames = ['frontend/i18n.js', ...['en','zh-CN','zh-TW','hi','es','ar','fr','bn','pt','id','ur','ru'].map(locale => `frontend/locales/${locale}.json`), 'frontend/workbench.js','frontend/cache-panel.js','frontend/cdn-panel.js','frontend/diagnostics.js','frontend/cache-manager.js','frontend/cache-policy.js','frontend/mvu-preload.js','shared/cdn.js','frontend/cache-capabilities.js','frontend/asset-cache.js','frontend/resource-provenance.js','frontend/private-data.js','frontend/private-store.js','frontend/early.js','frontend/startup-parallel.js','frontend/runtime.js','frontend/transport.js','frontend/config.js','frontend/startup.js','frontend/character-catalog.js','frontend/character-background.js','frontend/character-search.js','frontend/entity-catalog.js','frontend/preset-catalog.js','frontend/quick-reply-catalog.js','frontend/baibai-sortable-cleanup.js','shared/features.js'];
 function badRequest(message) { return Object.assign(new Error(message), {status:400}); }
-assetNames.push('frontend/chat-render-scheduler.js', 'frontend/chat-render-status.js', 'frontend/mvu-observation.js', 'frontend/active-api-status.js', 'frontend/startup-read-ahead.js', 'frontend/background-gallery.js', 'frontend/extension-init-tasks.js');
+assetNames.push('frontend/index.js', 'frontend/consent-entry.js', 'frontend/consent-bootstrap.js', 'frontend/consent.js', 'frontend/consent-ui.js', 'shared/terms.js', 'frontend/chat-render-scheduler.js', 'frontend/chat-render-status.js', 'frontend/mvu-observation.js', 'frontend/active-api-status.js', 'frontend/startup-read-ahead.js', 'frontend/background-gallery.js', 'frontend/extension-init-tasks.js');
 function validateConfig(input) {
     if (!input || typeof input !== 'object' || Array.isArray(input) || !input.providers || typeof input.providers !== 'object' || Array.isArray(input.providers)) throw badRequest('providers must be an object');
     const result = defaultProviders();
@@ -77,6 +79,8 @@ async function readUserJson(user, name, fallback) {
 }
 export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? path.join(root, 'data')} = {}) {
     root = path.resolve(root);
+    if (!await deploymentAccepted(root)) throw Object.assign(new Error('Deployment consent required'), {code:'DEPLOYMENT_CONSENT_REQUIRED', status:403});
+    const consent = createConsentService(root);
     const cacheRoot = path.resolve(dataRoot, '_cache', 'tavern-sprint');
     const caches = Object.fromEntries(['entities', 'characters', 'chat-lines'].map(name => [name, path.join(cacheRoot, name)]));
     const cacheIssues = {};
@@ -287,6 +291,14 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
         return task;
     }
     async function configUnlocked(user, input) {
+        const accepted = input ? await consent.requireAccepted(user) : await consent.status(user);
+        if (!accepted.accepted) {
+            chatRegistry.configure(user, false);
+            characterReads.configure(user, false);
+            if (user.directories.characters) pngRegistry.configure(user, false);
+            heavyTaskUsers.delete(path.resolve(user.directories.root));
+            return nativeConfig(accepted);
+        }
         const previous = await readUserJson(user, 'tavern-sprint.json', {providers:defaultProviders()});
         const providers = validateConfig(input || previous);
         const current = await status();
@@ -309,7 +321,7 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
         }
         characterReads.configure(user, providers.characterWorker === 'tavern' && capabilities.characterWorker.supported);
         if (user.directories.characters) pngRegistry.configure(user,current.characterPng.supported && ['characterCatalog','characterStreaming'].some(feature=>providers[feature]==='tavern' && capabilities[feature].supported));
-        return {providers, reasons, ...current, privateData:{scope:await privateDataScope(user)}, compression:compression.status(user)};
+        return {providers, reasons, ...current, consent:accepted, privateData:{scope:await privateDataScope(user)}, compression:compression.status(user)};
     }
     const getConfig = user => serialize(user, () => configUnlocked(user));
     const saveConfig = (user, input) => serialize(user, () => {
@@ -361,11 +373,18 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
         entityCatalog:(user,collection)=>entityRegistry.forUser(user,collection), dispose, search};
 }
 export async function init(router) {
-    const service = await createService(process.cwd());
-    service.chatRegistry.attach();
-    service.pngRegistry.attach();
-    service.characterReads.attach();
-    activeService=service;
+    const root = process.cwd();
+    const consent = createConsentService(root);
+    const deployed = await deploymentAccepted(root);
+    const prepared = await deploymentPrepared(root);
+    const service = deployed && prepared ? await createService(root) : null;
+    let activation = {state:service ? 'active' : deployed ? 'failed' : 'awaiting-consent', requiresRestart:false};
+    if (!service) {
+        try { await retireLegacyMacroTextPatch(root); }
+        catch (error) { activation.reason = error.message; }
+    }
+    let preparation;
+    const consentStatus = async user => ({...await consent.status(user), activation:{...activation}});
     // ST mounts plugins after authentication and CSRF. Also require the authenticated
     // directory context here so no route can accidentally run with a shared user.
     router.use((req,res,next) => {
@@ -379,6 +398,57 @@ export async function init(router) {
         try { await handler(req,res); }
         catch (error) { if(res.destroyed)return; if(res.headersSent) {res.destroy(error);return;} res.status(error.status || 500).json({error:error.status === 400 ? error.message : 'TavernSprint request failed', ...(error.code?{code:error.code}:{})}); }
     };
+    const readAssetWorker = createAssetWorkerSource(path.join(packageRoot,'frontend/asset-worker.js'));
+    router.get('/asset-worker.js',route(async(_req,res)=>{
+        res.set('Service-Worker-Allowed','/');
+        res.type('application/javascript').send(await readAssetWorker());
+    }));
+    router.get('/health',route(async (_req,res) => res.json({id:'tavern-sprint',version:PLUGIN_VERSION,ready:true})));
+    router.get('/bootstrap.js',(_req,res) => res.type('application/javascript').send('import("/api/plugins/tavern-sprint/assets/frontend/early.js").catch(error => console.warn("TavernSprint early start failed", error));'));
+    for (const asset of assetNames) router.get(`/assets/${asset}`,(_req,res) => res.sendFile(path.join(packageRoot,asset)));
+    router.get('/consent', route(async (req,res) => res.json(await consentStatus(req.user))));
+    // Native ST authentication and CSRF middleware run before this plugin router.
+    router.post('/consent', route(async (req,res) => { await consent.accept(req.user, req.body); res.json(await consentStatus(req.user)); }));
+    router.post('/consent/deployment', route(async (req,res) => {
+        if (req.user.profile?.admin !== true) return res.status(403).json({code:'DEPLOYMENT_ADMIN_REQUIRED'});
+        if (req.body?.version !== (await consent.status(req.user)).version) return res.status(409).json({code:'TERMS_VERSION_MISMATCH'});
+        if (req.body?.accepted !== true) return res.status(400).json({code:'EXPLICIT_CONSENT_REQUIRED'});
+        if (service) return res.json(await consentStatus(req.user));
+        preparation ||= (async () => {
+            await consent.acceptForDeployment(req.user, req.body);
+            try {
+                const outcomes = await prepareStartup(root);
+                if (!outcomes.prepared) {
+                    const failures = Object.values(outcomes).filter(value => value && typeof value === 'object' && (value.failureKind === 'error' || value === outcomes.updates && !value.supported));
+                    activation = {state:'failed', requiresRestart:false, reason:failures.map(value => value.reason).filter(Boolean).join('; ') || 'DEPLOYMENT_PREPARATION_FAILED'};
+                    return;
+                }
+                activation = {state:'restart-required', requiresRestart:true};
+            } catch (error) { activation = {state:'failed', requiresRestart:false, reason:error.code || error.message}; }
+        })();
+        try { await preparation; } finally { preparation = null; }
+        res.json(await consentStatus(req.user));
+    }));
+    if (service) {
+        service.chatRegistry.attach();
+        service.pngRegistry.attach();
+        service.characterReads.attach();
+        activeService = service;
+    }
+    router.get('/config', route(async (req,res) => res.json(service ? {...await service.getConfig(req.user), consent:await consentStatus(req.user)} : nativeConfig(await consentStatus(req.user)))));
+    router.get('/plan', route(async (req,res) => res.json(service ? {...await service.plan(req.user), consent:await consentStatus(req.user)} : nativeConfig(await consentStatus(req.user)))));
+    for (const phase of ['core', 'extensions']) router.get(`/plan/${phase}`, route(async (req,res) => res.json(service ? {...await service.plan(req.user,phase), consent:await consentStatus(req.user)} : nativeConfig(await consentStatus(req.user)))));
+    router.get('/static-assets/plan', route(async (req,res) => {
+        const current = await consentStatus(req.user);
+        if (!current.accepted || !service) return res.json({version:1, namespace:current.scope, consent:current, enabled:false, external:false, characterResources:false, silencePreload:false, assets:[]});
+        const config = await service.getConfig(req.user);
+        res.json({...await service.staticAssets.plan(req.user,config.providers), consent:current});
+    }));
+    router.use(async (req,res,next) => {
+        try { await consent.requireAccepted(req.user); if (!service) return res.status(503).json({code:'DEPLOYMENT_RESTART_REQUIRED'}); next(); }
+        catch (error) { res.status(error.status || 500).json({code:error.code || 'CONSENT_CHECK_FAILED'}); }
+    });
+    if (!service) return;
     activeUpdates = await createUpdateService(process.cwd());
     mountUpdateRoutes(router, activeUpdates);
     mountCdnRoutes(router, service.cdn);
@@ -386,7 +456,6 @@ export async function init(router) {
     mountPrivateDataRoutes(router,{service:service.privateData,getConfig:service.getConfig});
     router.get('/compression',route(async(req,res)=>res.json(service.compression.status(req.user))));
     router.post('/compression',route(async(req,res)=>res.json(await service.compression.save(req.user,req.body))));
-    router.get('/static-assets/plan',route(async(req,res)=>{const config=await service.getConfig(req.user);res.json(await service.staticAssets.plan(req.user,config.providers));}));
     router.get('/static-assets/read',route(async(req,res)=>{
         const config=await service.getConfig(req.user),policy=service.compression.policy();
         const asset=await service.staticAssets.read(req.user,config.providers,req.query,{acceptEncoding:req.headers['accept-encoding'],compressionMode:policy.mode,gzipLevel:policy.gzipLevel});
@@ -394,17 +463,8 @@ export async function init(router) {
         if(asset.encoding)res.set('Content-Encoding',asset.encoding);
         res.set('Content-Length',String(asset.body.length));res.send(asset.body);
     }));
-    const readAssetWorker = createAssetWorkerSource(path.join(packageRoot,'frontend/asset-worker.js'));
-    router.get('/asset-worker.js',route(async(_req,res)=>{
-        res.set('Service-Worker-Allowed','/');
-        res.type('application/javascript').send(await readAssetWorker());
-    }));
-    router.get('/health',route(async (_req,res) => res.json({id:'tavern-sprint',version:PLUGIN_VERSION,ready:true})));
     router.get('/status',route(async (_req,res) => res.json(await service.status())));
-    router.get('/config',route(async (req,res) => res.json(await service.getConfig(req.user))));
-    router.post('/config',route(async (req,res) => res.json(await service.saveConfig(req.user,req.body))));
-    router.get('/plan',route(async (req,res) => res.json(await service.plan(req.user))));
-    for (const phase of ['core', 'extensions']) router.get(`/plan/${phase}`,route(async (req,res) => res.json(await service.plan(req.user,phase))));
+    router.post('/config',route(async (req,res) => res.json({...await service.saveConfig(req.user,req.body), consent:await consentStatus(req.user)})));
     router.post('/world-names',route(async(req,res)=>{
         const config=await service.getConfig(req.user);
         if(config.providers.worldNames!=='tavern' || !config.capabilities.worldNames.supported) return res.redirect(307,'/api/settings/get');
@@ -486,8 +546,6 @@ export async function init(router) {
             if (!res.destroyed) return res.type('application/json').send(body);
         } finally { res.off('close', onClose); }
     }));
-    router.get('/bootstrap.js',(_req,res) => res.type('application/javascript').send('import("/api/plugins/tavern-sprint/assets/frontend/early.js").catch(error => console.warn("TavernSprint early start failed", error));'));
-    for (const asset of assetNames) router.get(`/assets/${asset}`,(_req,res) => res.sendFile(path.join(packageRoot,asset)));
 }
 
 export async function exit() { await activeUpdates?.dispose();activeUpdates=null;await activeService?.dispose();activeService=null; }

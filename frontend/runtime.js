@@ -144,6 +144,8 @@ export function installRuntime({ providers = {}, capabilities = {}, metrics = {}
     const originalFetch = globals.fetch;
     const configurationLifetime = new AbortController();
     const clearEntityReaders = event => {
+        globals.__tavernSprintConsentAccepted = false;
+        delete globals.__tavernSprintConsent;
         if (!event?.persisted) {
             globals.__tavernSprintChatRenderBatch = false;
             globals.__tavernSprintChatRenderScheduler?.dispose();

@@ -1,3 +1,4 @@
+import { consentFixture } from './helpers-consent.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -21,6 +22,7 @@ async function fixture(t) {
     await put('users/a/extensions/one/index.js','export {};');
     await put('users/a/settings.json','{}');
     const user={directories:{root:path.join(root,'users/a'),extensions:path.join(root,'users/a/extensions')}};
+    await consentFixture(root, [user.directories.root]);
     const service=await createService(root);
     t.after(async()=>{await service.dispose();await fs.rm(root,{recursive:true,force:true});});
     return {root,user,put,service};

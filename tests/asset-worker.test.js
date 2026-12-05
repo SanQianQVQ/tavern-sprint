@@ -1,10 +1,12 @@
+import { TERMS_VERSION } from '../shared/terms.js';
+const consent = {activation:{state:'active'},version:TERMS_VERSION,accepted:true,deploymentAccepted:true,scope:'test-user'};
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createAssetWorker,rangeResponse} from '../frontend/asset-worker.js';
 function storage(){const caches=new Map();return {async keys(){return [...caches.keys()];},async delete(name){return caches.delete(name);},async open(name){if(!caches.has(name)){const values=new Map();caches.set(name,{async match(key){return values.get(typeof key==='string'?key:key.url)?.clone();},async put(key,value){values.set(typeof key==='string'?key:key.url,value.clone());},async keys(){return [...values.keys()].map(url=>new Request(url));},async delete(key){return values.delete(typeof key==='string'?key:key.url);}});}return caches.get(name);}};}
 function fixture({fetchAsset}={}){
  const calls=[],client={id:'one',url:'https://st.test/',postMessage(value){calls.push({message:value});}};
- const plan={version:1,namespace:'user-a',enabled:true,external:false,assets:[{url:'/scripts/extensions/demo/audio.m4a',revision:'v1',bytes:10,kind:'media'}]};
+ const plan={version:1,consent,namespace:'user-a',enabled:true,external:false,assets:[{url:'/scripts/extensions/demo/audio.m4a',revision:'v1',bytes:10,kind:'media'}]};
  const caches=storage();
  const fetchImpl=async(input,options)=>{const url=typeof input==='string'?input:input.url;calls.push({url,options});if(url.includes('/static-assets/plan'))return Response.json(plan);if(url.includes('/static-assets/read'))return fetchAsset?fetchAsset():new Response('0123456789',{headers:{'content-type':'audio/mp4','content-encoding':'gzip','content-length':'30'}});return new Response('native');};
  const worker=createAssetWorker({origin:'https://st.test',cacheStorage:caches,fetchImpl,clients:{async get(id){return {...client,id};}}});
@@ -16,7 +18,7 @@ test('MVU observations report worker fetch timing without conflating forwarding 
  for (const [transferSize,responseStart,expected] of [[0,2,'http-cache'],[400,2,'network'],[300,2,'revalidated'],[0,0,'unknown']]) {
   let callback; const tasks=[], origin=Date.now();
   const timing={performance:{timeOrigin:origin,now:()=>1},setTimeout,clearTimeout,PerformanceObserver:class{constructor(fn){callback=fn;}observe(){}disconnect(){}}};
-  const worker=createAssetWorker({origin:'https://st.test',timing,cacheStorage:storage(),clients:{async get(id){return {id,url:'https://st.test/'};}},fetchImpl:async input=>String(input?.url||input).includes('/plan')?Response.json({version:1,enabled:false,assets:[],namespace:'a'}):new Response('ok')});
+  const worker=createAssetWorker({origin:'https://st.test',timing,cacheStorage:storage(),clients:{async get(id){return {id,url:'https://st.test/'};}},fetchImpl:async input=>String(input?.url||input).includes('/plan')?Response.json({version:1,consent,enabled:false,assets:[],namespace:'a'}):new Response('ok')});
   const request=new Request(url);Object.defineProperty(request,'destination',{value:'script'});
   const response=await worker.handle({clientId:'one',request,waitUntil:task=>tasks.push(task)});
   assert.equal(await response.text(),'ok');
@@ -34,7 +36,7 @@ test('MVU cache-storage evidence preserves the response and stays separate from 
  const url='https://cdn.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate/artifact/bundle.js', origin=Date.now();let tick=1,downloads=0;
  const timing={performance:{timeOrigin:origin,now:()=>tick},setTimeout,clearTimeout};
  const worker=createAssetWorker({origin:'https://st.test',timing,cacheStorage:storage(),clients:{async get(){return {url:'about:srcdoc',type:'window'};}},fetchImpl:async input=>{
-  if(String(input?.url||input).includes('/plan'))return Response.json({version:1,enabled:true,characterResources:true,namespace:'a',assets:[]});
+  if(String(input?.url||input).includes('/plan'))return Response.json({version:1,consent,enabled:true,characterResources:true,namespace:'a',assets:[]});
   downloads++;return corsResponse(url,'module',{ 'cache-control':'public,max-age=600','content-type':'text/javascript' });
  }});
  for(let i=0;i<2;i++){
@@ -49,7 +51,7 @@ test('MVU cache-storage evidence preserves the response and stays separate from 
 test('overlapping MVU fetches cannot misattribute another request resource timing', async () => {
  const url='https://cdn.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate/artifact/bundle.js', callbacks=[], tasks=[], origin=Date.now();
  const timing={performance:{timeOrigin:origin,now:()=>1},setTimeout,clearTimeout,PerformanceObserver:class{constructor(fn){callbacks.push(fn);}observe(){}disconnect(){}}};
- const worker=createAssetWorker({origin:'https://st.test',timing,cacheStorage:storage(),clients:{async get(){return {url:'https://st.test/'};}},fetchImpl:async input=>String(input?.url||input).includes('/plan')?Response.json({version:1,enabled:false,namespace:'a',assets:[]}):new Response('ok')});
+ const worker=createAssetWorker({origin:'https://st.test',timing,cacheStorage:storage(),clients:{async get(){return {url:'https://st.test/'};}},fetchImpl:async input=>String(input?.url||input).includes('/plan')?Response.json({version:1,consent,enabled:false,namespace:'a',assets:[]}):new Response('ok')});
  for(const id of ['one','two']){const request=new Request(url);Object.defineProperty(request,'destination',{value:'script'});await (await worker.handle({clientId:id,request,waitUntil:task=>tasks.push(task)})).text();}
  for(const fn of callbacks)fn({getEntries:()=>[{name:url,startTime:1,responseStart:2,transferSize:0,encodedBodySize:10,decodedBodySize:20}]});await Promise.all(tasks);
  let result;await worker.message({source:{id:'one'},data:{type:'tavern-sprint-mvu-load',url,after:origin,before:origin+10},ports:[{postMessage:value=>result=value}]});assert.equal(result.load.source,'unknown');
@@ -110,7 +112,7 @@ function externalFixture(headers,{storageFailure=false}={}){
  const caches=storage(),originalOpen=caches.open;let downloads=0,time=0;
  if(storageFailure)caches.open=async name=>{if(name.endsWith('user-a'))throw Error('disk failure');return originalOpen(name);};
  const worker=createAssetWorker({origin:'https://st.test',cacheStorage:caches,now:()=>time,clients:{async get(){return {url:'https://st.test/'};}},fetchImpl:async(input)=>{
-  const url=typeof input==='string'?input:input.url;if(url.includes('/static-assets/plan'))return Response.json({version:1,namespace:'user-a',enabled:true,external:true,assets:[]});
+  const url=typeof input==='string'?input:input.url;if(url.includes('/static-assets/plan'))return Response.json({version:1,consent,namespace:'user-a',enabled:true,external:true,assets:[]});
   downloads++;return corsResponse(url,'data',{'content-length':'4',...headers});
  }});
  return {downloads:()=>downloads,advance:ms=>time+=ms,async read(){const tasks=[];const response=await worker.handle({clientId:'one',request:new Request('https://cdn.test/style.css',{headers:{accept:'text/css'}}),waitUntil:task=>tasks.push(task)});const text=await response.text();await Promise.all(tasks);return text;}};
@@ -139,7 +141,7 @@ function corsResponse(url, body, headers = {}) {
  return withMetadata(new Response(body, { headers: { 'access-control-expose-headers': '*', ...headers } }));
 }
 function characterFixture({ headers = {}, body = 'entry', path = '/card/entry', extension = {}, client, time = 100000 } = {}) {
- const caches = storage(), plan = { version: 1, namespace: 'character', enabled: true, characterResources: true, external: false, assets: [], ...extension };
+ const caches = storage(), plan = { version: 1,consent, namespace: 'character', enabled: true, characterResources: true, external: false, assets: [], ...extension };
  const url = 'https://cdn.test' + path;
  let downloads = 0, networkHeaders = { 'cache-control': 'public, max-age=60', 'content-type': 'text/javascript', ...headers }, text = body;
  const options = { origin: 'https://st.test', cacheStorage: caches, now: () => time,
@@ -462,7 +464,7 @@ test('cold ordinary media ranges retain the original request without downloading
   const request=new Request('https://st.test'+url,{headers:{Range:'bytes=0-1','If-Range':'"native-v1"'},credentials:'include'});
   const worker=createAssetWorker({origin:'https://st.test',cacheStorage:caches,clients:{async get(){return {url:'https://st.test/'};}},fetchImpl:async input=>{
    const target=typeof input==='string'?input:input.url;
-   if(target.includes('/static-assets/plan'))return Response.json({version:1,namespace:'user-a',enabled:true,silencePreload,assets:[{url,revision:'v1',bytes:32*1024*1024,kind:'media'}]});
+   if(target.includes('/static-assets/plan'))return Response.json({version:1,consent,namespace:'user-a',enabled:true,silencePreload,assets:[{url,revision:'v1',bytes:32*1024*1024,kind:'media'}]});
    if(target.includes('/static-assets/read')){fullReads++;throw Error('must not download 32 MiB for a two-byte Range');}
    assert.equal(input,request);nativeReads++;return new Response('01',{status:206,headers:{'Content-Range':`bytes 0-1/${32*1024*1024}`}});
   }});
@@ -473,7 +475,7 @@ test('explicit Silence specialization preserves decoded full-body compression an
  const url='/scripts/extensions/third-party/Extension-Silence/silence.m4a';let reads=0,native=0;
  const worker=createAssetWorker({origin:'https://st.test',cacheStorage:storage(),clients:{async get(){return {url:'https://st.test/'};}},fetchImpl:async input=>{
   const target=typeof input==='string'?input:input.url;
-  if(target.includes('/static-assets/plan'))return Response.json({version:1,namespace:'user-a',enabled:true,silencePreload:true,assets:[{url,revision:'v1',bytes:10,kind:'media'}]});
+  if(target.includes('/static-assets/plan'))return Response.json({version:1,consent,namespace:'user-a',enabled:true,silencePreload:true,assets:[{url,revision:'v1',bytes:10,kind:'media'}]});
   if(target.includes('/static-assets/read')){reads++;return new Response('0123456789',{headers:{'Content-Encoding':'gzip','Content-Length':'30'}});}
   native++;return new Response('native');
  }});
@@ -556,7 +558,7 @@ test('legacy unpinned resources without timestamps revalidate on first use inste
 
 test('external manual refresh stores only revalidated public immutable bytes and retains old bytes on unsafe replies', async () => {
  const caches = storage(); let text = 'first', control = 'public, max-age=3600, immutable';
- const plan = { version: 1, namespace: 'user', enabled: true, external: true, assets: [] };
+ const plan = { version: 1,consent, namespace: 'user', enabled: true, external: true, assets: [] };
  const worker = createAssetWorker({ origin: 'https://st.test', cacheStorage: caches, clients: { async get() { return { url: 'https://st.test/', postMessage() {} }; } }, fetchImpl: async input => {
   const url = typeof input === 'string' ? input : input.url;
   return url.includes('/static-assets/plan') ? Response.json(plan) : corsResponse(url, text, { 'cache-control': control, 'content-length': String(text.length) });
@@ -574,7 +576,7 @@ test('admitting many resources writes bounded metadata and indexes pins once per
  const caches = storage(), open = caches.open, wrapped = new WeakSet(); let controlBytes = 0, clientChecks = 0;
  caches.open = async name => { const cache = await open(name); if (!wrapped.has(cache)) { wrapped.add(cache); const put = cache.put; cache.put = async (key, response) => { if (String(key).endsWith('/control')) controlBytes += (await response.clone().text()).length; return put(key, response); }; } return cache; };
  const assets = Array.from({ length: 256 }, (_, i) => ({ url: `/scripts/module-${i}.js`, revision: 'v1', kind: 'script', bytes: 1 }));
- const plan = { version: 1, namespace: 'one', enabled: true, assets };
+ const plan = { version: 1,consent, namespace: 'one', enabled: true, assets };
  const worker = createAssetWorker({ origin: 'https://st.test', cacheStorage: caches, clients: { async get() { clientChecks++; return { url: 'https://st.test/' }; } }, fetchImpl: async url => url.includes('/plan') ? Response.json(plan) : new Response('x') });
  for (let i = 0; i < assets.length; i += 4) await Promise.all(assets.slice(i, i + 4).map(item => worker.handle({ clientId: 'one', request: new Request('https://st.test' + item.url) })));
  assert.ok(controlBytes < 65536, `control metadata grew to ${controlBytes} bytes`);
@@ -584,7 +586,7 @@ test('admitting many resources writes bounded metadata and indexes pins once per
 
 test('per-item timestamps survive worker restart without changing encoded resource identity', async () => {
  const caches = storage(), url = '/scripts/extensions/demo/a~!().png'; let time = 0, reads = 0;
- const plan = { version: 1, namespace: 'user', enabled: true, assets: [{ url, revision: 'v1', kind: 'image', bytes: 1 }] };
+ const plan = { version: 1,consent, namespace: 'user', enabled: true, assets: [{ url, revision: 'v1', kind: 'image', bytes: 1 }] };
  const options = { origin: 'https://st.test', cacheStorage: caches, now: () => time, clients: { async get() { return { url: 'https://st.test/' }; } }, fetchImpl: async value => { if (value.includes('/plan')) return Response.json(plan); reads++; return new Response('x'); } };
  let worker = createAssetWorker(options);
  await worker.handle({ clientId: 'one', request: new Request('https://st.test' + url) });
@@ -608,7 +610,7 @@ test('incremental pin counts retain a deferred revision until every bound page l
 
 test('logout during persisted binding write cannot restore the previous account in memory', async () => {
  const caches = storage(); let account = 'alice';
- const plan = () => ({ version: 1, namespace: account, enabled: true, assets: [{ url: '/scripts/private.js', revision: 'r1', kind: 'script', bytes: 7 }] });
+ const plan = () => ({ version: 1,consent, namespace: account, enabled: true, assets: [{ url: '/scripts/private.js', revision: 'r1', kind: 'script', bytes: 7 }] });
  const worker = createAssetWorker({ origin: 'https://st.test', cacheStorage: caches, clients: { async get() { return { url: 'https://st.test/', postMessage() {} }; } }, fetchImpl: async input => {
   const url = String(input?.url || input); if (url.includes('/plan')) return Response.json(plan());
   if (url.includes('/api/users/logout')) { account = 'bob'; return new Response('logout'); }
@@ -631,7 +633,7 @@ test('logout during persisted binding write cannot restore the previous account 
 test('late immutable external downloads never recreate an account partition after logout', async () => {
  const caches = storage(); let release, entered; const started = new Promise(resolve => { entered = resolve; }), pause = new Promise(resolve => { release = resolve; });
  const worker = createAssetWorker({ origin: 'https://st.test', cacheStorage: caches, clients: { async get() { return { url: 'https://st.test/' }; } }, fetchImpl: async input => {
-  const url = String(input?.url || input); if (url.includes('/plan')) return Response.json({ version: 1, namespace: 'alice', enabled: true, external: true, assets: [] });
+  const url = String(input?.url || input); if (url.includes('/plan')) return Response.json({ version: 1,consent, namespace: 'alice', enabled: true, external: true, assets: [] });
   if (url.includes('/logout')) return new Response('logout'); entered(); return pause;
  } });
  const tasks = [], pending = worker.handle({ clientId: 'one', request: new Request('https://cdn.test/public.js'), waitUntil: task => tasks.push(task) }); await started;
@@ -643,7 +645,7 @@ test('late immutable external downloads never recreate an account partition afte
 test('budget pressure releases dead-page pins without scanning clients on normal admissions', async () => {
  const caches = storage(), alive = new Set(['a', 'b']); let downloads = 0;
  const assets = Array.from({ length: 2048 }, (_, i) => ({ url: `/scripts/a${i}.js`, kind: 'script', revision: '1', bytes: 1 }));
- let plan = { version: 1, namespace: 'one', enabled: true, assets };
+ let plan = { version: 1,consent, namespace: 'one', enabled: true, assets };
  const worker = createAssetWorker({ origin: 'https://st.test', cacheStorage: caches, clients: { async get(id) { return alive.has(id) ? { url: 'https://st.test/' } : undefined; } }, fetchImpl: async input => String(input?.url || input).includes('/plan') ? Response.json(plan) : (downloads++, new Response('x')) });
  const read = (id, url) => worker.handle({ clientId: id, request: new Request('https://st.test' + url) });
  for (let i = 0; i < assets.length; i += 4) await Promise.all(assets.slice(i, i + 4).map(item => read('a', item.url)));
@@ -659,7 +661,7 @@ test('external management refresh fails confirmation across logout without re-ad
  const started = new Promise(resolve => { entered = resolve; }), paused = new Promise(resolve => { release = resolve; });
  const response = () => corsResponse('https://cdn.test/public.js', 'public', { 'cache-control': 'public, immutable, max-age=3600', 'content-length': '6' });
  const worker = createAssetWorker({ origin: 'https://st.test', cacheStorage: caches, clients: { async get() { return { url: 'https://st.test/' }; } }, fetchImpl: async input => {
-  const url = String(input?.url || input); if (url.includes('/plan')) return Response.json({ version: 1, namespace: 'alice', enabled: true, external: true, assets: [] });
+  const url = String(input?.url || input); if (url.includes('/plan')) return Response.json({ version: 1,consent, namespace: 'alice', enabled: true, external: true, assets: [] });
   if (url.includes('/logout')) return new Response('logout');
   if (refreshing) { entered(); return paused; } return response();
  } });
@@ -679,7 +681,7 @@ test('identity gate covers slow network and slow cleanup independently, includin
   const startedCleanup = new Promise(resolve => { cleanupStarted = resolve; });
   const worker = createAssetWorker({ origin: 'https://st.test', cacheStorage: caches, clients: { async get() { return { url: 'https://st.test/', postMessage() {} }; } }, fetchImpl: async input => {
    const url = String(input?.url || input);
-   if (url.includes('/plan')) return Response.json({ version: 1, namespace: account, enabled: true, assets: [{ url: '/scripts/private.js', revision: 'r1', bytes: 5, kind: 'script' }] });
+   if (url.includes('/plan')) return Response.json({ version: 1,consent, namespace: account, enabled: true, assets: [{ url: '/scripts/private.js', revision: 'r1', bytes: 5, kind: 'script' }] });
    if (url.includes('/logout')) { await pausedNetwork; if (order === 'network-fails') throw new Error('offline'); account = 'bob'; return new Response('logout'); }
    if (url.includes('/static-assets/read')) return new Response(account === 'alice' ? 'alice' : 'bob!!');
    return new Response('native');
@@ -702,7 +704,7 @@ test('identity gate covers slow network and slow cleanup independently, includin
 test('external cache read failure is a failed management refresh but preserves native read fallback', async () => {
  const caches = storage(); let downloads = 0;
  const worker = createAssetWorker({ origin: 'https://st.test', cacheStorage: caches, clients: { async get() { return { url: 'https://st.test/' }; } }, fetchImpl: async input => {
-  if (String(input?.url || input).includes('/plan')) return Response.json({ version: 1, namespace: 'alice', enabled: true, external: true, assets: [] });
+  if (String(input?.url || input).includes('/plan')) return Response.json({ version: 1,consent, namespace: 'alice', enabled: true, external: true, assets: [] });
   downloads++; return corsResponse(input.url, 'data', { 'cache-control': 'public,max-age=3600,immutable', 'content-length': '4' });
  } });
  const tasks = [], read = () => worker.handle({ clientId: 'one', request: new Request('https://cdn.test/file.woff2'), waitUntil: job => tasks.push(job) });
@@ -729,7 +731,7 @@ test('a new navigation reclaims prepared but unbound revisions after a later sou
 
 test('new revisions do not rescan unchanged deferred pins on every admission', async () => {
  const caches = storage(), assets = Array.from({ length: 64 }, (_, i) => ({ url: `/scripts/revision${i}.js`, kind: 'script', revision: 'v1', bytes: 1 }));
- let plan = { version: 1, namespace: 'one', enabled: true, assets }, visits = 0;
+ let plan = { version: 1,consent, namespace: 'one', enabled: true, assets }, visits = 0;
  const worker = createAssetWorker({ origin: 'https://st.test', cacheStorage: caches, clients: { async get() { return { url: 'https://st.test/' }; } }, fetchImpl: async input => String(input?.url || input).includes('/plan') ? Response.json(plan) : new Response('x') });
  const load = async id => { for (let offset = 0; offset < assets.length; offset += 4) await Promise.all(assets.slice(offset, offset + 4).map(item => worker.handle({ clientId: id, request: new Request('https://st.test' + item.url) }))); };
  await load('old'); plan = { ...plan, assets: assets.map(item => ({ ...item, revision: 'v2' })) };
@@ -749,7 +751,7 @@ test('final MessageChannel confirmation cannot reveal the old account paths whil
  const started = new Promise(resolve => { entered = resolve; }), readWait = new Promise(resolve => { releaseRead = resolve; }), noticeWait = new Promise(resolve => { releaseNotice = resolve; });
  const worker = createAssetWorker({ origin: 'https://st.test', cacheStorage: caches, clients: { async get() { if (holdNotices) await noticeWait; return { url: 'https://st.test/', postMessage() {} }; } }, fetchImpl: async input => {
   const url = String(input?.url || input);
-  if (url.includes('/plan')) return Response.json({ version: 1, namespace: account, enabled: true, assets: [{ url: source, revision: 'r1', kind: 'script', bytes: 7 }] });
+  if (url.includes('/plan')) return Response.json({ version: 1,consent, namespace: account, enabled: true, assets: [{ url: source, revision: 'r1', kind: 'script', bytes: 7 }] });
   if (url.includes('/logout')) { account = 'bob'; return new Response('logout'); }
   if (refreshing) { entered(); return readWait; } return new Response('private');
  } });
@@ -985,4 +987,21 @@ test('disposing the request owner prevents a late background response from repla
  await worker.handle({clientId:'one',request,waitUntil:p=>tasks.push(p)});await ready;
  await worker.message({source:{id:'one'},data:{type:'tavern-sprint-assets-dispose'},ports:[{postMessage(){}}]});release();await Promise.all(tasks);
  f.setError(new TypeError('offline'));assert.equal((await f.read()).marker,'image');
+});
+
+test('unaccepted consent does not reuse a persisted worker binding',async()=>{
+ const f=fixture();await f.request();f.plan.consent={version:'2026-12-05',accepted:false,deploymentAccepted:true,scope:'user-a'};
+ const restarted=createAssetWorker({origin:'https://st.test',cacheStorage:f.caches,clients:{async get(){return {url:'https://st.test/'};}},fetchImpl:async input=>String(input?.url||input).includes('/plan')?Response.json(f.plan):new Response('native')});
+ const response=await restarted.handle({clientId:'one',request:new Request('https://st.test/scripts/extensions/demo/audio.m4a')});
+ assert.equal(await response.text(),'native');assert.ok((await f.caches.keys()).some(name=>name.includes('user-a')));
+});
+test('consent suspension prevents rebinding without purging asset data',async()=>{
+ const f=fixture();await f.request();let result;
+ await f.worker.message({source:{id:'one'},data:{type:'tavern-sprint-consent-suspend'},ports:[{postMessage:value=>result=value}]});
+ assert.equal(result.consentVersion,'2026-12-05');assert.equal(await (await f.request()).text(),'native');assert.ok((await f.caches.keys()).some(name=>name.includes('user-a')));
+});
+test('suspended page remains native after worker restart even after account accepts',async()=>{
+ const f=fixture();await f.request();await f.worker.message({source:{id:'one'},data:{type:'tavern-sprint-consent-suspend'},ports:[{postMessage(){}}]});
+ const restarted=createAssetWorker({origin:'https://st.test',cacheStorage:f.caches,clients:{async get(){return {url:'https://st.test/'};}},fetchImpl:async input=>String(input?.url||input).includes('/plan')?Response.json(f.plan):new Response('native')});
+ assert.equal(await (await restarted.handle({clientId:'one',request:new Request('https://st.test/scripts/extensions/demo/audio.m4a')})).text(),'native');
 });
