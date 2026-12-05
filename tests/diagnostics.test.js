@@ -13,6 +13,22 @@ test('diagnostics uses flat private counters and live startup counters without i
     assert.match(get('快速回复').textContent,/Unavailable/);dom.window.close();
 });
 
+test('diagnostics has three RTL-aware peer tabs with feature takeover separate from full raw status',async t=>{
+    const {createI18n}=await import('../frontend/i18n.js');
+    const dom=new JSDOM('<section></section>');t.after(()=>dom.window.close());const container=dom.window.document.querySelector('section');
+    const i18n=createI18n({globals:dom.window,loadLocale:async()=>({})});let reads=0;
+    const raw={runtime:{active:true,metrics:{readsCoalesced:3}},features:[{label:'角色索引',status:{state:'ready',label:'已就绪 · 等待扩展注册'},renderStatus:()=>i18n.t('已就绪'),tone:'running'}]};
+    const diagnostics=createDiagnostics({container,i18n,globals:dom.window,read:()=>{reads++;return raw;}});t.after(()=>diagnostics.dispose());diagnostics.refresh();
+    const tabs=[...container.querySelectorAll('[role=tab]')];assert.equal(tabs.length,3);
+    assert.deepEqual(tabs.map(tab=>tab.textContent),['概览','功能接管','原始 JSON']);
+    assert.doesNotMatch(container.querySelector('.ts-diagnostic-overview').textContent,/角色索引/);
+    assert.match(container.querySelector('.ts-diagnostic-features').textContent,/角色索引已就绪/);
+    tabs[0].dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));assert.equal(tabs[1].getAttribute('aria-selected'),'true');
+    await i18n.setLanguage('ar');tabs[1].dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));assert.equal(tabs[0].getAttribute('aria-selected'),'true');
+    tabs[0].dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'End',bubbles:true}));assert.equal(tabs[2].getAttribute('aria-selected'),'true');
+    assert.equal(reads,1);assert.equal(JSON.parse(container.querySelector('pre').textContent).features[0].status.label,'已就绪 · 等待扩展注册');
+    diagnostics.refresh();assert.equal(tabs[2].getAttribute('aria-selected'),'true');
+});
 test('chat batch diagnostics show actual progress in both the overview and raw JSON', t => {
     const dom = new JSDOM('<section></section>');
     t.after(() => dom.window.close());
@@ -55,4 +71,22 @@ test('disabled chat batching never appears running even when an idle scheduler e
     assert.equal(section.querySelector('dd').dataset.tone, 'off');
     assert.match(section.textContent, /本页未启用/);
     assert.doesNotMatch(section.textContent, /0\/0|已就绪/);
+});
+
+test('visible chat diagnostics follow progress events and stop listening on disposal', t => {
+    const dom=new JSDOM('<section></section>');t.after(()=>dom.window.close());const container=dom.window.document.querySelector('section');
+    let completed=1;dom.window.__tavernSprintChatRenderBatch=true;
+    dom.window.__tavernSprintChatRenderScheduler={snapshot:()=>({loading:true,completed,total:8})};
+    const diagnostics=createDiagnostics({container,globals:dom.window,read:()=>({runtime:{}})});diagnostics.refresh();
+    completed=4;dom.window.dispatchEvent(new dom.window.Event('tavern-sprint:chat-render-status'));
+    assert.match(container.querySelector('.ts-diagnostic-overview').textContent,/4\/8/);
+    container.hidden=true;completed=5;dom.window.dispatchEvent(new dom.window.Event('tavern-sprint:chat-render-status'));
+    assert.doesNotMatch(container.querySelector('.ts-diagnostic-overview').textContent,/5\/8/);
+    container.hidden=false;diagnostics.dispose();completed=6;dom.window.dispatchEvent(new dom.window.Event('tavern-sprint:chat-render-status'));
+    assert.doesNotMatch(container.querySelector('.ts-diagnostic-overview').textContent,/6\/8/);
+});
+test('chat scheduler read errors remain errors rather than fabricated zero progress',t=>{
+    const dom=new JSDOM('<section></section>');t.after(()=>dom.window.close());const container=dom.window.document.querySelector('section');
+    const diagnostics=createDiagnostics({container,globals:{__tavernSprintChatRenderBatch:true,__tavernSprintChatRenderScheduler:{snapshot(){throw Error('unreadable scheduler');}}},read:()=>({runtime:{}})});t.after(()=>diagnostics.dispose());diagnostics.refresh();
+    assert.match(container.textContent,/unreadable scheduler/);assert.doesNotMatch(container.textContent,/0\/0/);assert.equal(container.querySelector('[data-tone="error"]').textContent,'unreadable scheduler');
 });

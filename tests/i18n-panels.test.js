@@ -30,21 +30,21 @@ test('cache locale switching preserves policies, pagination, raw names and scope
     const effectivePolicy={ttlMs:86400000,behavior:'cache',cdnProvider:'none',source:{ttlMs:'default'}};
     const manager={summary:async()=>{summaries++;return {entries:52,bytes:100,effectivePolicy,categories:[{id:'worlds',entries:52,bytes:100,available:true,effectivePolicy}]}},list:async({cursor})=>{lists++;return {items:[{id:cursor?'second':'first',label:'保存设置',path:'删除',categoryId:'worlds',bytes:null,effectivePolicy,capabilities:{refresh:{allowed:false,reason:'该项目策略为不保留缓存'}}}],total:52,nextCursor:cursor?null:'next'}}};
     const panel=createCachePanel({container,manager,i18n});await panel.open();
-    const category=container.querySelector('.ts-cache-category');category.open=true;await flush();
+    const category=container.querySelector('.ts-cache-category');await flush();
     category.querySelector('.ts-cache-next').click();await flush();
     const ttl=category.querySelector('[name=ttlSeconds]');ttl.value='123';
     const custom=category.querySelector('[name=customLabel]');custom.value='世界书';
     const pageLabel=category.querySelector('.ts-cache-pagination');const requests=[summaries,lists];
     for(const locale of Object.keys(LANGUAGES)){
         await i18n.setLanguage(locale);
-        assert.equal(ttl.value,'123');assert.equal(custom.value,'世界书');assert.equal(category.open,true);
+        assert.equal(ttl.value,'123');assert.equal(custom.value,'世界书');assert.equal(category.hidden,false);
         assert.equal(container.querySelector('.ts-cache-name').textContent,i18n.t('世界书'));
         assert.equal(category.querySelector('.ts-cache-item .ts-cache-name').textContent,'保存设置');
         assert.match(category.querySelector('.ts-cache-item-meta').textContent,/删除/);
         assert.equal(pageLabel.querySelector('span').textContent,i18n.t('第 {0} 页 · 共 {1} 项',2,52));
         assert.equal(category.querySelector('[name=ttlSeconds]'),ttl);
         assert.deepEqual([summaries,lists],requests);
-        const copy=container.cloneNode(true);copy.querySelectorAll('.ts-cache-item .ts-cache-name,.ts-cache-item-meta').forEach(node=>node.remove());
+        const copy=container.cloneNode(true);copy.querySelectorAll('.ts-cache-item .ts-cache-name,.ts-cache-resource .ts-cache-name,.ts-cache-item-meta').forEach(node=>node.remove());
         if(!locale.startsWith('zh'))assert.doesNotMatch(copy.textContent,/[\u3400-\u9fff]/,locale);
     }
     panel.close();
@@ -55,11 +55,11 @@ test('CDN locale switching preserves credential drafts, raw public paths and mak
     const panel=createCdnPanel({container,i18n,fetchImpl:async()=>{requests++;return Response.json(state)}});await panel.open();
     const secret=container.querySelector('[name=token]');secret.value='draft-secret';
     const path=container.querySelector('[data-purge-path]');path.checked=true;
-    const credential=container.querySelector('.ts-cdn-credentials');credential.open=true;
+    const credential=container.querySelector('.ts-cdn-credentials');container.querySelector('[aria-controls=ts-cdn-credentials]').click();
     for(const locale of Object.keys(LANGUAGES)){
         await i18n.setLanguage(locale);
         assert.equal(secret.value,'draft-secret');assert.equal(container.querySelector('[name=token]'),secret);
-        assert.equal(path.checked,true);assert.equal(path.parentNode.textContent,'/保存设置.js');assert.equal(path.parentNode.querySelector('bdi').dir,'ltr');assert.equal(container.querySelector('[name=publicPaths]').dir,'ltr');assert.equal(credential.open,true);assert.equal(requests,1);
+        assert.equal(path.checked,true);assert.equal(path.parentNode.textContent,'/保存设置.js');assert.equal(path.parentNode.querySelector('bdi').dir,'ltr');assert.equal(container.querySelector('[name=publicPaths]').dir,'ltr');assert.equal(credential.hidden,false);assert.equal(requests,1);
         const copy=container.cloneNode(true);copy.querySelector('.ts-cdn-purge-paths').remove();
         if(!locale.startsWith('zh'))assert.doesNotMatch(copy.textContent,/[\u3400-\u9fff]/,locale);
     }
@@ -97,9 +97,9 @@ test('cache identity failures retranslate their status without retrying the requ
 });
 
 test('post-operation statistics failures preserve nested dynamic translations',async t=>{
-    const {container,i18n}=mount(t);let summaries=0;
+    const {container,i18n,dom}=mount(t);dom.window.confirm=()=>true;let summaries=0;
     const failure=new Error('无法确认当前用户身份 (403)，未操作本地缓存');failure.render=()=>i18n.t('无法确认当前用户身份 ({0})，未操作本地缓存',403);
-    const manager={summary:async()=>{if(summaries++)throw failure;return {entries:1,bytes:10,categories:[{id:'worlds',entries:1,bytes:10,available:true}]}},remove:async()=>({removedEntries:1,removedBytes:10,failures:[]})};
+    const manager={summary:async()=>{if(summaries++)throw failure;return {entries:1,bytes:10,categories:[{id:'worlds',entries:1,bytes:10,available:true}]}},list:async()=>({items:[],total:0}),remove:async()=>({removedEntries:1,removedBytes:10,failures:[]})};
     const panel=createCachePanel({container,manager,i18n});await i18n.setLanguage('en');await panel.open();
     container.querySelector('.ts-cache-category-remove').click();await flush();
     const status=container.querySelector('.ts-cache-inventory-status');assert.equal(status.textContent,i18n.t('目录统计更新失败：{0}',failure.render()));assert.doesNotMatch(status.textContent,/[\u3400-\u9fff]/);
@@ -131,7 +131,7 @@ test('external source labels translate in every locale without translating card 
     const {dom,container,i18n}=mount(t);let calls=0;
     const manager={summary:async()=>({categories:[{id:'external',entries:1,bytes:1,available:true,sourceTracking:true}]}),list:async()=>{calls++;return {items:[{id:'x',label:'image.png',categoryId:'external',bytes:null,knownBytes:0,unknownSizeEntries:1,sourceKind:'character',sources:[{kind:'character',id:'卡片.png',label:'保存设置'}],capabilities:{}}],total:1};}};
     const panel=createCachePanel({container,manager,i18n});t.after(panel.close);await panel.open();
-    container.querySelector('.ts-cache-category').open=true;await flush();
+    await flush();
     const select=container.querySelector('.ts-cache-source-filter');select.value='character';select.dispatchEvent(new dom.window.Event('change'));await flush();
     const strategy=container.querySelector('.ts-cache-item [name=externalStrategy]'),interval=container.querySelector('.ts-cache-item [name=externalRefreshSeconds]');
     strategy.value='network-first';interval.value='123';
