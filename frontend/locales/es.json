@@ -772,5 +772,6 @@
   "加载成功 · 本次用时 {0} 秒": "Carga completada · Tiempo de carga: {0} s",
   "界面设置": "Ajustes de interfaz",
   "运行详情已更新": "Detalles de ejecución actualizados",
-  "运行详情刷新失败，请重试": "No se pudieron actualizar los detalles de ejecución. Inténtalo de nuevo."
+  "运行详情刷新失败，请重试": "No se pudieron actualizar los detalles de ejecución. Inténtalo de nuevo.",
+  "关闭进度显示": "Desactivar el progreso de carga"
 }

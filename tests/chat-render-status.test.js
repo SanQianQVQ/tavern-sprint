@@ -192,3 +192,26 @@ test('C does not announce success when native fallback becomes ready after a rea
     assert.equal(document.querySelector('[data-tavern-sprint-chat-status]'), null);
     assert.equal(document.querySelector('#chat').inert, false);
 });
+
+test('off suppresses loading UI and completion without scheduling display work', t => {
+    const { view, tick, timers, toasts, document } = timedView(t, 'off');
+    view.update(loading()); assert.equal(timers.size, 0);
+    tick(1000); view.update(building()); view.update(ready());
+    assert.equal(document.querySelector('[data-tavern-sprint-chat-status]'), null);
+    assert.notEqual(document.querySelector('#chat').inert, true);
+    assert.equal(toasts.length, 0); assert.equal(timers.size, 0);
+});
+
+test('off toggles immediately during loading, restores current progress and clears owned completion', t => {
+    const { view, tick, timers, toasts, document, globals } = timedView(t);
+    const mode = value => globals.dispatchEvent(new globals.CustomEvent('tavern-sprint:chat-progress-style', { detail: value }));
+    view.update(loading()); tick(100); mode('off'); assert.equal(timers.size, 0);
+    mode('overlay'); tick(149); assert.equal(document.querySelector('[data-tavern-sprint-chat-status]'), null);
+    tick(1); assert.ok(document.querySelector('[data-tavern-sprint-chat-status]'));
+    mode('off'); assert.equal(document.querySelector('[data-tavern-sprint-chat-status]'), null);
+    assert.equal(document.querySelector('#chat').inert, false); assert.equal(timers.size, 0);
+    tick(100); mode('overlay'); assert.ok(document.querySelector('[data-tavern-sprint-chat-status]'));
+    view.update(ready()); assert.equal(toasts.length, 1);
+    mode('off'); assert.equal(toasts[0].toast[0].isConnected, false);
+    view.update(loading(2)); tick(1000); view.update(ready(2)); assert.equal(toasts.length, 1);
+});

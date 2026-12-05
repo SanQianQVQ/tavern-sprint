@@ -1037,6 +1037,8 @@ test('chat progress selector keeps default C and changes presentation without sa
     select.value = 'toast';
     select.dispatchEvent(new env.w.Event('change'));
     assert.equal(env.w.localStorage.getItem('tavernSprint.chatProgressStyle'), 'toast');
+    select.value = 'off'; select.dispatchEvent(new env.w.Event('change'));
+    assert.equal(env.w.localStorage.getItem('tavernSprint.chatProgressStyle'), 'off');
     assert.equal(env.calls.length, before);
     assert.deepEqual([...env.w.document.querySelectorAll('select[data-feature]')].map(node => node.value), choices);
 });
