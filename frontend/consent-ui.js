@@ -9,12 +9,12 @@ export function createConsentUi({ document = globalThis.document, i18n, onAccept
     launcher.append(reopen);
     (document.querySelector('#extensions_settings2, #extensions_settings') || document.body).append(launcher);
     const dialog = document.createElement('dialog'); dialog.className = 'ts-consent-dialog'; dialog.setAttribute('aria-labelledby','ts-consent-title');
-    dialog.innerHTML = `<header><h2 id="ts-consent-title" tabindex="-1"></h2><select class="text_pole ts-consent-language"></select></header><p class="ts-consent-intro"></p><div class="ts-consent-body" tabindex="0"></div><p class="ts-consent-status" role="status" aria-live="polite"></p><label class="ts-consent-deployment ts-consent-ack" hidden><input type="checkbox" class="ts-consent-deployment-check"><span></span></label><label class="ts-consent-personal ts-consent-ack"><input type="checkbox" class="ts-consent-check"><span></span></label><footer><button type="button" class="menu_button ts-consent-decline"></button><button type="button" class="menu_button ts-consent-deployment-retry" hidden></button><button type="button" class="menu_button ts-consent-retry" hidden></button><button type="button" class="menu_button ts-consent-reload" hidden></button><button type="button" class="menu_button ts-consent-accept" disabled></button></footer>`;
+    dialog.innerHTML = `<header><h2 id="ts-consent-title" tabindex="-1"></h2><select class="text_pole ts-consent-language"></select></header><p class="ts-consent-intro"></p><div class="ts-consent-body" tabindex="0"></div><p class="ts-consent-status" role="status" aria-live="polite"></p><p class="ts-consent-reason" dir="auto" hidden></p><label class="ts-consent-deployment ts-consent-ack" hidden><input type="checkbox" class="ts-consent-deployment-check"><span></span></label><label class="ts-consent-personal ts-consent-ack"><input type="checkbox" class="ts-consent-check"><span></span></label><footer><button type="button" class="menu_button ts-consent-decline"></button><button type="button" class="menu_button ts-consent-deployment-retry" hidden></button><button type="button" class="menu_button ts-consent-retry" hidden></button><button type="button" class="menu_button ts-consent-reload" hidden></button><button type="button" class="menu_button ts-consent-accept" disabled></button></footer>`;
     document.body.append(dialog);
     const find = selector => dialog.querySelector(selector);
     const deploymentCheck = find('.ts-consent-deployment-check');
     const check = find('.ts-consent-check'), accept = find('.ts-consent-accept'), status = find('.ts-consent-status'), language = find('select');
-    let blocked = false, busy = false, accepted = false, deploymentRequired = false, message = '', focusBefore;
+    let blocked = false, busy = false, accepted = false, deploymentRequired = false, message = '', failureReason = '', focusBefore;
     const automatic = document.createElement('option'); automatic.value = 'auto'; language.append(automatic);
     for (const [code,label] of Object.entries(LANGUAGES)) { const option=document.createElement('option'); option.value=code; option.textContent=label; language.append(option); }
     function render() {
@@ -35,6 +35,8 @@ export function createConsentUi({ document = globalThis.document, i18n, onAccept
         find('.ts-consent-personal span').textContent = t('我已阅读并同意上述条款。');
         find('.ts-consent-decline').textContent=t(accepted ? '关闭' : '拒绝，继续使用酒馆');
         accept.textContent=t('确认'); find('.ts-consent-retry').textContent=t('重试'); find('.ts-consent-deployment-retry').textContent=t('重试部署准备'); find('.ts-consent-reload').textContent=t('刷新页面');
+        const detail = find('.ts-consent-reason');
+        detail.textContent = failureReason; detail.hidden = !failureReason;
         status.textContent=t(message); accept.disabled=blocked || busy || !check.checked || deploymentRequired && !deploymentCheck.checked; accept.hidden=accepted; find('.ts-consent-personal').hidden=accepted;
     }
     function close() { if (typeof dialog.close === 'function') dialog.close(); else dialog.removeAttribute('open'); focusBefore?.focus?.(); }
@@ -54,11 +56,11 @@ export function createConsentUi({ document = globalThis.document, i18n, onAccept
     language.addEventListener('change',async()=>{try{await i18n.setLanguage(language.value,{persist:true});render();}catch{message='语言包加载失败，请重试。';render();}});
     accept.addEventListener('click',async()=>{
         if (blocked || busy || !check.checked || deploymentRequired && !deploymentCheck.checked) return;
-        busy=true; message='正在保存确认…';render();
-        try { const result=await onAccept(); accepted=true;find('.ts-consent-deployment-retry').hidden=!(result?.isAdmin === true && result.activation?.state === 'failed');message=result?.activation?.requiresRestart ? '确认已保存。请先重启酒馆服务器，再刷新页面启用 TavernSprint。' : result?.activation && result.activation.state !== 'active' ? '部署尚未启用。请管理员检查服务器状态后重试。' : '确认已保存。请刷新页面后启用 TavernSprint。';find('.ts-consent-reload').hidden=false; }
+        busy=true; message='正在保存确认…';failureReason='';render();
+        try { const result=await onAccept(); accepted=true;failureReason=result?.activation?.state !== 'active' ? result?.activation?.reason || '' : '';find('.ts-consent-deployment-retry').hidden=!(result?.isAdmin === true && result.activation?.state === 'failed');message=result?.activation?.requiresRestart ? '确认已保存。请先重启酒馆服务器，再刷新页面启用 TavernSprint。' : result?.activation && result.activation.state !== 'active' ? '部署尚未启用。请管理员检查服务器状态后重试。' : '确认已保存。请刷新页面后启用 TavernSprint。';find('.ts-consent-reload').hidden=false; }
         catch(error) {message=error.message;}
         finally {busy=false;render();}
     });
     render();
-    return {open, setState({error='',disabled=false,reloadRequired=false,confirmed=false,deploymentRequired:needsDeployment=false,retryDeployment=false}={}) { find('.ts-consent-deployment-retry').hidden=!retryDeployment; deploymentRequired=needsDeployment;message=error;blocked=disabled;accepted=confirmed;find('.ts-consent-retry').hidden=!disabled;find('.ts-consent-reload').hidden=!reloadRequired;render(); }, removeLauncher(){launcher.remove();}};
+    return {open, setState({error='',reason='',disabled=false,reloadRequired=false,confirmed=false,deploymentRequired:needsDeployment=false,retryDeployment=false}={}) { find('.ts-consent-deployment-retry').hidden=!retryDeployment; deploymentRequired=needsDeployment;message=error;failureReason=reason;blocked=disabled;accepted=confirmed;find('.ts-consent-retry').hidden=!disabled;find('.ts-consent-reload').hidden=!reloadRequired;render(); }, removeLauncher(){launcher.remove();}};
 }
