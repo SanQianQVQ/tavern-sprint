@@ -768,5 +768,10 @@
   "缩略图": "Miniaturas",
   "缩略图本地缓存": "Cache local de miniaturas",
   "按账号缓存已加载的角色、Persona 和背景缩略图；可设置期限、手动清理，本站换图后自动失效。": "Armazena por conta as miniaturas carregadas de personagens, personas e fundos. Permite definir a validade e limpar manualmente; alterações de imagem neste site invalidam o cache.",
-  "预热失败": "Falha no pré-carregamento"
+  "预热失败": "Falha no pré-carregamento",
+  "加载成功 · 本次用时 {0} 秒": "Carregamento concluído · Tempo: {0} s",
+  "界面设置": "Configurações da interface",
+  "运行详情已更新": "Detalhes de execução atualizados",
+  "运行详情刷新失败，请重试": "Não foi possível atualizar os detalhes de execução. Tente novamente.",
+  "关闭进度显示": "Ocultar progresso de carregamento"
 }

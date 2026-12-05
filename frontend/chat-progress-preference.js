@@ -6,6 +6,7 @@ export const CHAT_PROGRESS_STYLES = {
     inline: 'A · 输入框上方细进度条',
     toast: 'B · 酒馆原生提示',
     overlay: 'C · 聊天区加载占位（默认）',
+    off: '关闭进度显示',
 };
 export function readChatProgressStyle(globals = globalThis) {
     try {
