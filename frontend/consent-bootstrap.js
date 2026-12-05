@@ -27,7 +27,7 @@ export async function bootConsent({ globals = globalThis, document = globals.doc
                 if (state.mode === 'server' && state.activation?.state !== 'active') {
                     requiresReload = true;
                     await stopConsentFeatures(globals);await suspend(globals);
-                    ui.setState({confirmed:true,disabled:true,reloadRequired:true,retryDeployment:state.isAdmin === true && state.activation?.state === 'failed',error:state.activation?.requiresRestart ? '确认已保存。请先重启酒馆服务器，再刷新页面启用 TavernSprint。' : '部署尚未启用。请管理员检查服务器状态后重试。'});
+                    ui.setState({reason:state.activation?.reason,confirmed:true,disabled:true,reloadRequired:true,retryDeployment:state.isAdmin === true && state.activation?.state === 'failed',error:state.activation?.requiresRestart ? '确认已保存。请先重启酒馆服务器，再刷新页面启用 TavernSprint。' : '部署尚未启用。请管理员检查服务器状态后重试。'});
                     ui.open();return;
                 }
                 if (requiresReload) {
@@ -43,7 +43,7 @@ export async function bootConsent({ globals = globalThis, document = globals.doc
             const retirement = await suspend(globals);
             const error = retirement.reloadRequired ? '旧版资源缓存仍控制本页。请刷新页面以停止旧版接管，再阅读并确认条款。'
                 : state.mode === 'server' && !state.deploymentAccepted ? state.isAdmin === true ? '管理员请分别确认全站部署与本人使用；两项均不会默认勾选。' : '管理员尚未确认部署条款，请联系管理员后重试。' : '';
-            ui.setState({error:state.activation?.state === 'failed' ? '部署尚未启用。请管理员检查服务器状态后重试。' : error,retryDeployment:state.isAdmin === true && state.activation?.state === 'failed',disabled:retirement.reloadRequired || state.mode === 'server' && !state.deploymentAccepted && state.isAdmin !== true,reloadRequired:retirement.reloadRequired,deploymentRequired:state.mode === 'server' && !state.deploymentAccepted && state.isAdmin === true});
+            ui.setState({reason:state.activation?.state === 'failed' ? state.activation.reason : '',error:state.activation?.state === 'failed' ? '部署尚未启用。请管理员检查服务器状态后重试。' : error,retryDeployment:state.isAdmin === true && state.activation?.state === 'failed',disabled:retirement.reloadRequired || state.mode === 'server' && !state.deploymentAccepted && state.isAdmin !== true,reloadRequired:retirement.reloadRequired,deploymentRequired:state.mode === 'server' && !state.deploymentAccepted && state.isAdmin === true});
         } catch (error) {
             requiresReload = true;
             await stopConsentFeatures(globals);
