@@ -907,7 +907,9 @@ test('maintenance actions show unavailable reasons without hiding update policy'
     assert.equal(d.querySelector('.ts-stage-update').disabled,true);
     assert.equal(d.querySelector('.ts-update-check-enabled').disabled,false);
     await env.localization.setLanguage('en');
-    assert.doesNotMatch(d.querySelector('#ts-panel-maintenance').textContent,/[\u3400-\u9fff]/u);
+    const translated = d.querySelector('#ts-panel-maintenance').cloneNode(true);
+    translated.querySelector('#ts-language').remove(); // Language names intentionally remain native.
+    assert.doesNotMatch(translated.textContent,/[\u3400-\u9fff]/u);
 });
 
 test('maintenance does not retain a green server result after a later check or staging failure',async t=>{
@@ -1026,11 +1028,18 @@ test('chat progress selector keeps default C and changes presentation without sa
     await env.listeners.get('settled')();
     const select = env.w.document.querySelector('#ts-chat-progress-style');
     assert.equal(select.value, 'overlay');
+    const settings = select.closest('.ts-interface-settings');
+    assert.ok(settings);
+    assert.equal(settings.closest('[role=tabpanel]').id, 'ts-panel-maintenance');
+    for (const id of ['ts-layout', 'ts-theme', 'ts-language']) assert.ok(settings.querySelector(`#${id}`));
+    assert.equal(settings.querySelector('#ts-layout').value, 'cards');
     const before = env.calls.length;
     const choices = [...env.w.document.querySelectorAll('select[data-feature]')].map(node => node.value);
     select.value = 'toast';
     select.dispatchEvent(new env.w.Event('change'));
     assert.equal(env.w.localStorage.getItem('tavernSprint.chatProgressStyle'), 'toast');
+    select.value = 'off'; select.dispatchEvent(new env.w.Event('change'));
+    assert.equal(env.w.localStorage.getItem('tavernSprint.chatProgressStyle'), 'off');
     assert.equal(env.calls.length, before);
     assert.deepEqual([...env.w.document.querySelectorAll('select[data-feature]')].map(node => node.value), choices);
 });

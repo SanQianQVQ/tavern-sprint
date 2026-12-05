@@ -17,7 +17,7 @@ export function createDiagnostics({ container, read, globals = globalThis, i18n 
     const copyFeedback = container.querySelector('.ts-diagnostic-copy-feedback');
     i18n.bindAttribute(refreshButton,'aria-label',()=>t('刷新详情'));
     i18n.bindAttribute(refreshButton,'title',()=>t('刷新详情'));
-    let copyState = 'idle', copyTimer, disposed = false;
+    let copyState = 'idle', copyTimer, refreshTimer, refreshToast, disposed = false;
     const timers = document.defaultView;
     let lastSnapshot;
     const debugExport = createDebugExport({container,read:()=>{refresh();return lastSnapshot;},environment,log,getContext,signal,globals,i18n});
@@ -164,9 +164,28 @@ export function createDiagnostics({ container, read, globals = globalThis, i18n 
         lastSnapshot = { ...value, snapshots, startup };
         json.textContent = JSON.stringify(lastSnapshot, null, 2);
     }
-    refreshButton.addEventListener('click',refresh);
+    function clearRefreshFeedback() {
+        timers.clearTimeout(refreshTimer);
+        refreshButton.classList.remove('ts-refresh-feedback');
+    }
+    function manualRefresh() {
+        clearRefreshFeedback();
+        refreshToast?.remove();
+        refreshButton.classList.add('ts-refresh-feedback');
+        const options = { timeOut: 2500, extendedTimeOut: 500, escapeHtml: true, preventDuplicates: false };
+        try {
+            refresh();
+        } catch {
+            clearRefreshFeedback();
+            refreshToast = globals.toastr?.error(t('运行详情刷新失败，请重试'), undefined, options);
+            return;
+        }
+        refreshToast = globals.toastr?.success(t('运行详情已更新'), undefined, options);
+        refreshTimer = timers.setTimeout(clearRefreshFeedback, 500);
+    }
+    refreshButton.addEventListener('click',manualRefresh);
     const changed = () => { if (container.isConnected && !container.closest('[hidden]')) refresh(); };
     const events = ['tavern-sprint:mvu-status','tavern-sprint:chat-render-status'];
     for (const event of events) globals.addEventListener?.(event, changed);
-    return { refresh, dispose() { disposed = true; debugExport.dispose(); timers.clearTimeout(copyTimer); copyButton.removeEventListener('click',copyJson); refreshButton.removeEventListener('click',refresh); for (const event of events) globals.removeEventListener?.(event, changed); i18n.releaseTree(container); } };
+    return { refresh, dispose() { disposed = true; debugExport.dispose(); timers.clearTimeout(copyTimer); clearRefreshFeedback(); refreshToast?.remove(); copyButton.removeEventListener('click',copyJson); refreshButton.removeEventListener('click',manualRefresh); for (const event of events) globals.removeEventListener?.(event, changed); i18n.releaseTree(container); } };
 }

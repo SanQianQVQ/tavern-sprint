@@ -65,3 +65,27 @@ test('known v0.1.21 adapter upgrades, normalizes, removes and reinstalls without
     assert.equal((await installChatRenderPatch(root)).supported, false);
     await assert.rejects(removeChatRenderPatch(root), /modified/);
 });
+
+test('detailed-progress adapter upgrades failure reporting without changing its native restoration', async t => {
+    const { chatRenderPatchStatus, removeChatRenderPatch } = await import('../server/chat-render-patch.js');
+    const native = JSON.parse(gunzipSync(await fs.readFile(new URL('./fixtures/chat-render-native.json.gz', import.meta.url))));
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'chat-feedback-upgrade-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    for (const [file, source] of Object.entries(native)) {
+        await fs.mkdir(path.dirname(path.join(root, file)), { recursive: true });
+        await fs.writeFile(path.join(root, file), source);
+    }
+    assert.equal((await installChatRenderPatch(root)).supported, true);
+    for (const file of ['public/script.js', 'public/scripts/group-chats.js']) {
+        const current = await fs.readFile(path.join(root, file), 'utf8');
+        const previous = current.replace(/^ *if \(!response\.ok\) tavernSprintNavigation\?\.fail\?\.\(\);\n/gm, '').replace(/^ *tavernSprintNavigation\?\.fail\?\.\(\);\n/gm, '');
+        assert.notEqual(previous, current);
+        await fs.writeFile(path.join(root, file), previous);
+        assert.equal(normalizeChatRenderPatch(previous, file), native[file]);
+    }
+    assert.equal((await chatRenderPatchStatus(root)).supported, false);
+    assert.equal((await installChatRenderPatch(root)).supported, true);
+    assert.equal((await chatRenderPatchStatus(root)).supported, true);
+    await removeChatRenderPatch(root);
+    for (const [file, source] of Object.entries(native)) assert.equal(await fs.readFile(path.join(root, file), 'utf8'), source);
+});

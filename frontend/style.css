@@ -311,3 +311,15 @@
     #tavern-sprint-settings .ts-diagnostic-export-actions { margin-inline-start:auto; }
     #tavern-sprint-settings .ts-debug-export { max-width:100%; white-space:normal; }
 }
+
+#tavern-sprint-settings .ts-interface-settings { margin-bottom:24px; padding-bottom:20px; border-bottom:1px solid var(--ts-line); }
+#tavern-sprint-settings .ts-interface-settings h3 { margin:0 0 16px; }
+#tavern-sprint-settings .ts-interface-settings .ts-layout-preference { border-top:0; padding-top:0; margin-top:0; }
+#tavern-sprint-settings .ts-interface-settings .ts-language-row label { font-size:14px; color:var(--ts-ink); }
+#tavern-sprint-settings .ts-interface-settings .ts-language-row select { font-size:14px; padding:8px; }
+#tavern-sprint-settings .ts-interface-settings .ts-chat-progress-preference { font-size:14px; }
+
+#tavern-sprint-settings .ts-diagnostic-refresh.ts-refresh-feedback { color:var(--ts-accent); background:var(--ts-raised); }
+#tavern-sprint-settings .ts-refresh-feedback svg { animation:ts-diagnostic-refresh-spin .5s ease-in-out infinite; }
+@keyframes ts-diagnostic-refresh-spin { to { transform:rotate(360deg); } }
+@media (prefers-reduced-motion:reduce) { #tavern-sprint-settings .ts-refresh-feedback svg { animation:none; } }
