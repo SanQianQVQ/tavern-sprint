@@ -1,4 +1,4 @@
-export const CACHE_CATEGORIES = ['worlds', 'presets', 'extensions', 'static', 'external'];
+export const CACHE_CATEGORIES = ['worlds', 'presets', 'extensions', 'static', 'external', 'thumbnails'];
 export const DEFAULT_CACHE_POLICY = { ttlMs: 86400000, behavior: 'cache', cdnProvider: 'none', customLabel: '', externalStrategy: 'stale-while-revalidate', externalRefreshMs: 600000 };
 export function validatePolicy(target, patch) {
     if (!target || !['default', 'category', 'item'].includes(target.level)) throw new Error('无效的缓存策略目标');

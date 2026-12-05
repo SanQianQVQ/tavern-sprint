@@ -8,6 +8,7 @@ export const FEATURES = {
     mvuPreload: { label: 'MVU 框架资源预热', description: '空闲预热 MVU 并保存到插件缓存，切卡时复用、到期更新，不修改角色卡。仅装前端时使用 HTTP 预热。', server: false, providers: ['tavern', 'native'], default: 'native' },
     worldCache: { label: '世界书本地缓存', description: '把用过的世界书保存在当前浏览器；生成和编辑前批量确认版本，未改正文不再重复下载。', server: true, providers: ['tavern', 'native'], default: 'native' },
     presetCache: { label: '预设本地缓存', description: '按需模式下复用已确认版本的预设正文，减少刷新后的重复下载；只缓存实际使用的内容。', server: true, providers: ['tavern', 'native'], default: 'native' },
+    thumbnailCache: { label: '缩略图本地缓存', description: '按账号缓存已加载的角色、Persona 和背景缩略图；可设置期限、手动清理，本站换图后自动失效。', server: true, providers: ['tavern', 'native'], default: 'native' },
     assetCache: { label: '通用扩展资源缓存', description: '缓存扩展的 JavaScript、CSS 和媒体资源；先核实版本清单，同一页面保持代码版本一致。', server: true, providers: ['tavern', 'native'], default: 'native' },
     silencePreload: { label: 'Silence 音频加速', description: '提前准备 Silence 的静音音频，使用压缩传输和本地缓存，保留播放及 Range 请求行为。', server: true, providers: ['tavern', 'native'], default: 'native' },
     littleWhiteBoxPreload: { label: '小白X 资源预加载', description: '利用小白X构建清单提前准备所需资源，不提前执行扩展代码。', server: true, providers: ['tavern', 'native'], default: 'native' },
@@ -36,7 +37,7 @@ export const FEATURES = {
     heavyTaskBudget: { label: '重任务并发预算', description: '角色、预设和世界书的重读取共享并发预算，优先处理前台请求；可能延长后台索引完成时间。', server: true, experimental: true, providers: ['tavern', 'native'], default: 'native' },
     extensionInitTasks: { label: '扩展注册任务调度', description: '对开发者主动注册的面板和历史消息任务按需执行、分帧处理；未接入的扩展保持原初始化方式。', server: true, experimental: true, providers: ['tavern', 'native'], default: 'native' },
 };
-export const ASSET_CACHE_FEATURES = ['assetCache', 'silencePreload', 'littleWhiteBoxPreload', 'externalAssetCache', 'characterResourceCache'];
+export const ASSET_CACHE_FEATURES = ['assetCache', 'thumbnailCache', 'silencePreload', 'littleWhiteBoxPreload', 'externalAssetCache', 'characterResourceCache'];
 export function defaultProviders() {
     return Object.fromEntries(Object.entries(FEATURES).map(([key, feature]) => [key, feature.default]));
 }

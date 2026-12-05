@@ -69,7 +69,7 @@ export function createStaticAssetService(root,{userExtensionsEnabled=()=>false,h
         if(closed)throw error('Static resource service closed',503);
         const id=await identity(user),entries=new Map();
         const enabled=providers.mvuPreload==='tavern'||ASSET_CACHE_FEATURES.some(name=>providers[name]==='tavern');
-        if(!enabled)return {version:1,namespace:id,enabled:false,mvu:false,external:false,characterResources:false,silencePreload:false,assets:[],limits:ASSET_LIMITS};
+        if(!enabled)return {version:1,namespace:id,enabled:false,thumbnails:false,mvu:false,external:false,characterResources:false,silencePreload:false,assets:[],limits:ASSET_LIMITS};
         let visited=0,truncated=false;
         async function walk(directory,base) {
             let children;try{children=await fs.readdir(directory,{withFileTypes:true});}catch(error){if(error.code==='ENOENT')return;throw error;}
@@ -96,7 +96,7 @@ export function createStaticAssetService(root,{userExtensionsEnabled=()=>false,h
             for(const name of ['scripts','css','lib','webfonts'])await walk(path.join(root,'public',name),`/${name}/`);
         } else if(localAssets) await walk(path.join(root,'public/scripts/extensions/third-party'),PREFIX);
         if(localAssets&&await userExtensionsEnabled(user))await walk(user.directories.extensions,PREFIX);
-        return {version:1,namespace:id,enabled:true,mvu:providers.mvuPreload==='tavern',external:providers.externalAssetCache==='tavern',characterResources:providers.characterResourceCache==='tavern',silencePreload:providers.silencePreload==='tavern',assets:[...entries.values()],limits:ASSET_LIMITS,truncated};
+        return {version:1,namespace:id,enabled:true,thumbnails:providers.thumbnailCache==='tavern',mvu:providers.mvuPreload==='tavern',external:providers.externalAssetCache==='tavern',characterResources:providers.characterResourceCache==='tavern',silencePreload:providers.silencePreload==='tavern',assets:[...entries.values()],limits:ASSET_LIMITS,truncated};
     }
     async function readResource(user,providers,input,{acceptEncoding='',compressionMode='native',gzipLevel=6}={}) {
         if(closed)throw error('Static resource service closed',503);
