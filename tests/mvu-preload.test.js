@@ -202,3 +202,77 @@ test('unconfirmed worker channel timeout stops the remaining prewarm queue',asyn
  __tavernSprintAssetCache:{warmMvu:async()=>{calls++;throw Object.assign(Error('channel timeout'),{code:'ASSET_CACHE_TIMEOUT'});}}};
  const runtime=installMvuPreload({globals,context:{}});await runtime.scan();assert.equal(calls,1);assert.equal(runtime.snapshot().skipped,8);runtime.dispose();
 });
+
+function retryFixture(fetch) {
+    const timers = new Map(); let next = 0;
+    const globals = {fetch, setTimeout:(fn, delay)=>{const id=++next;timers.set(id,{fn,delay});return id;},clearTimeout:id=>timers.delete(id),
+        requestIdleCallback:fn=>setImmediate(fn),cancelIdleCallback:clearImmediate};
+    return {runtime:installMvuPreload({globals,context:{}}),timers,
+        fire(delay){const entry=[...timers].find(([,timer])=>timer.delay===delay);assert.ok(entry,`timer ${delay}`);timers.delete(entry[0]);entry[1].fn();}};
+}
+
+test('transient failures retry with bounded backoff while successful sources stay cached', async()=>{
+    const calls=new Map();const fixture=retryFixture(async input=>{calls.set(input,(calls.get(input)||0)+1);return new Response('ok',{status:input===url?503:200});});
+    const {runtime,timers}=fixture;
+    try {
+        await runtime.scan();assert.equal(runtime.snapshot().failed,1);
+        for(const delay of [30000,120000,300000]) {fixture.fire(delay);await runtime.scan();}
+        const item=runtime.snapshot().resources.find(item=>item.url===url);
+        assert.equal(item.attempts,4);assert.equal(item.autoRetries,3);assert.equal(item.nextRetryAt,null);assert.equal(item.canRetry,true);
+        assert.equal(calls.get(url),4);assert.equal([...calls.values()].filter(count=>count===1).length,8);assert.equal(timers.size,0);
+    } finally {runtime.dispose();}
+});
+
+test('manual retry is immediate, deduplicated, cancels backoff and clears prior failure on success',async()=>{
+    let failed=true;const {runtime,timers}=retryFixture(async input=>new Response('ok',{status:input===url&&failed?503:200}));
+    try {await runtime.scan();failed=false;assert.equal(runtime.retry(url),true);assert.equal(runtime.retry(url),false);assert.equal(runtime.retry(url.replace('@master','@unknown')),false);
+        await runtime.scan();const state=runtime.snapshot(),item=state.resources.find(item=>item.url===url);
+        assert.equal(state.failed,0);assert.equal(state.completed,9);assert.equal(item.error,'');assert.equal(item.attempts,2);assert.equal(item.canRetry,false);assert.equal(timers.size,0);
+    } finally {runtime.dispose();}
+});
+
+test('stable failures require manual retry and disposal clears all scheduled retries',async()=>{
+    const {runtime,timers}=retryFixture(async input=>new Response('',{status:input===url?404:503}));
+    await runtime.scan();const item=runtime.snapshot().resources.find(item=>item.url===url);
+    assert.equal(item.nextRetryAt,null);assert.equal(item.canRetry,true);assert.equal(timers.size,8);
+    runtime.dispose();assert.equal(timers.size,0);assert.equal(runtime.retry(url),false);
+});
+
+test('retry bytes remain charged and exhausting the page budget removes earlier backoff plans',async()=>{
+    const timers=new Map(); let calls=0;
+    const globals={fetch:()=>assert.fail(),setTimeout:(fn,delay)=>{timers.set(fn,{fn,delay});return fn;},clearTimeout:id=>timers.delete(id),requestIdleCallback:fn=>setImmediate(fn),cancelIdleCallback:clearImmediate,
+        __tavernSprintAssetCache:{warmMvu:async()=>{calls++;throw Object.assign(new Error('network'),{code:'MVU_NETWORK',receivedBytes:8*1024*1024});}}};
+    const next=installMvuPreload({globals,context:{}});
+    try {await next.scan();assert.equal(calls,2);assert.equal(timers.size,0);assert.equal(next.snapshot().resources[0].nextRetryAt,null);assert.equal(next.retry(next.snapshot().resources[0].url),false);assert.equal(next.snapshot().resources[0].retryBlockedReason,'page-byte-budget');}
+    finally {next.dispose();}
+});
+
+test('unknown worker budget stays blocked across later scans and manual retries',async()=>{
+    let calls=0,content='';const globals={fetch:()=>assert.fail(),setTimeout,clearTimeout,requestIdleCallback:fn=>setImmediate(fn),cancelIdleCallback:clearImmediate,
+        TavernHelper:{getScriptTrees:()=>[script(content)]},__tavernSprintAssetCache:{warmMvu:async()=>{calls++;throw Object.assign(new Error('unknown'),{code:'ASSET_CACHE_TIMEOUT'});}}};
+    const runtime=installMvuPreload({globals,context:{}});
+    try {await runtime.scan();const failed=runtime.snapshot().resources.find(item=>item.status==='failed');assert.equal(runtime.retry(failed.url),false);assert.equal(failed.retryBlockedReason,'budget-unknown');content=`import '${url.replace('@master','@new')}'`;await runtime.scan();assert.equal(calls,1);}
+    finally {runtime.dispose();}
+});
+
+test('synchronous status subscribers cannot start concurrent drains',async()=>{
+    let runtime,active=0,peak=0,calls=0;
+    const globals={setTimeout,clearTimeout,requestIdleCallback:fn=>setImmediate(fn),cancelIdleCallback:clearImmediate,
+        CustomEvent:class{},dispatchEvent(){void runtime?.scan();},fetch:async()=>{active++;calls++;peak=Math.max(peak,active);await new Promise(resolve=>setImmediate(resolve));active--;return new Response('ok');}};
+    runtime=installMvuPreload({globals,context:{}});
+    try {await runtime.scan();assert.equal(calls,9);assert.equal(peak,1);}
+    finally {runtime.dispose();}
+});
+
+test('manual attempts preserve cumulative failed bytes while resetting per-attempt bytes',async()=>{
+    const budgets=[];let failed=true;
+    const globals={fetch:()=>assert.fail(),setTimeout,clearTimeout,requestIdleCallback:fn=>setImmediate(fn),cancelIdleCallback:clearImmediate,
+        __tavernSprintAssetCache:{warmMvu:async(input,{byteBudget})=>{
+            if(input===url){budgets.push(byteBudget);if(failed)throw Object.assign(new Error('storage'),{receivedBytes:2*1024*1024});return {stored:true,bytes:1024,receivedBytes:1024};}
+            return {stored:true,bytes:1,receivedBytes:0,cacheHit:true};
+        }}};
+    const runtime=installMvuPreload({globals,context:{}});
+    try {await runtime.scan();assert.equal(runtime.retry(url),true);await runtime.scan();failed=false;assert.equal(runtime.retry(url),true);await runtime.scan();
+        assert.deepEqual(budgets,[16*1024*1024,14*1024*1024,12*1024*1024]);const state=runtime.snapshot();assert.equal(state.receivedBytes,4*1024*1024+1024);assert.equal(state.resources.find(item=>item.url===url).bytes,1024);assert.equal(state.failed,0);}
+    finally {runtime.dispose();}
+});

@@ -496,7 +496,7 @@ panel.querySelector('.ts-save').addEventListener('click', async event => {
         panel.querySelector('.ts-update-auto-enabled').disabled = !panel.querySelector('.ts-update-check-enabled').checked;
     }
 });
-const diagnostics = createDiagnostics({ i18n, container: panel.querySelector('#ts-panel-runtime'), read: () => ({
+const diagnostics = createDiagnostics({ i18n, retryMvu: url => runtime.retryMvu(url), container: panel.querySelector('#ts-panel-runtime'), read: () => ({
     runtime: runtime.snapshot(), preload: preloadMetrics, features: diagnosticFeatures,
 }) });
 (document.querySelector('#extensions_settings2') || document.querySelector('#extensions_settings')).append(panel);

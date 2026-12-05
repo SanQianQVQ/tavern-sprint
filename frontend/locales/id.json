@@ -773,5 +773,14 @@
   "界面设置": "Pengaturan antarmuka",
   "运行详情已更新": "Detail runtime diperbarui",
   "运行详情刷新失败，请重试": "Tidak dapat memperbarui detail runtime. Coba lagi.",
-  "关闭进度显示": "Sembunyikan progres pemuatan"
+  "关闭进度显示": "Sembunyikan progres pemuatan",
+  "尝试次数：{0}": "Percobaan: {0}",
+  "自动重试次数：{0}/3": "Percobaan ulang otomatis: {0}/3",
+  "自动重试时间：{0}": "Jadwal percobaan ulang otomatis: {0}",
+  "重试资源：{0}": "Coba ulang sumber daya: {0}",
+  "下载结果尚未确认，请刷新页面后重试": "Hasil unduhan belum dikonfirmasi. Muat ulang halaman untuk mencoba lagi.",
+  "本页下载预算已用完，请刷新页面后重试": "Batas unduhan halaman ini telah habis. Muat ulang halaman untuk mencoba lagi.",
+  "此资源当前无需重试": "Sumber daya ini belum memerlukan percobaan ulang.",
+  "本页无法手动重试": "Percobaan ulang manual tidak tersedia di halaman ini.",
+  "未能安排重试，请刷新详情后再试": "Percobaan ulang tidak dapat dimasukkan ke antrean. Segarkan detail dan coba lagi."
 }

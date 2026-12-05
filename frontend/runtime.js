@@ -173,6 +173,7 @@ export function installRuntime({ providers = {}, capabilities = {}, metrics = {}
     let active = true;
     let disposed;
     const runtime = {
+        retryMvu: url => mvu?.retry(url) ?? false,
         configurationSignal: configurationLifetime.signal,
         confirmSettingsSave: transport.confirmSettingsSave,
         snapshot: () => ({ active, providers: { ...effective }, capabilities: structuredClone(current), metrics: { ...metrics }, mvu:mvu?.snapshot() ?? null, ...transport.snapshot() }),

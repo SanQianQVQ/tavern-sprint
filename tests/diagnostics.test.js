@@ -187,3 +187,43 @@ test('manual refresh animates and confirms updated data; automatic refresh stays
     assert.equal(timers.size, 0);
     button.click(); assert.equal(reads, 4);
 });
+
+test('MVU retry controls target only the failed resource and prevent duplicate stale-button submissions', t => {
+    const dom=new JSDOM('<section></section>');t.after(()=>dom.window.close());
+    const container=dom.window.document.querySelector('section'),calls=[];
+    const failed={url:'https://example.test/fail.js',status:'failed',bytes:0,error:'HTTP 503',attempts:1,autoRetries:0,nextRetryAt:Date.UTC(2026,11,6,10,30),canRetry:true,retryBlockedReason:''};
+    const success={...failed,url:'https://example.test/ok.js',status:'completed',bytes:512000,storage:'CacheStorage',canRetry:false,nextRetryAt:null,error:''};
+    const mvu={phase:'complete',completed:1,failed:1,resources:[failed,success]};
+    const diagnostics=createDiagnostics({container,globals:dom.window,read:()=>({runtime:{active:true,mvu}}),retryMvu:url=>{
+        calls.push(url);failed.status='queued';failed.canRetry=false;failed.nextRetryAt=null;mvu.failed=0;
+        dom.window.dispatchEvent(new dom.window.Event('tavern-sprint:mvu-status'));return true;
+    }});t.after(()=>diagnostics.dispose());diagnostics.refresh();
+    const button=container.querySelector('.ts-mvu-retry');assert.ok(button);assert.equal(container.querySelectorAll('.ts-mvu-retry').length,1);
+    assert.match(button.getAttribute('aria-label'),/fail\.js/);assert.match(container.textContent,/尝试次数：1/);assert.match(container.textContent,/自动重试时间：/);
+    button.focus();button.click();button.click();assert.deepEqual(calls,[failed.url]);
+    assert.equal(container.querySelector('.ts-mvu-retry'),null);assert.match(container.querySelector('.ts-mvu-warmup-list').textContent,/已安排/);
+    assert.equal(container.querySelector('.ts-mvu-warmup-list dd').dataset.tone,'processing');
+    failed.status='completed';failed.bytes=1024;failed.attempts=2;mvu.completed=2;
+    dom.window.dispatchEvent(new dom.window.Event('tavern-sprint:mvu-status'));
+    assert.equal(container.querySelector('.ts-mvu-warmup-list dd').dataset.tone,'running');assert.match(container.textContent,/尝试次数：2/);
+});
+
+test('blocked MVU retries explain their cause and disposed diagnostics cannot submit',t=>{
+    const dom=new JSDOM('<section></section>');t.after(()=>dom.window.close());const container=dom.window.document.querySelector('section');let calls=0;
+    const resources=['disposed','budget-unknown','page-byte-budget','not-failed'].map((reason,index)=>({url:`https://example.test/${index}.js`,status:'failed',bytes:0,error:'failed',attempts:1,autoRetries:0,canRetry:false,retryBlockedReason:reason,nextRetryAt:null}));
+    const retryable={...resources[0],url:'https://example.test/retry.js',canRetry:true,retryBlockedReason:''};resources.push(retryable);
+    const diagnostics=createDiagnostics({container,globals:dom.window,read:()=>({runtime:{mvu:{phase:'complete',failed:5,resources}}}),retryMvu:()=>{calls++;return false;}});diagnostics.refresh();
+    const buttons=[...container.querySelectorAll('.ts-mvu-retry')];assert.equal(buttons.length,5);
+    for(const button of buttons.slice(0,4)){assert.equal(button.disabled,true);assert.ok(button.getAttribute('aria-describedby'));}
+    assert.match(container.textContent,/本页下载预算已用完/);assert.match(container.textContent,/下载结果尚未确认/);
+    buttons[4].click();assert.equal(calls,1);assert.match(container.textContent,/未能安排重试/);
+    const old=container.querySelector('.ts-mvu-retry:not(:disabled)');diagnostics.dispose();old.click();assert.equal(calls,1);
+});
+
+test('MVU narrow-layout rule outranks both generic diagnostic and resource grids',async()=>{
+    const {readFile}=await import('node:fs/promises');
+    const css=await readFile(new URL('../frontend/style.css',import.meta.url),'utf8');
+    const mobile=css.match(/@container tavern-sprint \(max-width:540px\) \{([\s\S]*?)\n\}/)?.[1];
+    assert.ok(mobile);
+    assert.match(mobile,/#tavern-sprint-settings \.ts-mvu-resources \.ts-mvu-warmup-list\s*\{[^}]*grid-template-columns:minmax\(0,1fr\)/);
+});

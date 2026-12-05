@@ -104,9 +104,33 @@ test('mixed-source prewarm keeps successful large scripts usable through the rea
   assert.equal(state.phase,'complete');assert.equal(state.completed,5);assert.equal(state.failed,4);assert.equal(state.skipped,0);
   assert.equal(state.bytes,5*500*1024);assert.equal(f.fetches,9);
   assert.ok(state.resources.filter(item=>item.status==='completed').every(item=>item.storage==='CacheStorage' && item.bytes===500*1024));
-  assert.ok(state.resources.filter(item=>item.status==='failed').every(item=>item.error));
+  assert.ok(state.resources.filter(item=>item.status==='failed').every(item=>item.httpStatus===503 && item.error.includes('HTTP 503')));
   assert.equal(cache.snapshot().active,true);
   assert.equal((await f.load()).text,body);assert.equal(f.fetches,9,'helper import reuses the successful source despite failed mirrors');
   await runtime.scan();assert.equal(f.fetches,9,'completed sources are not downloaded again');
+  const failedUrl=state.resources.find(item=>item.status==='failed').url;
+  f.fetchOverride=async()=>new Response('missing',{status:404});
+  assert.equal(runtime.retry(failedUrl),true);
+  assert.equal(runtime.snapshot().resources.find(item=>item.url===failedUrl).httpStatus,null);
+  await runtime.scan();
+  let failed=runtime.snapshot().resources.find(item=>item.url===failedUrl);
+  assert.equal(failed.httpStatus,404);assert.match(failed.error,/HTTP 404/);assert.equal(failed.nextRetryAt,null);
+  f.fetchOverride=async request=>cors(body,{'cache-control':'no-store'},request.url);
+  assert.equal(runtime.retry(failedUrl),true);await runtime.scan();
+  failed=runtime.snapshot().resources.find(item=>item.url===failedUrl);
+  assert.equal(failed.httpStatus,null);assert.doesNotMatch(failed.error,/HTTP 200/);assert.equal(failed.nextRetryAt,null);
+  f.fetchOverride=async request=>cors(body,{},request.url);
+  assert.equal(runtime.retry(failedUrl),true);await runtime.scan();
+  const recovered=runtime.snapshot().resources.find(item=>item.url===failedUrl);
+  assert.equal(recovered.status,'completed');assert.equal(recovered.httpStatus,null);assert.equal(recovered.error,'');
+
  } finally {runtime?.dispose();cache.dispose();}
+});
+
+test('worker exposes bounded retry metadata for transient HTTP, network and download deadlines',async()=>{
+ for (const status of [404,408,429,503]) {const f=fixture();f.fetchOverride=async()=>new Response('',{status});const result=await f.warm();assert.equal(result.httpStatus,status);assert.equal(result.receivedBytes,0);}
+ const f=fixture();f.fetchOverride=async()=>{throw new TypeError('network failed');};assert.equal((await f.warm()).code,'MVU_NETWORK');
+ const timed=fixture({timing:{setTimeout:fn=>setTimeout(fn,1),clearTimeout}});
+ timed.fetchOverride=request=>new Promise((resolve,reject)=>request.signal.addEventListener('abort',()=>reject(new DOMException('Aborted','AbortError'))));
+ assert.equal((await timed.warm()).code,'MVU_TIMEOUT');
 });

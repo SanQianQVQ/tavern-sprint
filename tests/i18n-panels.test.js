@@ -144,3 +144,18 @@ test('external source labels translate in every locale without translating card 
         if(!locale.startsWith('zh'))assert.doesNotMatch(copy.textContent,/[\u3400-\u9fff]/,locale);
     }
 });
+
+test('MVU retry controls and schedules translate live without changing source URLs or submitting requests',async t=>{
+    const {dom,container,i18n}=mount(t);let calls=0;
+    const resource={url:'https://example.test/source.js',status:'failed',bytes:0,error:'HTTP 503',attempts:2,autoRetries:1,nextRetryAt:Date.UTC(2026,11,6,10,30),canRetry:true,retryBlockedReason:''};
+    const diagnostics=createDiagnostics({container,i18n,globals:dom.window,retryMvu:()=>{calls++;return true;},read:()=>({runtime:{mvu:{phase:'complete',failed:1,resources:[resource]}}})});t.after(()=>diagnostics.dispose());diagnostics.refresh();
+    const button=container.querySelector('.ts-mvu-retry');
+    for(const locale of Object.keys(LANGUAGES)){
+        await i18n.setLanguage(locale);
+        assert.equal(container.querySelector('.ts-mvu-retry'),button);assert.equal(button.textContent,i18n.t('重试'));
+        assert.equal(button.getAttribute('aria-label'),i18n.t('重试资源：{0}',resource.url));
+        assert.match(container.querySelector('.ts-mvu-retry-time').textContent,/2026|٢٠٢٦|২০২৬|۲۰۲۶/);
+        assert.equal(container.querySelector('.ts-mvu-warmup-list dt').textContent,resource.url);assert.equal(calls,0);
+        if(!locale.startsWith('zh'))assert.doesNotMatch(container.querySelector('.ts-mvu-warmup-list').textContent,/[\u3400-\u9fff]/,locale);
+    }
+});

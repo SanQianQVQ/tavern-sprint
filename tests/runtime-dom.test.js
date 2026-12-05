@@ -232,3 +232,20 @@ test('MVU predictive activation waits for APP_READY without helper and honors di
         assert.equal(events.listenerCount('ready') + events.listenerCount('chat'), 0);
     }
 });
+
+test('runtime exposes failed-source retry and cancels it on identity changes',async()=>{
+    const env=environment(),globals=env.globals;let calls=0;
+    globals.requestIdleCallback=fn=>setImmediate(fn);globals.cancelIdleCallback=clearImmediate;
+    globals.__tavernSprintAssetCache={warmMvu:async()=>{calls++;throw new Error('storage failed');}};
+    const runtime=installRuntime({...env,providers:{mvuPreload:'tavern'},activationSettled:true});
+    try {
+        for(let i=0;i<100&&runtime.snapshot().mvu?.failed!==9;i++)await new Promise(resolve=>setImmediate(resolve));
+        const item=runtime.snapshot().mvu.resources[0];assert.equal(calls,9);
+        assert.equal(runtime.retryMvu(item.url),true);assert.equal(runtime.retryMvu(item.url),false);
+        await globals.fetch('/api/users/logout',{method:'POST'});
+        assert.equal(runtime.snapshot().mvu.phase,'disposed');
+        assert.equal(runtime.snapshot().mvu.resources[0].status,'cancelled');
+        assert.equal(runtime.retryMvu(item.url),false);
+    } finally {await runtime.dispose();}
+    const disabled=installRuntime({...env,providers:{}});assert.equal(disabled.retryMvu('https://example.test'),false);await disabled.dispose();
+});

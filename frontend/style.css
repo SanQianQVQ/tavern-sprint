@@ -130,6 +130,17 @@
 #tavern-sprint-settings .ts-diagnostic-overview>.ts-note { grid-column:1/-1; }
 #tavern-sprint-settings .ts-mvu-resources dl { grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
 #tavern-sprint-settings .ts-mvu-resources dt { unicode-bidi:isolate; }
+#tavern-sprint-settings .ts-mvu-resource { min-width:0; padding-bottom:.75rem; }
+#tavern-sprint-settings .ts-mvu-retry-details { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:.25rem 1rem; margin-top:.4rem; color:var(--ts-muted); }
+#tavern-sprint-settings .ts-mvu-retry-time { flex-basis:100%; }
+#tavern-sprint-settings .ts-mvu-retry-note { display:block; margin-top:.4rem; color:var(--ts-warning); }
+#tavern-sprint-settings .ts-mvu-retry { min-height:36px; margin-top:.5rem; }
+@container tavern-sprint (max-width:540px) {
+    #tavern-sprint-settings .ts-mvu-resources .ts-mvu-warmup-list { grid-template-columns:minmax(0,1fr); gap:.4rem; }
+    #tavern-sprint-settings .ts-mvu-warmup-list dd { text-align:start; }
+    #tavern-sprint-settings .ts-mvu-retry-details { justify-content:flex-start; }
+}
+
 #tavern-sprint-settings .ts-metrics { direction:ltr; text-align:start; white-space:pre-wrap; overflow-wrap:anywhere; font-size:.8em; padding:.8rem; border:1px solid var(--ts-line); border-radius:5px; background:var(--ts-raised); max-height:260px; overflow:auto; }
 #tavern-sprint-settings .ts-about-meta { display:grid; grid-template-columns:auto minmax(0,1fr); gap:.5rem 1rem; font-size:.85em; margin:1rem 0; }
 #tavern-sprint-settings .ts-about-meta dt { color:var(--ts-muted); }

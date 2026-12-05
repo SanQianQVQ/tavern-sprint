@@ -8,6 +8,7 @@ const COMMON_URLS = [
 const APP_READY = Symbol.for('tavern-sprint.mvu-app-ready');
 const MAX_BYTES = 8 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 16 * 1024 * 1024;
+const RETRY_DELAYS = [30000, 120000, 300000];
 
 function frameworkUrl(value) {
     try {
@@ -51,10 +52,15 @@ export function collectMvuImports(trees) {
 export function installMvuPreload({ globals = globalThis, context = globals.SillyTavern?.getContext?.() ?? {}, refreshMode = 'auto' } = {}) {
     const lifetime = new AbortController(), resources = new Map(), queue = [], listeners = [];
     const state = { available:false, predictiveAvailable:typeof globals.fetch === 'function', phase:'waiting', cacheMode:globals.__tavernSprintAssetCache ? 'plugin' : 'http', refreshMode:refreshMode === 'reload' ? 'reload' : 'auto', scheduled:0, completed:0, failed:0, skipped:0, active:0, bytes:0, receivedBytes:0, discovered:0 };
-    const discovered = new Set();
+    const discovered = new Set(), retryTimers = new Map();
+    let budgetUnknown = false, notifying = false;
     let closed = false, ready = globals[APP_READY] === true, draining, idleCancel;
     const notify = () => {
-        if (typeof globals.dispatchEvent === 'function' && typeof globals.CustomEvent === 'function') globals.dispatchEvent(new globals.CustomEvent('tavern-sprint:mvu-status'));
+        if (notifying) return;
+        notifying = true;
+        try {
+            if (typeof globals.dispatchEvent === 'function' && typeof globals.CustomEvent === 'function') globals.dispatchEvent(new globals.CustomEvent('tavern-sprint:mvu-status'));
+        } finally { notifying = false; }
     };
     const observation = observeMvuLoads({ globals, accepts:frameworkUrl,
         warmedAt:url=>resources.get(url)?.completedAt, onChange:notify });
@@ -68,13 +74,46 @@ export function installMvuPreload({ globals = globalThis, context = globals.Sill
             queue.splice(queued, 1);
         } else {
             if (resources.size >= 32) return;
-            resource = { url, source, status:'queued', bytes:0, error:'' };
+            resource = { url, source, status:'queued', bytes:0, error:'', httpStatus:null, attempts:0, autoRetries:0, nextRetryAt:null };
             resources.set(url, resource); state.scheduled++;
         }
         // Reserve common-source capacity, but prioritize the current scripts.
         const common = source === 'script' ? queue.findIndex(item => item.source === 'common') : -1;
         if (common >= 0) queue.splice(common, 0, resource);
         else queue.push(resource);
+    }
+    function retryBlockedReason(resource) {
+        if (closed) return 'disposed';
+        if (budgetUnknown) return 'budget-unknown';
+        if (state.receivedBytes >= MAX_TOTAL_BYTES) return 'page-byte-budget';
+        if (resource.status !== 'failed') return 'not-failed';
+        return '';
+    }
+    function cancelRetry(resource) {
+        globals.clearTimeout(retryTimers.get(resource.url));
+        retryTimers.delete(resource.url); resource.nextRetryAt = null;
+    }
+    function startDraining() {
+        // Assign before drain emits synchronous status events, which may scan again.
+        if (ready && !closed && !draining && queue.length && state.predictiveAvailable) {
+            draining = Promise.resolve().then(drain).finally(() => { draining = undefined; startDraining(); });
+        }
+        return draining ?? Promise.resolve();
+    }
+    function retry(resource, automatic = false) {
+        if (!resource || retryBlockedReason(resource)) return false;
+        cancelRetry(resource);
+        resource.status = 'queued'; resource.bytes = 0; resource.error = ''; resource.httpStatus = null;
+        resource.retryAutomatic = automatic; state.failed--;
+        queue.push(resource); startDraining(); notify(); return true;
+    }
+    function scheduleRetry(resource, error) {
+        const temporary = error.code === 'MVU_NETWORK' || error.code === 'MVU_TIMEOUT'
+            || error.httpStatus === 408 || error.httpStatus === 429 || (error.httpStatus >= 500 && error.httpStatus <= 599);
+        if (!temporary || retryBlockedReason(resource) || resource.autoRetries >= RETRY_DELAYS.length) return;
+        const delay = RETRY_DELAYS[resource.autoRetries];
+        resource.nextRetryAt = Date.now() + delay;
+        retryTimers.set(resource.url, globals.setTimeout(() => { cancelRetry(resource); if (!retry(resource, true)) notify(); }, delay));
     }
     function waitForIdle() {
         state.phase = 'idle'; notify();
@@ -89,8 +128,8 @@ export function installMvuPreload({ globals = globalThis, context = globals.Sill
     async function drain() {
         while (!closed && queue.length) {
             const resource = queue.shift();
-            if (state.receivedBytes >= MAX_TOTAL_BYTES) {
-                resource.status = 'skipped'; resource.error = 'page-byte-budget'; state.skipped++; continue;
+            if (budgetUnknown || state.receivedBytes >= MAX_TOTAL_BYTES) {
+                resource.status = 'skipped'; resource.error = budgetUnknown ? 'budget-unknown' : 'page-byte-budget'; state.skipped++; continue;
             }
             await waitForIdle();
             if (closed) break;
@@ -102,6 +141,7 @@ export function installMvuPreload({ globals = globalThis, context = globals.Sill
             // Plugin downloads own their deadline in the worker so its final
             // byte count arrives before the queue advances to the next source.
             const timeout = cache ? null : globals.setTimeout(() => { timedOut = true; controller.abort(); }, 15000);
+            resource.attempts++; if (resource.retryAutomatic) resource.autoRetries++; delete resource.retryAutomatic;
             resource.status = 'active'; state.active = 1; state.phase = 'running'; notify();
             let reader;
             try {
@@ -116,10 +156,10 @@ export function installMvuPreload({ globals = globalThis, context = globals.Sill
                     }
                     continue;
                 }
-                const response = await globals.fetch(resource.url, { credentials:'omit', mode:'cors', cache:state.refreshMode === 'reload' ? 'reload' : 'default', priority:'low', signal:controller.signal });
+                const response = await globals.fetch(resource.url, { credentials:'omit', mode:'cors', cache:state.refreshMode === 'reload' ? 'reload' : 'default', priority:'low', signal:controller.signal }).catch(error => { if (error instanceof TypeError) error.code = 'MVU_NETWORK'; throw error; });
                 if (!response.ok || response.type === 'opaque') {
                     await response.body?.cancel();
-                    throw new Error(`HTTP ${response.status}`);
+                    throw Object.assign(new Error(`HTTP ${response.status}`), {httpStatus:response.status});
                 }
                 reader = response.body?.getReader();
                 if (reader) for (;;) {
@@ -133,14 +173,25 @@ export function installMvuPreload({ globals = globalThis, context = globals.Sill
                 if (!closed) { resource.storage = 'HTTP'; resource.status = 'completed'; resource.completedAt = Date.now(); state.completed++; state.bytes += resource.bytes; }
             } catch (error) {
                 if (!closed) { if (Number.isFinite(error.receivedBytes)) { resource.bytes=error.receivedBytes;state.receivedBytes+=error.receivedBytes; } resource.status = 'failed'; resource.error = timedOut ? 'timeout' : error.message; state.failed++;
+                    if (Number.isInteger(error.httpStatus) && error.httpStatus >= 400 && error.httpStatus <= 599) {
+                        resource.httpStatus = error.httpStatus;
+                        const label = `HTTP ${error.httpStatus}`;
+                        resource.error = error.message === label ? label : `${label}: ${error.message}`;
+                    }
+                    if (timedOut) error = Object.assign(new Error(error.message), {code:'MVU_TIMEOUT'});
+                    if (error instanceof TypeError && reader) error.code = 'MVU_NETWORK';
                     if (error.code === 'ASSET_CACHE_TIMEOUT') {
+                        budgetUnknown = true;
+                        for (const item of resources.values()) cancelRetry(item);
                         // The worker's outcome is unknown. Do not start more
                         // downloads against an unconfirmed remaining budget.
                         for (const pending of queue) { pending.status='skipped';pending.error=error.message;state.skipped++; }
                         queue.length=0;
                     }
+                    scheduleRetry(resource, error);
                 }
             } finally {
+                if (state.receivedBytes >= MAX_TOTAL_BYTES) for (const item of resources.values()) cancelRetry(item);
                 reader?.releaseLock(); globals.clearTimeout(timeout);
                 lifetime.signal.removeEventListener('abort', abort); state.active = 0; notify();
             }
@@ -148,7 +199,8 @@ export function installMvuPreload({ globals = globalThis, context = globals.Sill
         if (!closed) { state.phase = 'complete'; notify(); }
     }
     const runtime = {
-        snapshot: () => ({ ...state, observation:observation.snapshot(), resources:[...resources.values()].map(resource => ({...resource})) }),
+        snapshot: () => ({ ...state, observation:observation.snapshot(), resources:[...resources.values()].map(resource => { const reason = retryBlockedReason(resource); return {...resource, canRetry:!reason, retryBlockedReason:reason}; }) }),
+        retry: url => retry(resources.get(url)),
         scan() {
             if (closed) return Promise.resolve();
             const helper = globals.TavernHelper;
@@ -161,12 +213,11 @@ export function installMvuPreload({ globals = globalThis, context = globals.Sill
             }
             state.discovered = discovered.size;
             notify();
-            if (ready && !draining && queue.length && state.predictiveAvailable) draining = drain().finally(() => { draining = undefined; });
-            return draining ?? Promise.resolve();
+            return startDraining();
         },
         dispose() {
             if (closed) return;
-            closed = true; observation.dispose(); lifetime.abort(); idleCancel?.(); queue.length = 0;
+            closed = true; for (const resource of resources.values()) cancelRetry(resource); observation.dispose(); lifetime.abort(); idleCancel?.(); queue.length = 0;
             for (const resource of resources.values()) if (['queued','active'].includes(resource.status)) resource.status = 'cancelled';
             state.active = 0; state.phase = 'disposed';
             for (const [name, handler] of listeners) context.eventSource.removeListener(name, handler);
