@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { JSDOM } from 'jsdom';
+import { IDBFactory } from 'fake-indexeddb';
 import * as features from '../shared/features.js';
 import * as config from '../frontend/config.js';
 import * as runtime from '../frontend/runtime.js';
@@ -16,7 +17,7 @@ import { cacheCapability } from '../frontend/cache-capabilities.js';
 import { createConnectionMonitor } from '../frontend/connection.js';
 import { applyStartupOwnership, reconcileCharacterOwnership, reconcileSettingsOwnership, settingsOwnershipTarget } from '../frontend/startup.js';
 
-async function mount({ frontendVersion = null, serverVersion, language = 'zh-CN', preference, compression, providers = {}, bridge, early = true, fastConfigResponse, requestResponse, nativeSave, nativeAvailable = true, legacyNative = false, appReady = false, extensionSettings = {} } = {}) {
+async function mount({ indexedDB, frontendVersion = null, serverVersion, language = 'zh-CN', preference, compression, providers = {}, bridge, early = true, fastConfigResponse, requestResponse, nativeSave, nativeAvailable = true, legacyNative = false, appReady = false, extensionSettings = {} } = {}) {
     const dom = new JSDOM('<head></head><body><div id="extensions_settings2"></div><div id="chat"></div><div id="character_template"><img></div><div id="user_avatar_template"><img></div><div id="inline_avatar_template"><img></div></body>', {url:'http://localhost/',runScripts:'outside-only'});
     if (bridge && typeof bridge.settingsAccelerationEnabled === 'boolean' && !bridge.setSettingsAccelerationEnabled) bridge.setSettingsAccelerationEnabled = function (enabled) { this.settingsAccelerationEnabled = enabled; if (!enabled) this.lazyThemeLoadingEnabled = false; };
     dom.window.localStorage.setItem('language', language);
@@ -24,7 +25,7 @@ async function mount({ frontendVersion = null, serverVersion, language = 'zh-CN'
     const localization = createI18n({globals:dom.window,loadLocale:async code=>JSON.parse(await fs.readFile(new URL(`../frontend/locales/${code}.json`,import.meta.url),'utf8'))});
     const w = dom.window, calls = [], listeners = new Map(), toasts = [], idle = [];
     if (appReady) { w.requestIdleCallback = callback => { idle.push(callback); return idle.length; }; w.cancelIdleCallback = () => {}; }
-    Object.assign(w,{Request,Response,Headers,structuredClone,CSS:{supports:()=>true},__baibaokuEarlyBridge:bridge});
+    Object.assign(w,{Request,Response,Headers,structuredClone,indexedDB,CSS:{supports:()=>true},__baibaokuEarlyBridge:bridge});
     Object.defineProperty(w.HTMLImageElement.prototype,'loading',{configurable:true,value:'eager'});
     const payload = {version:serverVersion,compression,providers:{...features.defaultProviders(),...providers},baseline:'1.19.1',capabilities:Object.fromEntries(Object.entries(features.FEATURES).filter(([,v])=>v.server).map(([k])=>[k,{supported:true,reason:''}]))};
     w.fetch=async (url, options) => { if (url instanceof Request) { options = { method: url.method, headers: Object.fromEntries(url.headers), body: await url.clone().text(), signal: url.signal }; url = new URL(url.url).pathname; } calls.push({url,options}); if (requestResponse) { const result = requestResponse(url, options); if (result) return result; } if (url.endsWith('/updates/status')) return Response.json({policy:{checkEnabled:true,autoUpdate:false},isAdmin:true,server:{currentVersion:'0.1.1'},capabilities:{canCheck:true,canStage:true}}); if (url.endsWith('/updates/policy')) return Response.json({policy:JSON.parse(options.body),isAdmin:true,server:{currentVersion:'0.1.1'},capabilities:{canCheck:true,canStage:true}}); return url.includes('fast-config') && fastConfigResponse ? fastConfigResponse() : Response.json(url.includes('fast-config') ? {ok:true,data:JSON.parse(options.body)} : url.endsWith('/config') && options?.method === 'POST' ? {...payload,providers:JSON.parse(options.body).providers} : url === '/api/settings/save' ? {result:'ok'} : payload); };
@@ -362,6 +363,8 @@ test('update switches are separate and persist through a confirmed native save',
     env.w.document.querySelector('.ts-save').click(); await flush();
     assert.ok(env.context.extensionSettings.tavernSprint,env.w.document.querySelector('.ts-feedback').textContent);
     assert.deepEqual(JSON.parse(JSON.stringify(env.context.extensionSettings.tavernSprint.updates)),{checkEnabled:false,autoUpdate:false});
+    assert.equal(env.w.document.querySelector('.ts-feedback').textContent,'策略已保存');
+    assert.equal(env.w.document.querySelector('.ts-feedback').dataset.tone,'running');
     assert.ok(env.toasts.some(toast=>toast.type==='success'));
 });
 
@@ -593,14 +596,14 @@ test('draft changes do not replace the current runtime state', async () => {
 test('cache resources, feature switches and CDN are peer views with resources selected first',async t=>{
     const env=await mount();t.after(env.dispose);const doc=env.w.document;
     const area=doc.querySelector('#ts-panel-cache');
-    assert.equal(area.querySelector('.ts-cache-switches').hidden,true);
+    assert.equal(area.querySelector('#ts-group-5').hidden,true);
     assert.equal(area.querySelector('.ts-cdn').hidden,true);
     assert.ok(area.querySelector('.ts-cache-features'));
-    assert.equal(area.querySelectorAll(':scope>.ts-group-nav button').length,3);
+    assert.equal(area.querySelectorAll(':scope>.ts-module-nav button').length,4);
     doc.querySelector('#ts-tab-cache').click();await flush();
     assert.ok(area.querySelector('.ts-cache-inventory-summary'));
-    doc.querySelector('#ts-cache-switches-tab').click();
-    assert.equal(area.querySelector('.ts-cache-switches').hidden,false);
+    doc.querySelector('#ts-group-5-tab').click();
+    assert.equal(area.querySelector('#ts-group-5').hidden,false);
     assert.equal(doc.querySelector('.ts-actions').hidden,false);
 });
 
@@ -624,12 +627,12 @@ test('predictive MVU stays available without helper and preserves unrelated draf
 test('experiments are grouped and remain off for existing users', async () => {
     const env = await mount();
     try {
-        const names = ['helperEvents', 'chatRenderBatch', 'markdownSpanScan', 'chatDepth', 'startupReadAhead', 'backgroundGalleryLazy', 'characterWorker', 'heavyTaskBudget', 'extensionInitTasks', 'characterResourceCache'];
+        const names = Object.keys(features.FEATURES).filter(name=>features.FEATURES[name].experimental);
         for (const name of names) {
             const select = env.w.document.querySelector(`select[data-feature="${name}"]`);
             assert.ok(select, name);
             assert.equal(select.value, 'native', name);
-            assert.equal(select.closest('.ts-feature-group').dataset.group, '实验性功能（默认关闭）');
+            assert.equal(select.closest('.ts-feature-group').dataset.group, '实验性功能');
         }
     } finally { env.dispose(); }
 });
@@ -727,7 +730,7 @@ test('compact workbench keeps every feature, peer groups, theme and concise obse
     const env=await mount({frontendVersion:'0.1.11',serverVersion:'0.1.11'});t.after(env.dispose);const doc=env.w.document;
     assert.equal(doc.querySelector('#tavern-sprint-settings').dataset.theme,'host');
     assert.equal(doc.querySelectorAll('select[data-feature]').length,Object.keys(features.FEATURES).length);
-    assert.ok(doc.querySelector('#ts-panel-performance .ts-group-nav'));
+    assert.ok(doc.querySelector('#ts-panel-performance .ts-module-nav'));
     const row=doc.querySelector('#ts-characterCatalog').parentElement;
     assert.equal(row.querySelector('.ts-feature-status').textContent,'未启用');
     assert.equal(row.querySelector('.ts-feature-description').hidden,true);
@@ -775,7 +778,7 @@ test('MVU refresh choice persists with Save, retains drafts, and applies only on
     await env.listeners.get('settled')();assert.equal(control().value,'reload');
     assert.equal(env.w[Symbol.for('tavern-sprint.runtime')].snapshot().mvu.refreshMode,'auto');
     doc.querySelector('#ts-tab-cache').click();
-    doc.querySelector('#ts-cache-switches-tab').click();
+    doc.querySelector('#ts-group-6-tab').click();
     doc.querySelector('.ts-save').click();await flush();
     assert.equal(env.context.extensionSettings.tavernSprint.mvuRefreshMode,'reload');
     assert.equal(doc.querySelector('#ts-mvu-refresh-status').textContent,'待刷新');
@@ -803,7 +806,7 @@ test('MVU mode is owned by the cache page and its draft survives other saves and
     const check=doc.querySelector('.ts-update-check-enabled');check.checked=false;check.dispatchEvent(new env.w.Event('change',{bubbles:true}));doc.querySelector('.ts-save').click();await flush();
     assert.equal(env.context.extensionSettings.tavernSprint.mvuRefreshMode,'auto');
     for(const locale of ['ar','en','zh-CN']){await env.localization.setLanguage(locale);assert.equal(doc.querySelector('#ts-mvu-refresh-mode').value,'reload');}
-    doc.querySelector('#ts-tab-cache').click();doc.querySelector('#ts-cache-switches-tab').click();doc.querySelector('#ts-group-6-tab').click();
+    doc.querySelector('#ts-tab-cache').click();doc.querySelector('#ts-group-6-tab').click();
     assert.equal(doc.querySelector('#ts-mvu-refresh-mode').parentElement.querySelector('.ts-feature-description').hidden,true);
     doc.querySelector('#ts-mvu-refresh-mode').parentElement.querySelector('.ts-feature-info').click();
     assert.equal(doc.querySelector('#ts-mvu-refresh-help').closest('[hidden]')?.className,undefined);
@@ -811,4 +814,134 @@ test('MVU mode is owned by the cache page and its draft survives other saves and
     assert.equal(env.context.extensionSettings.tavernSprint.mvuRefreshMode,'reload');
     assert.equal(doc.querySelector('#ts-mvu-refresh-status').textContent,'待刷新');
     assert.equal(doc.querySelector('#ts-mvu-refresh-status').dataset.tone,'warning');
+});
+
+test('B module navigation keeps six performance and four flat cache entries without picker navigation',async t=>{
+    const env=await mount();t.after(env.dispose);const d=env.w.document;
+    const performance=d.querySelector('#ts-panel-performance');
+    assert.equal(performance.querySelectorAll('.ts-module-nav button').length,6);
+    assert.equal(performance.querySelector('.ts-group-picker'),null);
+    assert.deepEqual([...performance.querySelectorAll('.ts-module-nav button')].map(button=>button.getAttribute('aria-controls')),['ts-group-1','ts-group-2','ts-group-3','ts-group-4','ts-compression','ts-group-0']);
+    assert.equal(performance.querySelectorAll('.ts-module-nav svg').length,6);
+    d.querySelector('#ts-tab-cache').click();await flush();const cache=d.querySelector('#ts-panel-cache');
+    assert.deepEqual([...cache.querySelectorAll(':scope > .ts-module-nav button')].map(button=>button.getAttribute('aria-controls')),['ts-cache-resources','ts-group-5','ts-group-6','ts-cache-cdn']);
+    assert.equal(cache.querySelector('.ts-group-picker'),null);
+    d.querySelector('#ts-group-5-tab').click();assert.equal(d.querySelector('.ts-actions').hidden,false);
+    assert.equal(d.querySelector('#ts-group-5').hidden,false);assert.equal(d.querySelector('#ts-group-6').hidden,true);
+    d.querySelector('#ts-group-6-tab').click();assert.equal(d.querySelector('#ts-group-5').hidden,true);assert.equal(d.querySelector('#ts-group-6').hidden,false);
+    assert.equal(d.querySelectorAll('select[data-feature]').length,Object.keys(features.FEATURES).length);
+    for(const name of Object.keys(features.FEATURES))assert.equal(d.querySelectorAll(`select[data-feature="${name}"]`).length,1,name);
+    assert.equal(d.querySelector('#ts-group-0-tab small').textContent,'默认关闭 · 按需试用');
+});
+
+test('maintenance action workspace keeps running versions and separates downloaded and staged status',async t=>{
+    let updated=false, fail=false;
+    const state={policy:{checkEnabled:true,autoUpdate:false},isAdmin:true,server:{currentVersion:'0.1.15',checkedAt:1,updateAvailable:true},capabilities:{canCheck:true,canStage:true}};
+    const env=await mount({frontendVersion:'0.1.14',serverVersion:'0.1.15',requestResponse:url=>{
+        if(fail && !url.endsWith('/updates/status') && url.includes('/updates/'))return Response.json({error:'Remote operation failed'},{status:500});
+        if(url.endsWith('/updates/status')||url.endsWith('/updates/check'))return Response.json(state);
+        if(url.endsWith('/frontend/check'))return Response.json({originVerified:true,remoteUrl:'https://github.com/SanQianQVQ/tavern-sprint.git',currentBranchName:'main',currentCommitHash:(updated?'b':'a').repeat(40),isUpToDate:updated});
+        if(url.endsWith('/frontend/update')){updated=true;return Response.json({originVerified:true,remoteUrl:'https://github.com/SanQianQVQ/tavern-sprint.git',shortCommitHash:'bbbbbbb'});}
+        if(url.endsWith('/updates/stage')){state.server={...state.server,state:'staged',requiresRestart:true};return Response.json(state);}
+    }});t.after(env.dispose);const d=env.w.document;
+    d.querySelector('#ts-tab-maintenance').click();await flush();
+    assert.equal(d.querySelector('.ts-updates .ts-page-head h3').textContent,'版本与更新');
+    assert.equal(d.querySelectorAll('.ts-update-operation').length,2);
+    assert.equal(d.querySelector('.ts-maintenance-frontend-state').textContent,'尚未检查远端');
+    assert.equal(d.querySelector('.ts-maintenance-server-state').textContent,'有更新');
+    d.querySelector('.ts-check-update').click();await flush();await flush();
+    assert.equal(d.querySelector('.ts-maintenance-frontend-state').textContent,'有更新');
+    d.querySelector('.ts-install-update').click();await flush();await flush();
+    assert.equal(d.querySelector('.ts-maintenance-frontend-state').textContent,'待刷新');
+    assert.equal(d.querySelector('.ts-maintenance-frontend-state').dataset.tone,'warning');
+    assert.equal(d.querySelector('.ts-maintenance-frontend-version').textContent,'0.1.14');
+    d.querySelector('.ts-stage-update').click();await flush();await flush();
+    assert.equal(d.querySelector('.ts-maintenance-server-state').textContent,'待重启');
+    assert.equal(d.querySelector('.ts-maintenance-server-version').textContent,'0.1.15');
+    d.querySelector('.ts-check-update').click();await flush();await flush();
+    assert.equal(d.querySelector('.ts-maintenance-frontend-state').textContent,'待刷新');
+    fail=true;
+    for(const action of ['.ts-check-update','.ts-install-update','.ts-stage-update']){
+        d.querySelector(action).click();await flush();await flush();
+        assert.match(d.querySelector('.ts-update-status').textContent,/Remote operation failed/);
+        assert.equal(d.querySelector('.ts-maintenance-frontend-state').textContent,'待刷新');
+        assert.equal(d.querySelector('.ts-maintenance-server-state').textContent,'待重启');
+        assert.equal(d.querySelector('.ts-maintenance-frontend-version').textContent,'0.1.14');
+        assert.equal(d.querySelector('.ts-maintenance-server-version').textContent,'0.1.15');
+    }
+});
+
+test('flat cache modules retain selection and drafts across capabilities and save together without performance drafts',async t=>{
+    const env=await mount({indexedDB:new IDBFactory()});t.after(env.dispose);const d=env.w.document;
+    d.querySelector('#ts-tab-cache').click();d.querySelector('#ts-group-5-tab').click();
+    d.querySelector('#ts-worldCache').value='tavern';
+    d.querySelector('#ts-saveQueue').value='tavern';
+    d.querySelector('#ts-group-6-tab').click();d.querySelector('#ts-mvu-refresh-mode').value='reload';d.querySelector('#ts-mvu-refresh-mode').dispatchEvent(new env.w.Event('change',{bubbles:true}));
+    await env.listeners.get('settled')();
+    assert.equal(d.querySelector('#ts-group-6-tab').getAttribute('aria-selected'),'true');
+    assert.equal(d.querySelector('#ts-worldCache').value,'tavern');
+    for(const locale of ['en','ar','ur','zh-CN']){
+        const tab=d.querySelector('#ts-group-6-tab');await env.localization.setLanguage(locale);
+        assert.equal(d.querySelector('#ts-group-6-tab'),tab);assert.equal(tab.getAttribute('aria-selected'),'true');
+        assert.equal(d.querySelector('#ts-mvu-refresh-mode').value,'reload');
+    }
+    d.querySelector('.ts-save').click();await flush();
+    assert.equal(env.context.extensionSettings.tavernSprint.providers.worldCache,'tavern');
+    assert.equal(env.context.extensionSettings.tavernSprint.providers.saveQueue,'native');
+    assert.equal(env.context.extensionSettings.tavernSprint.mvuRefreshMode,'reload');
+    assert.equal(d.querySelector('#ts-saveQueue').value,'tavern');
+});
+
+test('maintenance actions show unavailable reasons without hiding update policy',async t=>{
+    const reason='服务端更新需要管理员和可用的更新适配';
+    const env=await mount({requestResponse:url=>url.endsWith('/updates/status')?Response.json({policy:{checkEnabled:true,autoUpdate:false},isAdmin:false,server:{},capabilities:{canCheck:false,canStage:false,reason,frontend:{canCheck:false,canUpdate:false,reason:'前端更新当前不可用，请检查服务器运行环境'}}}):undefined});t.after(env.dispose);const d=env.w.document;
+    d.querySelector('#ts-tab-maintenance').click();await flush();
+    assert.equal(d.querySelector('.ts-server-update-reason').textContent,reason);
+    assert.equal(d.querySelector('.ts-server-update-reason').hidden,false);
+    assert.equal(d.querySelector('.ts-frontend-update-reason').hidden,false);
+    assert.equal(d.querySelector('.ts-stage-update').disabled,true);
+    assert.equal(d.querySelector('.ts-update-check-enabled').disabled,false);
+    await env.localization.setLanguage('en');
+    assert.doesNotMatch(d.querySelector('#ts-panel-maintenance').textContent,/[\u3400-\u9fff]/u);
+});
+
+test('maintenance does not retain a green server result after a later check or staging failure',async t=>{
+    for(const action of ['check','stage'])await t.test(action,async t=>{
+        let fail=false;
+        const state={policy:{checkEnabled:true,autoUpdate:false},isAdmin:true,server:{currentVersion:'0.1.15',checkedAt:1,updateAvailable:false},capabilities:{canCheck:true,canStage:true}};
+        const env=await mount({serverVersion:'0.1.15',requestResponse:url=>{
+            if(url.endsWith('/updates/status'))return Response.json(state);
+            if(url.endsWith('/updates/check')||url.endsWith('/updates/stage'))return fail?Response.json({error:'Remote operation failed'},{status:500}):Response.json(state);
+            if(url.endsWith('/frontend/check'))return Response.json({originVerified:true,remoteUrl:'https://github.com/SanQianQVQ/tavern-sprint.git',currentBranchName:'main',currentCommitHash:'a'.repeat(40),isUpToDate:true});
+        }});t.after(env.dispose);const d=env.w.document;
+        d.querySelector('#ts-tab-maintenance').click();await flush();
+        assert.equal(d.querySelector('.ts-maintenance-server-state').textContent,'已是最新');
+        fail=true;d.querySelector(action==='check'?'.ts-check-update':'.ts-stage-update').click();await flush();await flush();
+        assert.equal(d.querySelector('.ts-maintenance-server-state').textContent,'失败');
+        assert.equal(d.querySelector('.ts-maintenance-server-state').dataset.tone,'error');
+        assert.match(d.querySelector('.ts-update-status').textContent,/Remote operation failed/);
+        fail=false;d.querySelector('.ts-check-update').click();await flush();await flush();
+        assert.equal(d.querySelector('.ts-maintenance-server-state').textContent,'已是最新');
+        assert.equal(d.querySelector('.ts-maintenance-server-state').dataset.tone,'running');
+    });
+});
+
+test('manual and automatic frontend failures replace an old successful result',async t=>{
+    for(const automatic of [false,true])await t.test(automatic?'automatic':'manual',async t=>{
+        let fail=false;
+        const env=await mount({appReady:true,requestResponse:url=>{
+            if(url.endsWith('/frontend/check')){
+                if(fail)throw new TypeError('Network unavailable');
+                return Response.json({originVerified:true,remoteUrl:'https://github.com/SanQianQVQ/tavern-sprint.git',currentBranchName:'main',currentCommitHash:'a'.repeat(40),isUpToDate:true});
+            }
+        }});t.after(env.dispose);const d=env.w.document;
+        d.querySelector('.ts-check-update').click();await flush();await flush();
+        assert.equal(d.querySelector('.ts-maintenance-frontend-state').textContent,'已是最新');
+        fail=true;
+        if(automatic){env.listeners.get('ready')();await flush();env.runIdle();}else d.querySelector('.ts-install-update').click();
+        await flush();await flush();
+        assert.equal(d.querySelector('.ts-maintenance-frontend-state').textContent,'失败');
+        assert.equal(d.querySelector('.ts-maintenance-frontend-state').dataset.tone,'error');
+        assert.match(d.querySelector('.ts-update-status').textContent,/Network unavailable/);
+    });
 });

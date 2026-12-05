@@ -10,18 +10,40 @@ export function compactStatus(status, t = sourceText) {
     return { label: labels[status.state] ? t(labels[status.state]) : status.label || t('未知'), tone };
 }
 
+const MODULE_ICONS = {
+    read:'<path d="M4 4h6l2 2 2-2h6v15h-6l-2 2-2-2H4zM12 6v15"/>',
+    start:'<path d="m13 2-9 12h7l-1 8 10-13h-7z"/>',
+    ui:'<rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 22h8M12 18v4M3 8h18"/>',
+    compat:'<path d="M9 4v5M15 4v5M6 9h12v3a6 6 0 0 1-12 0zM12 18v4"/>',
+    zip:'<path d="M4 3h16v18H4zM12 3v4m0 3v4m0 3v4M9 10h6"/>',
+    lab:'<path d="M9 3h6M10 3v7L4 20h16l-6-10V3M7 15h10"/>',
+    cache:'<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 4 16 4 16 0V5M4 12c0 4 16 4 16 0"/>',
+    lock:'<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V6a4 4 0 0 1 8 0v4M12 14v3"/>',
+    net:'<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>',
+};
+
 /** Peer sections share the same keyboard model and never replace their draft-bearing DOM. */
-export function createSectionNavigation({ container, panes, selected = panes[0]?.id, onSelect, i18n = getI18n(container.ownerDocument.defaultView) }) {
+export function createSectionNavigation({ container, panes, selected = panes[0]?.id, onSelect, variant = 'tabs', i18n = getI18n(container.ownerDocument.defaultView) }) {
     const document = container.ownerDocument;
-    const nav = document.createElement('div'); nav.className = 'ts-group-nav'; nav.setAttribute('role','tablist');
-    const picker = document.createElement('select'); picker.className = 'text_pole ts-group-picker';
+    const nav = document.createElement('div'); nav.className = variant === 'cards' ? 'ts-module-nav' : variant === 'inline' ? 'ts-group-nav ts-inline-nav' : 'ts-group-nav'; nav.setAttribute('role','tablist'); nav.dataset.count = panes.length;
+    const picker = variant === 'tabs' ? document.createElement('select') : null;
+    if (picker) picker.className = 'text_pole ts-group-picker';
     i18n.bindAttribute(nav,'aria-label',()=>i18n.t('设置分组'));
-    i18n.bindAttribute(picker,'aria-label',()=>i18n.t('设置分组'));
+    if (picker) i18n.bindAttribute(picker,'aria-label',()=>i18n.t('设置分组'));
     const buttons = panes.map(pane => {
         const button = document.createElement('button'); button.type = 'button'; button.id = `${pane.id}-tab`; button.setAttribute('role','tab'); button.setAttribute('aria-controls',pane.id);
         pane.element.id = pane.id; pane.element.setAttribute('role','tabpanel'); pane.element.setAttribute('aria-labelledby',button.id);
-        i18n.bindText(button,()=>i18n.t(pane.label));
-        const option = document.createElement('option'); option.value = pane.id; i18n.bindText(option,()=>i18n.t(pane.label)); picker.append(option);
+        if (variant === 'cards') {
+            const icon = document.createElementNS('http://www.w3.org/2000/svg','svg'); icon.setAttribute('viewBox','0 0 24 24'); icon.setAttribute('aria-hidden','true'); icon.setAttribute('class','ts-module-icon'); icon.innerHTML = MODULE_ICONS[pane.icon];
+            const copy = document.createElement('span'); copy.className = 'ts-module-copy';
+            const title = document.createElement('strong'), description = document.createElement('small');
+            i18n.bindText(title,()=>i18n.t(pane.label)); i18n.bindText(description,()=>i18n.t(pane.description)); copy.append(title,description);
+            const marker = document.createElement('span'); marker.className = 'ts-module-marker'; marker.setAttribute('aria-hidden','true');
+            button.append(icon,copy,marker);
+        } else i18n.bindText(button,()=>i18n.t(pane.label));
+        if (picker) {
+            const option = document.createElement('option'); option.value = pane.id; i18n.bindText(option,()=>i18n.t(pane.label)); picker.append(option);
+        }
         button.addEventListener('click',()=>select(pane.id)); nav.append(button); return button;
     });
     let current;
@@ -29,7 +51,8 @@ export function createSectionNavigation({ container, panes, selected = panes[0]?
         const index = panes.findIndex(pane=>pane.id === id);
         if (index < 0) return;
         for (const [i,pane] of panes.entries()) { pane.element.hidden = i !== index; buttons[i].setAttribute('aria-selected',String(i === index)); buttons[i].tabIndex = i === index ? 0 : -1; }
-        picker.value = id;
+        if (picker) picker.value = id;
+        if (variant === 'cards') buttons.forEach((button,i)=>{button.querySelector('.ts-module-marker').textContent = i === index ? '●' : '›';});
         const changed = current !== id; current = id;
         if (changed) onSelect?.(id);
     }
@@ -40,10 +63,10 @@ export function createSectionNavigation({ container, panes, selected = panes[0]?
         const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : (index + delta + buttons.length) % buttons.length;
         select(panes[next].id); buttons[next].focus();
     });
-    picker.addEventListener('change',()=>select(picker.value));
-    container.prepend(nav,picker);
+    picker?.addEventListener('change',()=>select(picker.value));
+    container.prepend(nav,...(picker ? [picker] : []));
     select(panes.some(pane=>pane.id === selected) ? selected : panes[0]?.id);
-    return { buttons, get selected() { return current; }, select, dispose() { i18n.releaseTree(nav); i18n.releaseTree(picker); nav.remove(); picker.remove(); } };
+    return { buttons, get selected() { return current; }, select, dispose() { i18n.releaseTree(nav); nav.remove(); if (picker) { i18n.releaseTree(picker); picker.remove(); } } };
 }
 
 export function installTheme({ panel, select, feedback, globals = globalThis, i18n = getI18n(globals) }) {

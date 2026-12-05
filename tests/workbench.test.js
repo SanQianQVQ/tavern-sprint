@@ -43,3 +43,17 @@ test('blocked storage keeps host default and reports an unsaved theme without br
     assert.equal(panel.dataset.theme,'orange');assert.equal(panel.querySelector('p').dataset.tone,'warning');
     assert.ok(panel.querySelector('p').textContent);theme.dispose();dom.window.close();
 });
+test('module cards expose icons, titles and descriptions without a select and retain drafts across navigation',async()=>{
+    const dom=new JSDOM('<section><div id="a"><input></div><div id="b"></div></section>',{url:'https://example.test'});
+    const d=dom.window.document,container=d.querySelector('section'),i18n=createI18n({globals:dom.window,loadLocale:async()=>({})});
+    const nav=createSectionNavigation({container,i18n,variant:'cards',panes:[{id:'a',label:'A',description:'First module',icon:'read',element:d.querySelector('#a')},{id:'b',label:'B',description:'Second module',icon:'cache',element:d.querySelector('#b')}]});
+    assert.equal(container.querySelector('select'),null);assert.equal(container.querySelectorAll('.ts-module-nav button').length,2);
+    assert.equal(nav.buttons[0].querySelector('strong').textContent,'A');assert.equal(nav.buttons[0].querySelector('small').textContent,'First module');assert.ok(nav.buttons[0].querySelector('svg[aria-hidden="true"]'));
+    d.querySelector('input').value='draft';nav.select('b');await i18n.setLanguage('ar');nav.buttons[1].dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));
+    assert.equal(nav.selected,'a');assert.equal(d.querySelector('input').value,'draft');nav.dispose();dom.window.close();
+});
+test('inline subnavigation never creates a mobile picker',()=>{
+    const dom=new JSDOM('<section><div id="a"></div></section>'),container=dom.window.document.querySelector('section');
+    const nav=createSectionNavigation({container,variant:'inline',panes:[{id:'a',label:'A',element:container.firstElementChild}]});
+    assert.equal(container.querySelector('select'),null);assert.ok(container.querySelector('.ts-inline-nav'));nav.dispose();dom.window.close();
+});
