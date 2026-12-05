@@ -4,7 +4,7 @@ import { atomicWrite, patchFailure } from './patch.js';
 
 const RECORD = '.tavern-sprint-macro-text-patch.json';
 const MARKER = 'TavernSprint macro text';
-const patches = [
+const legacyPatches = [
     {
         file: 'public/scripts/macros/engine/MacroLexer.js',
         original: String.raw`    Plaintext: createToken({ name: 'Plaintext', pattern: /(?:[^{]|\{(?!\{))+/u, line_breaks: true }),`,
@@ -58,12 +58,26 @@ const patches = [
         // ${MARKER} legacy trim end`,
     },
 ];
+const patches = legacyPatches.map(patch => ({
+    ...patch,
+    legacyReplacement:patch.replacement,
+    replacement:patch.file.endsWith('MacroLexer.js')
+        ? patch.replacement.replace('            const nextMacro', String.raw`            if (globalThis.__tavernSprintConsentAccepted !== true) {
+                const native = /(?:[^{]|\{(?!\{))+/uy;
+                native.lastIndex = offset;
+                return native.exec(text);
+            }
+            const nextMacro`)
+        : patch.replacement.replace('                const marker', String.raw`                if (globalThis.__tavernSprintConsentAccepted !== true) return text.replace(/(?:\r?\n)*{{trim}}(?:\r?\n)*/gi, '');
+                const marker`),
+}));
 export const MACRO_TEXT_PATCH_FILES = patches.map(patch => patch.file);
 
 function strip(source, patch) {
     if (!source.includes(MARKER)) return source;
-    if (source.split(patch.replacement).length !== 2) throw new Error('Macro text patch was modified; inspect it before removing');
-    const normalized = source.replace(patch.replacement, patch.original);
+    const installed = [patch.replacement, patch.legacyReplacement].find(value => source.split(value).length === 2);
+    if (!installed) throw new Error('Macro text patch was modified; inspect it before removing');
+    const normalized = source.replace(installed, patch.original);
     if (normalized.includes(MARKER)) throw new Error('Macro text patch was modified; inspect it before removing');
     return normalized;
 }
@@ -80,7 +94,7 @@ function compatible(consumer) {
 export async function macroTextPatchStatus(root) {
     try {
         const consumers = await Promise.all(patches.map(patch => readConsumer(root, patch)));
-        const supported = consumers.every(consumer => consumer.source !== consumer.normalized && compatible(consumer));
+        const supported = consumers.every(consumer => consumer.source.includes(consumer.patch.replacement) && compatible(consumer));
         return { supported, reason: supported ? '' : '大文本宏修复尚未完整安装，或宏源码结构不兼容' };
     } catch (error) { return { supported: false, reason: `无法检查大文本宏修复 (${error.code || error.message})` }; }
 }
@@ -90,16 +104,30 @@ export async function installMacroTextPatch(root) {
         // Validate both sources before touching either: one optimized stage is not full support.
         const consumers = await Promise.all(patches.map(patch => readConsumer(root, patch)));
         if (!consumers.every(compatible)) return { supported: false, reason: '大文本宏源码结构不兼容，未安装修复' };
-        if (consumers.every(consumer => consumer.source !== consumer.normalized)) return { supported: true, reason: '' };
-        const record = { version: 1, files: patches, status: 'prepared' };
+        if (consumers.every(consumer => consumer.source.includes(consumer.patch.replacement))) return { supported: true, reason: '' };
+        const record = { version: 2, files: patches, status: 'prepared' };
         await atomicWrite(path.join(root, RECORD), JSON.stringify(record, null, 2));
         for (const { patch, file, stat, source, normalized } of consumers) {
-            if (source === normalized) await atomicWrite(file, normalized.replace(patch.original, patch.replacement), stat.mode);
+            if (!source.includes(patch.replacement)) await atomicWrite(file, normalized.replace(patch.original, patch.replacement), stat.mode);
         }
         record.status = 'installed';
         await atomicWrite(path.join(root, RECORD), JSON.stringify(record, null, 2));
         return { supported: true, reason: '' };
     } catch (error) { return { supported: false, ...patchFailure(error), reason: `无法安装大文本宏修复 (${error.code || error.message})` }; }
+}
+
+/** Retire pre-consent adapters without installing any replacement optimization. */
+export async function retireLegacyMacroTextPatch(root) {
+    const consumers = await Promise.all(patches.map(async patch => {
+        try { return await readConsumer(root, patch); }
+        catch (error) { if (error.code !== 'ENOENT') throw error; return null; }
+    }));
+    const existing = consumers.filter(Boolean);
+    const legacy = existing.filter(consumer => consumer.source.includes(consumer.patch.legacyReplacement));
+    for (const {file, stat, normalized} of legacy) await atomicWrite(file, normalized, stat.mode);
+    if (legacy.length && existing.every(consumer => legacy.includes(consumer) || consumer.source === consumer.normalized)) {
+        await fs.rm(path.join(root, RECORD), {force:true});
+    }
 }
 
 export async function removeMacroTextPatch(root) {

@@ -1,0 +1,12 @@
+[
+  {
+    "file": "public/scripts/macros/engine/MacroLexer.js",
+    "original": "    Plaintext: createToken({ name: 'Plaintext', pattern: /(?:[^{]|\\{(?!\\{))+/u, line_breaks: true }),",
+    "replacement": "    // TavernSprint macro text plaintext begin\n    Plaintext: createToken({\n        name: 'Plaintext',\n        pattern: (text, offset) => {\n            const nextMacro = text.indexOf('{{', offset);\n            const end = nextMacro === -1 ? text.length : nextMacro;\n            return end === offset ? null : [text.slice(offset, end)];\n        },\n        line_breaks: true,\n    }),\n    // TavernSprint macro text plaintext end"
+  },
+  {
+    "file": "public/scripts/macros/engine/MacroEngine.js",
+    "original": "        this.addPostProcessor(\n            text => text.replace(/(?:\\r?\\n)*{{trim}}(?:\\r?\\n)*/gi, ''),\n            { priority: 20, source: 'core:legacy-trim' },\n        );",
+    "replacement": "        // TavernSprint macro text legacy trim begin\n        this.addPostProcessor(\n            text => {\n                const marker = /{{trim}}/gi;\n                const parts = [];\n                let consumed = 0;\n                let match;\n                while ((match = marker.exec(text)) !== null) {\n                    let start = match.index;\n                    while (start > consumed && text.charCodeAt(start - 1) === 10) {\n                        start--;\n                        if (start > consumed && text.charCodeAt(start - 1) === 13) start--;\n                    }\n                    let end = marker.lastIndex;\n                    while (end < text.length) {\n                        if (text.charCodeAt(end) === 10) end++;\n                        else if (text.charCodeAt(end) === 13 && text.charCodeAt(end + 1) === 10) end += 2;\n                        else break;\n                    }\n                    parts.push(text.slice(consumed, start));\n                    consumed = end;\n                    marker.lastIndex = end;\n                }\n                if (!parts.length) return text;\n                parts.push(text.slice(consumed));\n                return parts.join('');\n            },\n            { priority: 20, source: 'core:legacy-trim' },\n        );\n        // TavernSprint macro text legacy trim end"
+  }
+]

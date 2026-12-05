@@ -1,3 +1,4 @@
+import { consentFixture } from './helpers-consent.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -252,6 +253,7 @@ test('status capability and saved provider require the actual early entry',async
     await fs.writeFile(path.join(root,'public/index.html'),'<html><body><script type="module" src="script.js"></script></body></html>');
     await fs.writeFile(path.join(root,'public/script.js'),'export {};');
     await fs.mkdir(path.join(root,'users/a/extensions'),{recursive:true});await fs.writeFile(path.join(root,'users/a/settings.json'),'{}');
+    await consentFixture(root, [path.join(root,'users/a')]);
     const {createService}=await import('../server/index.js');const service=await createService(root);t.after(()=>service.dispose());
     const user={directories:{root:path.join(root,'users/a'),extensions:path.join(root,'users/a/extensions')}};
     const config=await service.saveConfig(user,{providers:{activeApiStatus:'tavern'}});

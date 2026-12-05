@@ -1,3 +1,4 @@
+import { consentFixture } from './helpers-consent.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -17,12 +18,13 @@ async function fixture(t) {
     await put('package.json', '{"version":"1.19.1"}');
     await put('users/a/settings.json', '{"extension_settings":{"disabledExtensions":["third-party/off"]}}');
     await fs.mkdir(path.join(root, 'users/a/extensions'), {recursive:true});
+    await consentFixture(root, [path.join(root,'users/a')]);
     return {root, put, user: {directories:{root:path.join(root,'users/a'),extensions:path.join(root,'users/a/extensions')}}};
 }
 test('worker route serves valid classic code behind the same private user boundary', async t => {
     const f = await fixture(t), handlers = new Map();
     let middleware;
-    const router = { use(fn) { middleware = fn; }, get(url, fn) { handlers.set(url, fn); }, post() {} };
+    const router = { use(fn) { middleware ??= fn; }, get(url, fn) { handlers.set(url, fn); }, post() {} };
     const cwd = process.cwd();
     try { process.chdir(f.root); await api.init(router); } finally { process.chdir(cwd); }
     t.after(() => api.exit());
@@ -259,7 +261,7 @@ test('world names route is private, opt-in and redirects native POST without rea
     await f.put('public/scripts/world-info.js', `export async function updateWorldInfoList() {\n    const result = await fetch('/api/settings/get', {\n        method: 'POST',\n        headers: getRequestHeaders(),\n        body: JSON.stringify({}),\n    });\n    if(result.ok){const data=await result.json();world_names = data.world_names?.length ? data.world_names : [];}\n}`);
     await f.put('src/endpoints/settings.js', `const worldFiles = fs.readdirSync(request.user.directories.worlds).filter(file => path.extname(file).toLowerCase() === '.json').sort((a, b) => a.localeCompare(b));const world_names = worldFiles.map(item => path.parse(item).name);`);
     f.user.directories.worlds=path.join(f.user.directories.root,'worlds');await fs.mkdir(f.user.directories.worlds);await fs.writeFile(path.join(f.user.directories.worlds,'Alpha.JSON'),'ignored body');
-    const handlers=new Map();let middleware;const router={use(fn){middleware=fn;},get(url,fn){handlers.set('GET '+url,fn);},post(url,fn){handlers.set('POST '+url,fn);}};
+    const handlers=new Map();let middleware;const router={use(fn){middleware??=fn;},get(url,fn){handlers.set('GET '+url,fn);},post(url,fn){handlers.set('POST '+url,fn);}};
     const cwd=process.cwd();try{process.chdir(f.root);await api.init(router);}finally{process.chdir(cwd);}
     t.after(()=>api.exit());
     const response=()=>({headers:{},set(key,value){this.headers[key]=value;return this;},status(code){this.code=code;return this;},json(body){this.body=body;return this;},redirect(code,url){this.code=code;this.url=url;return this;},sendStatus(code){this.code=code;return this;}});
