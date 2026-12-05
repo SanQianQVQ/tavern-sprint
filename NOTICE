@@ -17,3 +17,9 @@ The test fixture tests/fixtures/toolcool-color-picker.js is Tool Cool Color
 Picker 1.0.14 by Miriam Zusin, including @ctrl/tinycolor by Scott Cooper,
 under the MIT License. The original banner is preserved; the permission
 notices are reproduced in tests/fixtures/toolcool-color-picker.LICENSE.
+
+The TavernHelper compatibility adapter targets a separately installed
+N0VI028/JS-Slash-Runner (https://github.com/N0VI028/JS-Slash-Runner).
+Upstream TavernHelper is licensed under PolyForm Noncommercial 1.0.0.
+TavernHelper bundles are not included in this distribution; adapting the
+user's local installation does not change its upstream license.

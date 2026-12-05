@@ -228,7 +228,7 @@ test('refreshing an immutable copy after choosing character caching replaces the
  assert.equal(refresh.updatedEntries, 1);
  assert.equal((await f.read({ id: 'after-reload' })).text, 'new script');
 });
-test('character external cache requires visible freshness and safe variants, not merely a readable response', async () => {
+test('visible source restrictions stay native while hidden freshness uses distinct compatibility records', async () => {
  for (const headers of [
   { 'access-control-expose-headers': 'X-Other' },
   { 'access-control-expose-headers': '', vary: 'Accept-Encoding' },
@@ -244,7 +244,9 @@ test('character external cache requires visible freshness and safe variants, not
   const f = characterFixture({ headers });
   await f.read();
   await f.read();
-  assert.equal(f.downloads(), 2, JSON.stringify(headers));
+  const hidden = ['X-Other',''].includes(headers['access-control-expose-headers']);
+  assert.equal(f.downloads(), hidden ? 1 : 2, JSON.stringify(headers));
+  if (hidden) assert.equal((await manage(f.worker,'list',{categoryId:'external'})).items[0].compatibility,true);
  }
  const fresh = characterFixture({ headers: { age: '58', date: new Date(41000).toUTCString() } });
  await fresh.read();
@@ -871,4 +873,116 @@ test('provenance bodies are read only by management, never on a warm resource st
  cache.match=async key=>{if(String(key?.url||key).includes('/provenance?'))metadataReads++;return match(key)};
  const restarted=createAssetWorker(f.options);await f.read({runtime:restarted});assert.equal(metadataReads,0);
  assert.equal((await manage(restarted,'list',{categoryId:'external'})).items[0].sourceKind,'page');assert.equal(metadataReads,1);
+});
+
+// Native opaque filtering is exercised in Chrome separately; Node supplies only
+// the metadata that CacheStorage must round-trip without reading the body.
+function opaqueResponse(marker = 'image') {
+ const response = new Response(null);
+ Object.defineProperties(response, { type:{value:'opaque'}, status:{value:0}, ok:{value:false}, url:{value:''}, marker:{value:marker} });
+ response.clone = () => opaqueResponse(marker);
+ return response;
+}
+function compatibilityFixture({kind='image', mode='no-cors', credentials='include', path='/card/image.png', response=opaqueResponse()}={}) {
+ const f=characterFixture({path}), tasks=[];let result=response,error,requests=0,configured=false;
+ f.options.fetchImpl=async input=>{if(String(input.url||input).includes('/static-assets/plan'))return Response.json(f.plan);requests++;if(error)throw error;return result.clone();};
+ const worker=createAssetWorker(f.options);
+ async function read(options={}) {if(!configured){configured=true;await manage(worker,'setPolicy',{target:{level:'category',id:'external'},patch:{externalStrategy:'network-first'}});}const request=new Request(f.url,{mode,credentials,...options});Object.defineProperty(request,'destination',{value:kind});return worker.handle({clientId:'one',request,waitUntil:p=>tasks.push(p)});}
+ return {...f,worker,read,settle:()=>Promise.all(tasks.splice(0)),setError:value=>{error=value;},setResponse:value=>{result=value;},requests:()=>requests};
+}
+test('ordinary opaque image, classic script and stylesheet retain native responses and use network-first fallback',async()=>{
+ for(const kind of ['image','script','style']) {
+  const f=compatibilityFixture({kind});
+  assert.equal((await f.read()).type,'opaque');await f.settle();
+  const listing=await manage(f.worker,'list',{categoryId:'external'});
+  assert.equal(listing.total,1,kind);assert.equal(listing.items[0].bytes,null);assert.equal(listing.items[0].unknownSizeEntries,1);
+  f.setResponse(opaqueResponse('new'));assert.equal((await f.read()).marker,'new');await f.settle();
+  f.setError(new TypeError('network down'));assert.equal((await f.read()).marker,'new');
+  assert.equal(f.requests(),3);assert.equal(f.worker.metrics.hits,1);
+  assert.equal(listing.items[0].capabilities.refresh.allowed,false);
+  assert.equal((await manage(f.worker,'remove',{target:{level:'category',id:'external'}})).removedEntries,1);
+  await assert.rejects(f.read(),/network down/);
+ }
+});
+test('opaque cache never bypasses original request mode, referrer, explicit reload, abort, TTL or disabled feature',async()=>{
+ const f=compatibilityFixture();await f.read();await f.settle();f.setError(new TypeError('network down'));
+ for(const options of [{cache:'reload'},{cache:'no-store'},{cache:'no-cache'},{mode:'cors',credentials:'omit'},{referrer:'https://st.test/another'}])await assert.rejects(f.read(options),/network down/);
+ // Revalidation failure has not removed the usable fallback for native reads.
+ assert.equal((await f.read()).type,'opaque');
+ f.setError(new DOMException('cancelled','AbortError'));await assert.rejects(f.read(),/cancelled/);
+ f.setError(new TypeError('network down'));f.advance(86400001);await assert.rejects(f.read(),/network down/);
+ const disabled=compatibilityFixture();disabled.plan.characterResources=false;await disabled.read();await disabled.settle();assert.equal((await manage(disabled.worker,'list',{categoryId:'external'})).total,0);
+});
+test('readable fetched HTML without exposed freshness remains network-first and preserves HTTP errors',async()=>{
+ const url='https://cdn.test/card/page.html';
+ const f=compatibilityFixture({kind:'',mode:'cors',credentials:'same-origin',path:'/card/page.html',response:corsResponse(url,'<h1>card</h1>',{'content-type':'text/html','access-control-expose-headers':''})});
+ assert.equal(await (await f.read()).text(),'<h1>card</h1>');await f.settle();assert.equal((await manage(f.worker,'list',{categoryId:'external'})).total,1);
+ f.setError(new TypeError('offline'));assert.equal(await (await f.read()).text(),'<h1>card</h1>');
+ f.setError(null);f.setResponse(new Response('not found',{status:404}));assert.equal((await f.read()).status,404);await f.settle();
+ f.setError(new TypeError('offline'));await assert.rejects(f.read(),/offline/);
+});
+test('opaque storage has a separate small entry limit without fabricating payload size',async()=>{
+ const f=compatibilityFixture();const worker=f.worker;
+ for(let i=0;i<18;i++){const tasks=[],request=new Request(`https://cdn.test/${i}.png`,{mode:'no-cors',credentials:'include'});Object.defineProperty(request,'destination',{value:'image'});await worker.handle({clientId:'one',request,waitUntil:p=>tasks.push(p)});await Promise.all(tasks);}
+ const summary=await manage(worker,'summary');assert.equal(summary.entries,16);assert.equal(summary.bytes,null);assert.equal(summary.knownBytes,0);assert.equal(summary.unknownSizeEntries,16);
+});
+test('compatibility cache defaults to cached reads and one low-priority update after the interval',async()=>{
+ const f=compatibilityFixture();await f.read();await f.settle();
+ await manage(f.worker,'setPolicy',{target:{level:'category',id:'external'},patch:{externalStrategy:null,externalRefreshMs:60000}});
+ const original=f.options.fetchImpl, requests=[], messages=[];
+ f.options.clients.get=async id=>({id,url:'https://st.test/',type:'window',postMessage:value=>messages.push(value)});
+ // Restart tests persisted records, policy and response metadata together.
+ f.options.fetchImpl=async(input,options)=>{requests.push({url:input.url||input,options});return original(input,options);};
+ const restarted=createAssetWorker(f.options),tasks=[];
+ async function read(){const request=new Request(f.url,{mode:'no-cors',credentials:'include'});Object.defineProperty(request,'destination',{value:'image'});return restarted.handle({clientId:'one',request,waitUntil:p=>tasks.push(p)});}
+ assert.equal((await read()).marker,'image');assert.equal(f.requests(),1);
+ f.setResponse(opaqueResponse('changed'));f.advance(60001);
+ assert.equal((await read()).marker,'image');await Promise.all(tasks.splice(0));
+ assert.equal((await read()).marker,'changed');assert.equal(f.requests(),2);
+ assert.equal(requests.find(row=>row.url===f.url).options.priority,'low');
+ assert.equal(messages.at(-1).changes[0].changeKind,'unverifiable');
+});
+test('readable compatibility checks compare content, notify only changed bytes and replace without changing response URL',async()=>{
+ const f=compatibilityFixture({kind:'',mode:'cors',credentials:'same-origin',path:'/card/page.html',response:corsResponse('https://cdn.test/card/page.html','old',{'content-type':'text/html','access-control-expose-headers':''})});
+ const messages=[];f.options.clients.get=async id=>({id,url:'about:srcdoc',type:'window',postMessage:value=>messages.push(value)});
+ await f.read();await f.settle();
+ await manage(f.worker,'setPolicy',{target:{level:'category',id:'external'},patch:{externalStrategy:'stale-while-revalidate',externalRefreshMs:60000}});
+ f.advance(60001);await f.read();await f.settle();assert.equal(messages.length,0);
+ f.advance(60001);f.setResponse(corsResponse(f.url,'a longer new body',{'content-type':'text/html','access-control-expose-headers':''}));
+ assert.equal(await (await f.read()).text(),'old');await f.settle();
+ assert.equal(messages.at(-1).changes[0].changeKind,'changed');assert.equal(messages.at(-1).changes[0].requiresReload,true);
+ assert.deepEqual(messages.map(message=>message.changes[0].phase),['updating','updated']);
+ assert.equal(messages[0].changes[0].prepared,false);assert.equal(messages[0].changes[0].requiresReload,false);
+ const next=await f.read();assert.equal(next.url,f.url);assert.equal(await next.text(),'a longer new body');
+});
+test('observed external refresh updates active requests by interval but deletion fences pending writes',async()=>{
+ const f=compatibilityFixture();await f.read();await f.settle();f.advance(600001);f.setResponse(opaqueResponse('refresh'));
+ let reply;await f.worker.message({source:{id:'one'},data:{type:'tavern-sprint-assets-external-refresh'},ports:[{postMessage:value=>reply=value}]});assert.equal(reply.ok,true);assert.equal(f.requests(),2);
+ f.setError(new TypeError('offline'));assert.equal((await f.read()).marker,'refresh');
+ f.setError(null);f.advance(600001);
+ let release,started;const ready=new Promise(r=>started=r),original=f.options.fetchImpl;
+ f.options.fetchImpl=async(input,options)=>{if(String(input.url||input).includes('/plan'))return original(input,options);started();await new Promise(r=>release=r);return opaqueResponse('late');};
+ // Existing runtime closes over f.options.fetchImpl from construction. New one
+ // must observe a request before it can schedule original-request refreshes.
+ const next=createAssetWorker(f.options),tasks=[];
+ const request=new Request(f.url,{mode:'no-cors',credentials:'include'});Object.defineProperty(request,'destination',{value:'image'});
+ const pending=next.handle({clientId:'one',request,waitUntil:p=>tasks.push(p)});await ready;
+ await manage(next,'remove',{target:{level:'category',id:'external'}});release();await pending;await Promise.all(tasks);
+ assert.equal((await manage(next,'list',{categoryId:'external'})).total,0);
+});
+test('failed background checks still respect their interval independently of retention',async()=>{
+ const f=compatibilityFixture();await f.read();await f.settle();await manage(f.worker,'setPolicy',{target:{level:'category',id:'external'},patch:{externalStrategy:'stale-while-revalidate'}});
+ f.advance(600001);f.setError(new TypeError('offline'));
+ for(let i=0;i<3;i++){await f.read();await f.settle();}
+ assert.equal(f.requests(),2);
+ f.advance(600001);await f.read();await f.settle();assert.equal(f.requests(),3);
+});
+test('disposing the request owner prevents a late background response from replacing cache',async()=>{
+ const f=compatibilityFixture();await f.read();await f.settle();await manage(f.worker,'setPolicy',{target:{level:'category',id:'external'},patch:{externalStrategy:'stale-while-revalidate'}});f.advance(600001);
+ let started,release;const ready=new Promise(r=>started=r),original=f.options.fetchImpl;
+ f.options.fetchImpl=async(input,options)=>{if(String(input.url||input).includes('/plan'))return original(input,options);started();await new Promise(r=>release=r);return opaqueResponse('late');};
+ const worker=createAssetWorker(f.options),tasks=[];const request=new Request(f.url,{mode:'no-cors',credentials:'include'});Object.defineProperty(request,'destination',{value:'image'});
+ await worker.handle({clientId:'one',request,waitUntil:p=>tasks.push(p)});await ready;
+ await worker.message({source:{id:'one'},data:{type:'tavern-sprint-assets-dispose'},ports:[{postMessage(){}}]});release();await Promise.all(tasks);
+ f.setError(new TypeError('offline'));assert.equal((await f.read()).marker,'image');
 });

@@ -151,3 +151,62 @@ for(const mode of ['enabled','native','unsupported'])test(`Markdown span flag is
  respond(Response.json({core:[],providers:{markdownSpanScan:mode==='native'?'native':'tavern',chatDepth:'native'},capabilities:{markdownSpanScan:{supported:mode!=='unsupported'},chatDepth:{supported:true}}}));
  await consumer;await running.preload;
 });
+
+for (const mode of ['enabled', 'native', 'unsupported']) test(`chat batching flag is published before plan consumers: ${mode}`, async t => {
+ const dom = new JSDOM('', { url: 'http://localhost/' });
+ t.after(() => dom.window.close());
+ dom.window.DOMTokenList.prototype.supports = () => true;
+ const globals = { __tavernSprintChatRenderBatch: true };
+ let respond;
+ const running = early.startPreloading(dom.window.document, () => new Promise(resolve => { respond = resolve; }), { globals });
+ assert.equal(globals.__tavernSprintChatRenderBatch, false);
+ const consumer = running.plan.then(() => {
+  assert.equal(globals.__tavernSprintChatRenderBatch, mode === 'enabled');
+  assert.equal(globals.__tavernSprintMarkdownSpanScan, false);
+ });
+ respond(Response.json({ core: [], providers: { chatRenderBatch: mode === 'native' ? 'native' : 'tavern' }, capabilities: { chatRenderBatch: { supported: mode !== 'unsupported' } } }));
+ await consumer;
+ await running.preload;
+});
+
+for (const mode of ['enabled', 'native', 'unsupported']) test(`helper event cleanup flag is independently published: ${mode}`, async t => {
+ const dom = new JSDOM('', { url: 'http://localhost/' });
+ t.after(() => dom.window.close());
+ dom.window.DOMTokenList.prototype.supports = () => true;
+ const globals = { __tavernSprintHelperEvents: true };
+ let respond;
+ const running = early.startPreloading(dom.window.document, () => new Promise(resolve => { respond = resolve; }), { globals });
+ assert.equal(globals.__tavernSprintHelperEvents, false);
+ respond(Response.json({ core: [], providers: { helperEvents: mode === 'native' ? 'native' : 'tavern' }, capabilities: { helperEvents: { supported: mode !== 'unsupported' } } }));
+ await running.plan;
+ assert.equal(globals.__tavernSprintHelperEvents, mode === 'enabled');
+ assert.equal(globals.__tavernSprintChatRenderBatch, false);
+ await running.preload;
+});
+
+test('optional chat batching modules load only when enabled and failure leaves other optimizations available', async t => {
+ for (const mode of ['native', 'enabled', 'failed']) {
+  const dom = new JSDOM('', { url: 'http://localhost/' });
+  t.after(() => dom.window.close());
+  dom.window.DOMTokenList.prototype.supports = () => true;
+  const globals = { console: { warn() {} } }, imports = [];
+  const running = early.startPreloading(dom.window.document, async () => Response.json({ core: [], providers: { chatRenderBatch: mode === 'native' ? 'native' : 'tavern', markdownSpanScan: 'tavern' }, capabilities: { chatRenderBatch: { supported: true }, markdownSpanScan: { supported: true } } }), {
+   globals,
+   async importModule(url) {
+    imports.push(url);
+    if (mode === 'failed' && url === './chat-render-scheduler.js') throw new Error('module unavailable');
+    return import(new URL(url, new URL('../frontend/early.js', import.meta.url)));
+   },
+  });
+  const plan = await running.plan;
+  await running.preload;
+  assert.equal(imports.includes('./chat-render-scheduler.js'), mode !== 'native');
+  assert.equal(imports.includes('./chat-render-status.js'), mode !== 'native');
+  assert.equal(globals.__tavernSprintChatRenderBatch, mode === 'enabled');
+  assert.equal(globals.__tavernSprintMarkdownSpanScan, true);
+  if (mode === 'failed') {
+   assert.equal(plan.providers.chatRenderBatch, 'native');
+   assert.equal(plan.capabilities.chatRenderBatch.supported, false);
+  }
+ }
+});

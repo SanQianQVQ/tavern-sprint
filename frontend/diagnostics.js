@@ -38,10 +38,11 @@ export function createDiagnostics({ container, read, globals = globalThis, i18n 
     function refresh() {
         const value = read(); const runtime = value.runtime || {};
         const snapshots = {};
-        for (const [name, key] of [['角色索引','__tavernSprintCharacterBackground'],['快速回复','__tavernSprintQuickReplies'],['私人正文缓存','__tavernSprintPrivateData']]) {
+        for (const [name, key] of [['角色索引','__tavernSprintCharacterBackground'],['快速回复','__tavernSprintQuickReplies'],['私人正文缓存','__tavernSprintPrivateData'],['聊天历史分批加载','__tavernSprintChatRenderScheduler']]) {
             try { snapshots[name] = globals[key]?.snapshot?.(); }
             catch (error) { snapshots[name] = { error: error.message }; }
         }
+        if (globals.__tavernSprintHelperEventsState) snapshots['酒馆助手事件回收'] = { ...globals.__tavernSprintHelperEventsState };
         const startup = globals.__tavernSprintStartupParallel;
         i18n.releaseTree(overview);
         overview.replaceChildren();
@@ -82,7 +83,17 @@ export function createDiagnostics({ container, read, globals = globalThis, i18n 
         const fields = { '角色索引':[['阶段','phase'],['已完成','complete']], '快速回复':[['集合','sets'],['已读取集合','loadedSets'],['正文大小（字节）','bodyBytes'],['固定集合','pinnedSets'],['待保存集合','dirtySets']], '私人正文缓存':[['本页持久缓存命中','persistentHits'],['下载正文','downloadedBodies'],['版本检查','versionChecks'],['失效记录','invalidations']] };
         for (const [name, snapshot] of Object.entries(snapshots)) {
             if (!snapshot) continue;
-            const rows = snapshot.error ? [['读取失败',snapshot.error,'error']] : fields[name].map(([label,key])=>[label,key==='phase' ? (phaseLabels[snapshot[key]] || snapshot[key]) : snapshot[key]]);
+            if (snapshot.error) { section(name, [['读取失败',snapshot.error,'error']]); continue; }
+            if (name === '酒馆助手事件回收') {
+                section(name, [['运行状态',snapshot.active ? '运行中' : '已就绪',snapshot.active ? 'running' : 'off'],['事件注册次数',snapshot.registered],['事件解除次数',snapshot.released],['当前监听数',snapshot.activeListeners]]);
+                continue;
+            }
+            if (name === '聊天历史分批加载') {
+                const enabled = globals.__tavernSprintChatRenderBatch === true && !snapshot.disposed;
+                section(name, [['运行状态',!enabled ? '本页未启用' : snapshot.loading ? '正在准备' : '已就绪',!enabled ? 'off' : snapshot.loading ? 'processing' : 'running'],['已完成',enabled ? ()=>t`已准备 ${snapshot.completed ?? 0}/${snapshot.total ?? 0} 条消息` : undefined]]);
+                continue;
+            }
+            const rows = fields[name].map(([label,key])=>[label,key==='phase' ? (phaseLabels[snapshot[key]] || snapshot[key]) : snapshot[key]]);
             if (snapshot.progress) rows.push(['索引进度',()=>`${snapshot.progress.done ?? 0} / ${snapshot.progress.total ?? t('未知')}`]);
             if (snapshot.storageError) rows.push(['存储错误',snapshot.storageError,'error']);
             section(name,rows);
@@ -91,6 +102,7 @@ export function createDiagnostics({ container, read, globals = globalThis, i18n 
     }
     container.querySelector('.ts-diagnostic-refresh').addEventListener('click',refresh);
     const changed = () => { if (container.isConnected && !container.closest('[hidden]')) refresh(); };
-    globals.addEventListener?.('tavern-sprint:mvu-status', changed);
-    return { refresh, dispose() { globals.removeEventListener?.('tavern-sprint:mvu-status', changed); navigation.dispose(); i18n.releaseTree(container); } };
+    const events = ['tavern-sprint:mvu-status','tavern-sprint:chat-render-status'];
+    for (const event of events) globals.addEventListener?.(event, changed);
+    return { refresh, dispose() { for (const event of events) globals.removeEventListener?.(event, changed); navigation.dispose(); i18n.releaseTree(container); } };
 }

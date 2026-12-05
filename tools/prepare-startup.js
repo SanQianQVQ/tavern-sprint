@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { installChatRenderPatch, removeChatRenderPatch, chatRenderPatchStatus } from '../server/chat-render-patch.js';
+import { installHelperResourcePatch } from '../server/helper-resource-patch.js';
 import { installMarkdownSpanPatch } from '../server/markdown-span-patch.js';
 import { installChatDepthPatch } from '../server/chat-depth-patch.js';
 import { installActiveApiStatusPatch } from '../server/active-api-status-patch.js';
@@ -26,6 +28,7 @@ if(!root) {
     console.error('Usage: node tools/prepare-startup.js /absolute/path/to/SillyTavern\nStop SillyTavern before preparing source adapters, then start it normally with the TavernSprint server plugin enabled.');
     process.exitCode=1;
 } else {
+    if ((await chatRenderPatchStatus(path.resolve(root))).supported) await removeChatRenderPatch(path.resolve(root));
     const outcomes=await installStartupPatches(path.resolve(root));
     outcomes.compression=await installCompressionPatch(path.resolve(root));
     outcomes.cdn=await installCdnPatch(path.resolve(root));
@@ -47,6 +50,8 @@ if(!root) {
     outcomes.markdownSpanScan=await installMarkdownSpanPatch(path.resolve(root));
     outcomes.characterWorker=await installCharacterWorkerPatch(path.resolve(root));
     outcomes.updates=await installUpdatePatches(path.resolve(root));
+    outcomes.helperEvents=await installHelperResourcePatch(path.resolve(root));
+    outcomes.chatRenderBatch=await installChatRenderPatch(path.resolve(root));
     console.log(JSON.stringify(outcomes,null,2));
     if(!outcomes.updates.supported || Object.values(outcomes).some(value=>value.failureKind==='error'))process.exitCode=1;
 }

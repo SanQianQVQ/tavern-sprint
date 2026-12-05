@@ -119,7 +119,7 @@ function installChatRendering(document) {
 }
 
 /** Changing owners requires disposing the old runtime (which drains writes), then installing anew. */
-export function installRuntime({ providers = {}, capabilities = {}, metrics = {}, globals = globalThis, document = globals.document, registry = {}, activationSettled = false, configurationWrites = false } = {}) {
+export function installRuntime({ providers = {}, capabilities = {}, metrics = {}, globals = globalThis, document = globals.document, registry = {}, activationSettled = false, configurationWrites = false, mvuRefreshMode = 'auto' } = {}) {
     if (globals[INSTANCE]) return globals[INSTANCE];
     const current = detectCapabilities(document, globals, registry, { activationSettled });
     for (const [feature, capability] of Object.entries(capabilities)) {
@@ -136,7 +136,7 @@ export function installRuntime({ providers = {}, capabilities = {}, metrics = {}
     }
     const cleanups = [];
     const mvuRequested = providers.mvuPreload === 'tavern' && current.readCoalescing.underlyingSupported;
-    const mvu = enabled.mvuPreload ? installMvuPreload({ globals }) : null;
+    const mvu = enabled.mvuPreload ? installMvuPreload({ globals, refreshMode: mvuRefreshMode }) : null;
     cleanups.push(() => mvu?.dispose());
     if (enabled.presetMemoryCleanup) cleanups.push(installBaibaiSortableCleanup({ document, globals, metrics }));
     if (enabled.lazyAvatars) cleanups.push(installAvatarHints(document, metrics));
@@ -144,6 +144,11 @@ export function installRuntime({ providers = {}, capabilities = {}, metrics = {}
     const originalFetch = globals.fetch;
     const configurationLifetime = new AbortController();
     const clearEntityReaders = event => {
+        if (!event?.persisted) {
+            globals.__tavernSprintChatRenderBatch = false;
+            globals.__tavernSprintChatRenderScheduler?.dispose();
+            globals.__tavernSprintChatRenderStatus?.dispose();
+        }
         mvu?.dispose();
         globals[Symbol.for('tavern-sprint.startup-templates')]?.dispose();
         globals[Symbol.for('tavern-sprint.startup-read-ahead')]?.dispose();

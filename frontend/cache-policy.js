@@ -1,5 +1,5 @@
 export const CACHE_CATEGORIES = ['worlds', 'presets', 'extensions', 'static', 'external'];
-export const DEFAULT_CACHE_POLICY = { ttlMs: 86400000, behavior: 'cache', cdnProvider: 'none', customLabel: '' };
+export const DEFAULT_CACHE_POLICY = { ttlMs: 86400000, behavior: 'cache', cdnProvider: 'none', customLabel: '', externalStrategy: 'stale-while-revalidate', externalRefreshMs: 600000 };
 export function validatePolicy(target, patch) {
     if (!target || !['default', 'category', 'item'].includes(target.level)) throw new Error('无效的缓存策略目标');
     if (target.level === 'category' && !CACHE_CATEGORIES.includes(target.id)) throw new Error('无效的缓存分类');
@@ -9,6 +9,8 @@ export function validatePolicy(target, patch) {
         if (!(key in DEFAULT_CACHE_POLICY)) throw new Error('无效的缓存策略字段');
         if (value === null) continue;
         if (key === 'ttlMs' && (!Number.isInteger(value) || value < 60000 || value > 2592000000)) throw new Error('TTL 必须在 1 分钟到 30 天之间');
+        if (key === 'externalStrategy' && !['stale-while-revalidate', 'network-first'].includes(value)) throw new Error('无效的外部资源刷新方式');
+        if (key === 'externalRefreshMs' && (!Number.isInteger(value) || value < 60000 || value > 2592000000)) throw new Error('自动检查间隔必须在 1 分钟到 30 天之间');
         if (key === 'behavior' && !['cache', 'network-only'].includes(value)) throw new Error('无效的缓存行为');
         if (key === 'cdnProvider' && !['none', 'cloudflare', 'aliyun', 'edgeone', 'custom'].includes(value)) throw new Error('无效的 CDN 标签');
         if (key === 'customLabel' && (typeof value !== 'string' || value.length > 80)) throw new Error('自定义 CDN 标签不能超过 80 字符');
@@ -41,4 +43,4 @@ export function privateKey(id) {
     if (item[0] === 'private' && item.length === 2) return item[1];
     throw new Error('无效的私人缓存项目');
 }
-export const emptyOperation = () => ({ removedEntries: 0, removedBytes: 0, deferredEntries: 0, deferredBytes: 0, updatedEntries: 0, requiresReload: false, failures: [] });
+export const emptyOperation = () => ({ removedEntries: 0, removedBytes: 0, removedUnknownSizeEntries: 0, deferredEntries: 0, deferredBytes: 0, updatedEntries: 0, requiresReload: false, failures: [] });

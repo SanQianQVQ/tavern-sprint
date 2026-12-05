@@ -8,6 +8,8 @@ const MAX_FILE = 32*1024*1024;
 const MAX_BYTES = 256*1024*1024;
 const MAX_CLIENTS = 64;
 const MAX_EXTERNAL_WRITES = 4;
+const MAX_OPAQUE_ENTRIES = 16;
+const MAX_BACKGROUND_UPDATES = 32;
 const EXTERNAL_REVISION = /^external-v2:(immutable|character):(omit|same-origin):([a-z]+):(\d+)$/;
 const LEGACY_EXTERNAL_PATH = /\.(?:m?js|css|woff2?|ttf|m4a|mp3|ogg|wav|webm|png|jpe?g|webp|svg|gif)$/i;
 const AUTH_QUERY = /^(?:authorization|(?:access[_-]?|auth[_-]?)?token|api[_-]?key|jwt|signature|sig|(?:x-amz|x-goog|x-oss)-(?:signature|credential|security-token))$/i;
@@ -21,7 +23,8 @@ function externalCandidate(request) {
     const pragma = request.headers.get('pragma') || '';
     const revalidate = request.cache === 'reload' || request.cache === 'no-cache'
         || /(?:^|,)\s*(?:no-cache|max-age\s*=\s*0)\s*(?:,|$)/i.test(control) || /^no-cache$/i.test(pragma);
-    if (request.mode !== 'cors' || !['omit', 'same-origin'].includes(request.credentials)
+    const opaque = request.mode === 'no-cors' && ['image', 'script', 'style'].includes(request.destination);
+    if ((!opaque && (request.mode !== 'cors' || !['omit', 'same-origin'].includes(request.credentials)))
         || !['default', 'reload', 'no-cache'].includes(request.cache) || /(?:^|,)\s*no-store\s*(?:,|$)/i.test(control) || request.integrity
         || [...request.headers.keys()].some(name => !NATIVE_EXTERNAL_HEADERS.has(name) && !name.startsWith('sec-')
             && !(revalidate && ['cache-control', 'pragma'].includes(name)))) return null;
@@ -32,7 +35,8 @@ function externalCandidate(request) {
     url.hash = '';
     const kind = request.destination || (/\.html?$/i.test(url.pathname) ? 'html' : 'fetch');
     const immutable = secure && LEGACY_EXTERNAL_PATH.test(url.pathname);
-    return immutable || CHARACTER_KINDS.has(kind) ? { url: url.href, kind, immutable, credentials: request.credentials, revalidate } : null;
+    const compatibilityVariant = JSON.stringify([request.mode, request.credentials, kind, request.referrer, request.referrerPolicy, request.redirect, [...request.headers].sort(([a], [b]) => a.localeCompare(b))]);
+    return immutable || CHARACTER_KINDS.has(kind) ? { url: url.href, kind, immutable, opaque, credentials: request.credentials, revalidate, compatibilityVariant } : null;
 }
 function matchesExternalType(response, kind) {
     const mime = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
@@ -65,7 +69,17 @@ function externalFreshness(response, startedAt, receivedAt) {
     return { immutable: directives.includes('immutable'), expiresAt };
 }
 function externalRecord(address) {
-    const revision = new URL(address).searchParams.get('revision'), match = EXTERNAL_REVISION.exec(revision);
+    const revision = new URL(address).searchParams.get('revision');
+    if (revision?.startsWith('external-v3:')) {
+        const match = /^external-v3:(opaque|readable):(.*)$/.exec(revision);
+        if (!match) return null;
+        try {
+            const variant = decodeURIComponent(match[2]), [mode, credentials, kind] = JSON.parse(variant);
+            if (!['cors','no-cors'].includes(mode) || !['omit','same-origin','include'].includes(credentials) || !CHARACTER_KINDS.has(kind)) return null;
+            return { compatibility:true, opaque:match[1] === 'opaque', mode, credentials, kind, expiresAt:Infinity, variant:'compat:' + variant };
+        } catch { return null; }
+    }
+    const match = EXTERNAL_REVISION.exec(revision);
     if (!match) return null;
     const [, tier, credentials, kind, expiresAt] = match;
     return { tier, credentials, kind, expiresAt: Number(expiresAt), variant: `${credentials}:${kind}` };
@@ -201,15 +215,16 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
     let storageWrites=Promise.resolve(), pinsReady;
     const clientPins=new Map(), namespacePins=new Map(), assetMaps=new WeakMap();
     const currentGeneration = generation => { if (generation !== epoch) throw new Error('Asset cache identity changed'); };
-    const pendingSources = new Map();
+    const pendingSources = new Map(), compatibilityRequests = new Map(), backgroundUpdates = new Map(), backgroundControllers = new Set(), backgroundOwners = new Map();
+    let backgroundQueue = Promise.resolve();
     const inventorySession=`${now()}-${Math.random()}`;
     const bindingKey=id=>`${origin}${META}client/${encodeURIComponent(id)}`;
     const key=(plan,item)=>`${origin}${META}body?source=${encodeURIComponent(item.url)}&revision=${encodeURIComponent(item.revision)}&bytes=${item.bytes}`;
     const controlKey = `${origin}${META}control`;
     const policyAddress = plan => `${origin}${META}policy/${encodeURIComponent(plan.namespace)}`;
     const codeKind = item => ['script', 'style', 'document', 'data'].includes(item.kind);
-    const defaults = { ttlMs: 86400000, behavior: 'cache', cdnProvider: 'none', customLabel: '' };
-    const operation = () => ({ removedEntries: 0, removedBytes: 0, deferredEntries: 0, deferredBytes: 0, updatedEntries: 0, requiresReload: false, failures: [] });
+    const defaults = { ttlMs: 86400000, behavior: 'cache', cdnProvider: 'none', customLabel: '', externalStrategy:'stale-while-revalidate', externalRefreshMs:600000 };
+    const operation = () => ({ removedEntries: 0, removedBytes: 0, deferredEntries: 0, deferredBytes: 0, updatedEntries: 0, removedUnknownSizeEntries: 0, requiresReload: false, failures: [] });
     function descriptor(url) {
         const parsed = new URL(url, origin), extension = parsed.origin === origin && parsed.pathname.match(/^\/scripts\/extensions\/third-party\/([^/]+)\//);
         const categoryId = parsed.origin !== origin ? 'external' : extension ? 'extensions' : 'static';
@@ -383,6 +398,12 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
                 row.sources = record?.sources || [];row.sourcesTruncated = record?.truncated === true;row.sourceKind = sourceKind(record);
             }
             row.bytes += bytes; row.revisionCount++;
+            const external = externalRecord(target);
+            if (external?.opaque) row.unknownSizeEntries = (row.unknownSizeEntries || 0) + 1;
+            if (external?.compatibility) {
+                row.compatibility = true;
+                row.capabilities.refresh = { allowed:false, reason:'此资源随原始页面请求更新；立即失效后重新加载对应内容。' };
+            }
             if (pinned.has(target)) row.pinnedBytes += bytes;
             if (data.state.deferred[target]) row.requiresReload = true;
             if (row.pinnedBytes) row.capabilities.remove.reason = '正在使用的代码版本会保留到相关页面关闭或刷新';
@@ -394,6 +415,7 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
             }
             if (row.behavior === 'network-only') row.capabilities.refresh = { allowed: false, reason: '该项目策略为不保留缓存' };
         }
+        for (const row of rows.values()) { row.knownBytes = row.bytes; if (row.unknownSizeEntries) row.bytes = null; }
         return { data, pinned, rows: [...rows.values()].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0) };
     }
     async function verifiedPlan(id, generation) {
@@ -434,8 +456,8 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
             const read = storageWrites.catch(() => {}).then(() => rowsFor(plan,generation));
             storageWrites = read;
             const { data, rows } = await read;
-            if (action === 'summary') return { entries: rows.length, bytes: rows.reduce((sum, row) => sum + row.bytes, 0), policies: data.state.policies,
-                categories: ['extensions', 'static', 'external'].map(id => ({ id, available: true, sourceTracking: id === 'external', bytes: rows.filter(row => row.categoryId === id).reduce((sum, row) => sum + row.bytes, 0),
+            if (action === 'summary') return { entries: rows.length, ...sizeSummary(rows), policies: data.state.policies,
+                categories: ['extensions', 'static', 'external'].map(id => ({ id, available: true, sourceTracking: id === 'external', ...sizeSummary(rows.filter(row => row.categoryId === id)),
                     entries: rows.filter(row => row.categoryId === id).length, pinnedBytes: rows.filter(row => row.categoryId === id).reduce((sum, row) => sum + row.pinnedBytes, 0),
                     policy: data.state.policies[targetKey({ level: 'category', id })] || {}, effectivePolicy: policyFor(data.state, { categoryId: id }) })) };
             const limit = input.limit ?? 50;
@@ -446,7 +468,7 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
             if (input.cursor) { const cursor = JSON.parse(input.cursor); if (cursor.session !== inventorySession || cursor.namespace !== plan.namespace || cursor.categoryId !== input.categoryId || (cursor.sourceKind || 'all') !== filter || cursor.inventory !== data.state.inventory) throw new Error('inventory-changed：缓存库存已变化，请重新加载'); after = cursor.after; }
             const filtered = rows.filter(row => (!input.categoryId || row.categoryId === input.categoryId) && (filter === 'all' || row.sourceKind === filter)), page = filtered.filter(row => row.id > after).slice(0, limit + 1);
             const more = page.length > limit; if (more) page.pop();
-            return { sourceKind: filter, items: page, total: filtered.length, bytes: filtered.reduce((sum, row) => sum + row.bytes, 0), nextCursor: more ? JSON.stringify({ session: inventorySession, namespace: plan.namespace, categoryId: input.categoryId, sourceKind: filter, inventory: data.state.inventory, after: page.at(-1).id }) : null };
+            return { sourceKind: filter, items: page, total: filtered.length, ...sizeSummary(filtered), nextCursor: more ? JSON.stringify({ session: inventorySession, namespace: plan.namespace, categoryId: input.categoryId, sourceKind: filter, inventory: data.state.inventory, after: page.at(-1).id }) : null };
         }
         if (action === 'refresh') {
             const mutation=await fence(plan,generation);
@@ -460,6 +482,7 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
                     if(data.state.generation!==mutation)throw new Error('缓存已被其他操作修改，该批更新已停止');
                     if (row.behavior === 'network-only') throw new Error('该项目策略为不保留缓存');
                     if (row.categoryId === 'external') {
+                        if (row.capabilities.refresh.allowed === false) throw new Error(row.capabilities.refresh.reason);
                         if (await refreshExternal(row.path, current, data, generation, mutation)) result.requiresReload = true;
                         result.updatedEntries++;
                     } else {
@@ -500,6 +523,8 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
                     if (!(name in defaults)) throw new Error('无效的缓存策略字段');
                     if (value === null) { delete next[name]; continue; }
                     if (name === 'ttlMs' && (!Number.isInteger(value) || value < 60000 || value > 2592000000)) throw new Error('TTL 必须在 1 分钟到 30 天之间');
+                    if (name === 'externalStrategy' && !['stale-while-revalidate','network-first'].includes(value)) throw new Error('无效的外部资源刷新方式');
+                    if (name === 'externalRefreshMs' && (!Number.isInteger(value) || value < 60000 || value > 2592000000)) throw new Error('自动检查间隔必须在 1 分钟到 30 天之间');
                     if (name === 'behavior' && !['cache', 'network-only'].includes(value)) throw new Error('无效的缓存行为');
                     if (name === 'cdnProvider' && !['none', 'cloudflare', 'aliyun', 'edgeone', 'custom'].includes(value)) throw new Error('无效的 CDN 标签');
                     if (name === 'customLabel' && (typeof value !== 'string' || value.length > 80)) throw new Error('自定义 CDN 标签不能超过 80 字符');
@@ -521,7 +546,7 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
             for (const [entry, bytes] of [...data.entries]) {
                 const item = descriptor(new URL(entry).searchParams.get('source')); if (!selected(target, item)) continue;
                 if (pinned.has(entry)) { await defer(data, entry); result.deferredEntries++; result.deferredBytes += bytes; result.requiresReload = true; continue; }
-                try { await removeEntry(data, entry); result.removedEntries++; result.removedBytes += bytes; }
+                try { const unknown = externalRecord(entry)?.opaque; await removeEntry(data, entry); result.removedEntries++; result.removedBytes += bytes; if (unknown) result.removedUnknownSizeEntries++; }
                 catch (error) { result.failures.push({ id: item.id, message: error.message }); }
             }
             await saveControl(data); metrics.bytes = [...data.entries.values()].reduce((sum, bytes) => sum + bytes, 0);
@@ -652,17 +677,20 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
             let bytes=data.bytes-(entries.get(target)||0);
             const incoming=item.bytes;
             const evictions=[];let count=entries.size-(entries.has(target)?1:0);
+            const opaque = externalRecord(target)?.opaque;
+            let opaqueCount = [...entries.keys()].filter(address => address !== target && externalRecord(address)?.opaque).length;
             if(bytes+incoming>MAX_BYTES||count>=2048){
                 pinned=await pins(plan,true,generation);currentGeneration(generation);
                 await collectDeferred(plan,data,pinned);currentGeneration(generation);
                 bytes=data.bytes-(entries.get(target)||0);count=entries.size-(entries.has(target)?1:0);
             }
             for(const [old,size] of entries) {
-                if(bytes+incoming<=MAX_BYTES&&count<2048)break;
+                if(bytes+incoming<=MAX_BYTES&&count<2048&&(!opaque||opaqueCount<MAX_OPAQUE_ENTRIES))break;
                 if(old===target||pinned.has(old))continue;
-                evictions.push(old);bytes-=size;count--;
+                if (bytes+incoming<=MAX_BYTES && count<2048 && opaque && !externalRecord(old)?.opaque) continue;
+                evictions.push(old);bytes-=size;count--;if(externalRecord(old)?.opaque)opaqueCount--;
             }
-            if(bytes+incoming>MAX_BYTES||count>=2048)return false;
+            if(bytes+incoming>MAX_BYTES||count>=2048||(opaque&&opaqueCount>=MAX_OPAQUE_ENTRIES))return false;
             if(generation!==epoch)return false;
             // Cache.put is atomic for this representation. Do not discard the old
             // usable version before the replacement has actually been accepted.
@@ -715,7 +743,7 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
         const recipients=[...bindings.keys()];
         void Promise.allSettled(recipients.map(async id=>(await validClient(id))?.postMessage({type:'tavern-sprint-assets-identity-changed'})));
         const owned=new Set([...bindings.values()].map(plan=>PREFIX+plan.namespace));if(activeNamespace)owned.add(PREFIX+activeNamespace);
-        epoch++;mvuLoads.length=0;bindings.clear();opening.clear();inventories.clear();clientPins.clear();namespacePins.clear();pinsReady=undefined;activeNamespace=undefined;
+        epoch++;mvuLoads.length=0;compatibilityRequests.clear();for(const controller of backgroundControllers)controller.abort();bindings.clear();opening.clear();inventories.clear();clientPins.clear();namespacePins.clear();pinsReady=undefined;activeNamespace=undefined;
         await storageWrites.catch(()=>{});
         try {
             if(purge&&clientId){const previous=await (await cacheStorage.open(BINDINGS)).match(bindingKey(clientId));if(previous){const plan=await previous.json();if(typeof plan.namespace==='string')owned.add(PREFIX+plan.namespace);}}
@@ -781,7 +809,7 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
         }
     }
     function externalAdmission(response, candidate, plan, startedAt, receivedAt) {
-        if (response.status !== 200 || response.type !== 'cors' || response.redirected || response.url !== candidate.url) return null;
+        if (candidate.opaque || response.status !== 200 || response.type !== 'cors' || response.redirected || response.url !== candidate.url) return null;
         const freshness = externalFreshness(response, startedAt, receivedAt);
         if (!freshness) return null;
         const selected = externalTier(response, candidate, plan, freshness);
@@ -798,7 +826,7 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
             const variant = `${candidate.credentials}:${candidate.kind}`;
             let changed = false;
             for (const address of [...(data.sources.get(candidate.url) || [])]) {
-                if (externalRecord(address)?.variant !== variant) continue;
+                if (![variant, 'compat:' + candidate.compatibilityVariant].includes(externalRecord(address)?.variant)) continue;
                 await removeEntry(data, address);
                 changed = true;
             }
@@ -807,12 +835,136 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
         storageWrites = write;
         return write;
     }
+    function sizeSummary(rows) {
+        const unknownSizeEntries = rows.reduce((sum,row) => sum + (row.unknownSizeEntries || 0),0);
+        const knownBytes = rows.reduce((sum,row) => sum + row.knownBytes,0);
+        return { bytes:unknownSizeEntries ? null : knownBytes, knownBytes, unknownSizeEntries };
+    }
+    function compatibilityAdmission(response, candidate) {
+        if (!CHARACTER_KINDS.has(candidate.kind)) return false;
+        if (candidate.opaque) return response.type === 'opaque';
+        const exposed = (response.headers.get('access-control-expose-headers') || '').toLowerCase().split(',').map(value=>value.trim());
+        const visibleFreshness = exposed.includes('*') || ['vary','age','date'].every(name=>response.headers.has(name)||exposed.includes(name));
+        // An explicitly readable but inadmissible origin policy is not an
+        // excuse to move that response into the compatibility tier.
+        if (visibleFreshness && response.headers.has('cache-control')) return false;
+        return response.type === 'cors' && response.status === 200 && !response.redirected && response.url === candidate.url
+            && matchesExternalType(response,candidate.kind)
+            && !/(?:^|,)\s*(?:private|no-store|no-cache)(?:\s*(?:=|,|$))/i.test(response.headers.get('cache-control') || '');
+    }
+    async function notifyExternal(plan,candidate,changeKind,generation,phase='updated') {
+        for (const [id,bound] of bindings) {
+            if (generation !== epoch) return;
+            if (bound.namespace !== plan.namespace) continue;
+            const client = await validClient(id);
+            if (generation === epoch) client?.postMessage({type:'tavern-sprint-assets-updated',changes:[{
+                url:candidate.url,external:true,changeKind,phase,prepared:phase==='updated',requiresReload:phase==='updated' && ['script','style','html'].includes(candidate.kind),
+            }]});
+        }
+    }
+    async function storeCompatibility(response,plan,candidate,generation,bodyGeneration,attempt) {
+        if (activeExternalWrites >= MAX_EXTERNAL_WRITES || attempt.invalidated) return false;
+        activeExternalWrites++;
+        let retained;
+        try {
+            retained = response.clone();
+            const opaque = response.type === 'opaque';
+            const bytes = opaque ? null : await boundedBody(retained.clone(),MAX_FILE);
+            const item = {url:candidate.url,revision:`external-v3:${opaque ? 'opaque' : 'readable'}:${encodeURIComponent(candidate.compatibilityVariant)}`,bytes:bytes?.length || 0};
+            const data = await inventory(plan,generation);
+            const address = [...(data.sources.get(candidate.url) || [])].find(address=>externalRecord(address)?.variant === 'compat:' + candidate.compatibilityVariant);
+            const previous = address ? await data.cache.match(address) : null;
+            let changeKind;
+            if (previous) {
+                if (opaque) changeKind = 'unverifiable';
+                else {
+                    const old = await boundedBody(previous,MAX_FILE);
+                    if (old.length !== bytes.length || old.some((value,index) => value !== bytes[index])) changeKind = 'changed';
+                }
+            }
+            if (changeKind) await notifyExternal(plan,candidate,changeKind,generation,'updating');
+            let stored;
+            try { stored = await put(plan,item,retained,generation,bodyGeneration,attempt); }
+            catch (error) {
+                if (changeKind) await notifyExternal(plan,candidate,changeKind,generation,'failed');
+                throw error;
+            }
+            if (changeKind) await notifyExternal(plan,candidate,changeKind,generation,stored ? 'updated' : 'failed');
+            return stored;
+        } finally {
+            activeExternalWrites--;
+            if (retained?.body && !retained.bodyUsed) void retained.body.cancel().catch(() => {});
+        }
+    }
+    async function retainExternal(response,plan,candidate,generation,bodyGeneration,attempt,startedAt) {
+        const admission = externalAdmission(response,candidate,plan,startedAt,now());
+        if (admission) return storeExternal(response,plan,candidate,admission,generation,bodyGeneration,attempt);
+        if (plan.characterResources && compatibilityAdmission(response,candidate)) {
+            if (Number(response.headers.get('content-length')) > MAX_FILE) return false;
+            return storeCompatibility(response,plan,candidate,generation,bodyGeneration,attempt);
+        }
+        // Never use an older local response after an observable HTTP error or
+        // a new response explicitly forbids retaining it.
+        await invalidateExternal(plan,candidate,generation);
+        return false;
+    }
+    function rememberCompatibility(request,plan,event,candidate,generation) {
+        const id = plan.namespace + '\0' + candidate.url + '\0' + candidate.compatibilityVariant;
+        const lastCheckedAt = compatibilityRequests.get(id)?.lastCheckedAt;
+        compatibilityRequests.set(id,{request,plan,clientId:event.clientId,candidate,generation,lastCheckedAt});
+        if (compatibilityRequests.size > 64) compatibilityRequests.delete(compatibilityRequests.keys().next().value);
+        return id;
+    }
+    function scheduleExternal(id,record,data,bodyGeneration,event) {
+        if (backgroundUpdates.has(id)) { event?.waitUntil?.(backgroundUpdates.get(id)); return; }
+        if (backgroundUpdates.size >= MAX_BACKGROUND_UPDATES) return;
+        const {request,plan,candidate,generation} = record, attempt = trackExternal(plan,candidate);
+        record.lastCheckedAt=now();
+        const owner={clientId:record.clientId,attempt,controller:null};backgroundOwners.set(id,owner);
+        const job = backgroundQueue.catch(() => {}).then(async () => {
+            if (generation !== epoch || data.state.generation !== bodyGeneration || attempt.invalidated) return;
+            if (!await validClient(record.clientId)) { compatibilityRequests.delete(id); return; }
+            const startedAt=now(), controller=new AbortController();owner.controller=controller;
+            const abort=()=>controller.abort();
+            request.signal.addEventListener('abort',abort,{once:true});
+            if(request.signal.aborted)controller.abort();
+            backgroundControllers.add(controller);
+            const timeout=timing.setTimeout(abort,15000);
+            let response;
+            // Preserve the original browser request. Priority is only a hint;
+            // no proxy, URL rewriting or credentials/CORS conversion is used.
+            try {
+                response = await fetchImpl(request,{priority:'low',cache:'no-cache',signal:controller.signal});
+                if (generation === epoch && !attempt.invalidated) await retainExternal(response,plan,candidate,generation,bodyGeneration,attempt,startedAt);
+            } finally {
+                timing.clearTimeout(timeout);backgroundControllers.delete(controller);request.signal.removeEventListener('abort',abort);
+                if (response?.body && !response.bodyUsed) void response.body.cancel().catch(() => {});
+            }
+        }).catch(() => { metrics.externalUpdateFailures = (metrics.externalUpdateFailures || 0) + 1; })
+            .finally(() => { attempt.finish();backgroundUpdates.delete(id);backgroundOwners.delete(id); });
+        backgroundUpdates.set(id,job);backgroundQueue=job;event?.waitUntil?.(job);
+    }
+    async function refreshObservedExternal(id,generation) {
+        const {current} = await verifiedPlan(id,generation);
+        if (!current.enabled || !current.characterResources) return;
+        const data = await inventory(current,generation);
+        for (const [key,record] of compatibilityRequests) {
+            if (record.generation !== generation || record.plan.namespace !== current.namespace) continue;
+            const policy=policyFor(data.state,descriptor(record.candidate.url));
+            if (policy.behavior === 'network-only') continue;
+            const address=[...(data.sources.get(record.candidate.url) || [])].find(address=>externalRecord(address)?.variant === 'compat:' + record.candidate.compatibilityVariant);
+            const storedAt=data.state.storedAt[address];
+            if (storedAt == null || now()-Math.max(storedAt,record.lastCheckedAt ?? 0) < policy.externalRefreshMs) continue;
+            scheduleExternal(key,record,data,data.state.generation);
+        }
+        await Promise.all([...backgroundUpdates.values()]);
+    }
     async function external(request, plan, event, candidate, generation, trace) {
         const network = input => trace ? trace.fetch(input) : fetchImpl(input);
-        if (!(candidate.immutable && plan.external) && !(CHARACTER_KINDS.has(candidate.kind) && plan.characterResources)) return network(request);
+        if (candidate.opaque ? !plan.characterResources : !(candidate.immutable && plan.external) && !(CHARACTER_KINDS.has(candidate.kind) && plan.characterResources)) return network(request);
         if (candidate.revalidate) {
             const response = await network(request);
-            if (response.status === 200 && generation === epoch) {
+            if ((response.status === 200 || response.type === 'opaque') && generation === epoch) {
                 try { await invalidateExternal(plan, candidate, generation); }
                 catch { metrics.storageFailures = (metrics.storageFailures || 0) + 1; }
             }
@@ -821,38 +973,52 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
         const attempt = trackExternal(plan, candidate);
         let storageTask;
         try {
-            let data, bodyGeneration;
+            let data, bodyGeneration, policy, fallback, fallbackTime;
             try {
                 data = await inventory(plan, generation);
-                const policy = policyFor(data.state, descriptor(candidate.url));
+                policy = policyFor(data.state, descriptor(candidate.url));
                 if (policy.behavior === 'network-only') return network(request);
                 bodyGeneration = data.state.generation;
                 for (const address of data.sources.get(candidate.url) || []) {
                     const record = externalRecord(address), storedAt = data.state.storedAt[address];
                     if (!record || candidate.credentials !== record.credentials || candidate.kind !== record.kind || storedAt == null) continue;
-                    const expiresAt = Math.min(record.expiresAt, storedAt + policy.ttlMs);
-                    if (now() >= expiresAt) continue;
+                    if (now() >= Math.min(record.expiresAt, storedAt + policy.ttlMs)) continue;
+                    if (record.compatibility) {
+                        if (!plan.characterResources || record.variant !== 'compat:' + candidate.compatibilityVariant) continue;
+                        fallback = await data.cache.match(address);fallbackTime = storedAt;continue;
+                    }
+                    if (candidate.opaque) continue;
                     const strict = record.tier === 'immutable' && plan.external && candidate.immutable;
                     if (!strict && !(plan.characterResources && CHARACTER_KINDS.has(candidate.kind))) continue;
                     const stored = await data.cache.match(address);
                     if (generation !== epoch || bodyGeneration !== data.state.generation || attempt.invalidated) break;
-                    if (stored && now() < expiresAt && (strict || matchesExternalType(stored, candidate.kind))) { metrics.hits++; if (trace) trace.cached = true; return stored; }
+                    if (stored && now() < Math.min(record.expiresAt,storedAt+policy.ttlMs) && (strict || matchesExternalType(stored, candidate.kind))) { metrics.hits++; if (trace) trace.cached = true; return stored; }
                 }
             } catch { return network(request); }
+            if (generation !== epoch || bodyGeneration !== data.state.generation || attempt.invalidated) return network(request);
+            const observedId = plan.characterResources ? rememberCompatibility(request,plan,event,candidate,generation) : null;
+            if (fallback && policy.externalStrategy === 'stale-while-revalidate') {
+                if (now()-Math.max(fallbackTime,compatibilityRequests.get(observedId)?.lastCheckedAt ?? 0) >= policy.externalRefreshMs) scheduleExternal(observedId,compatibilityRequests.get(observedId),data,bodyGeneration,event);
+                metrics.hits++;if(trace)trace.cached=true;return fallback;
+            }
             metrics.misses++;
-            const startedAt = now(), response = await network(request);
+            const startedAt = now();let response;
+            try { response = await network(request); }
+            catch (error) {
+                if (error.name !== 'AbortError' && !request.signal.aborted && fallback && generation === epoch && bodyGeneration === data.state.generation && !attempt.invalidated && now()<fallbackTime+policy.ttlMs) {
+                    metrics.hits++;if(trace)trace.cached=true;return fallback;
+                }
+                throw error;
+            }
             if (generation !== epoch || attempt.invalidated) return response;
-            const admission = externalAdmission(response, candidate, plan, startedAt, now());
-            if (admission && event.waitUntil && !(Number(response.headers.get('content-length')) > MAX_FILE)) {
-                storageTask = storeExternal(response, plan, candidate, admission, generation, bodyGeneration, attempt)
+            if (event.waitUntil) {
+                storageTask = retainExternal(response,plan,candidate,generation,bodyGeneration,attempt,startedAt)
                     .catch(() => { metrics.storageFailures = (metrics.storageFailures || 0) + 1; })
                     .finally(() => attempt.finish());
                 event.waitUntil(storageTask);
             }
             return response;
-        } finally {
-            if (!storageTask) attempt.finish();
-        }
+        } finally { if (!storageTask) attempt.finish(); }
     }
     async function refreshExternal(url, plan, data, generation, expectedMutation) {
         const records = [...(data.sources.get(url) || [])].map(address => [address, externalRecord(address)])
@@ -990,12 +1156,15 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
             if(type==='tavern-sprint-assets-manage'){const result=await management(id,event.data,generation,value=>{if(generation===epoch)port?.postMessage({type:'tavern-sprint-assets-progress',...value});});currentGeneration(generation);port?.postMessage({ok:true,managementVersion:1,...result});return;}
             if(type==='tavern-sprint-assets-clear'){const result=await management(id,{action:'remove',target:{level:'default'}},generation);currentGeneration(generation);port?.postMessage({ok:true,...result});return;}
             if(type==='tavern-sprint-assets-dispose'){
+                for (const owner of backgroundOwners.values()) if (owner.clientId === id) { owner.attempt.invalidated=true;owner.controller?.abort(); }
+                for (const [key,value] of compatibilityRequests) if (value.clientId === id) compatibilityRequests.delete(key);
                 const plan=bindings.get(id);const job=storageWrites.catch(()=>{}).then(async()=>{
                     currentGeneration(generation);const cache=await cacheStorage.open(BINDINGS);currentGeneration(generation);
                     await cache.delete(bindingKey(id));currentGeneration(generation);bindings.delete(id);dropPins(id);
                     if(plan){const data=await inventory(plan,generation);await collectDeferred(plan,data,await pins(plan,true,generation));}
                 });storageWrites=job;await job;currentGeneration(generation);port?.postMessage({ok:true});return;
             }
+            if(type==='tavern-sprint-assets-external-refresh'){await refreshObservedExternal(id,generation);currentGeneration(generation);port?.postMessage({ok:true});return;}
             if(type==='tavern-sprint-assets-refresh'){const result=await refresh(id,generation);currentGeneration(generation);port?.postMessage({ok:true,...result});return;}
             if(type==='tavern-sprint-assets-sources'){await recordSources(id,event.data.entries,generation);currentGeneration(generation);port?.postMessage({ok:true});return;}
             const plan=await getBinding(id);

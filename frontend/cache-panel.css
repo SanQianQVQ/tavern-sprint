@@ -10,7 +10,7 @@
 #tavern-sprint-settings .ts-cache-browser-list { min-width:0; }
 #tavern-sprint-settings .ts-cache-category-summary { display:flex; align-items:center; gap:9px; flex-wrap:wrap; margin-block-end:10px; font-size:13px; }
 #tavern-sprint-settings .ts-cache-category-policy-open.menu_button { margin-inline-start:auto; }
-#tavern-sprint-settings .ts-cache-size { font-size:11px; font-weight:400; color:var(--ts-muted); white-space:nowrap; }
+#tavern-sprint-settings .ts-cache-size { font-size:11px; font-weight:400; color:var(--ts-muted); white-space:normal; overflow-wrap:anywhere; }
 #tavern-sprint-settings .ts-cache-search-label { display:block; margin-block:10px; }
 #tavern-sprint-settings .ts-cache-search { width:100%; min-height:40px; }
 #tavern-sprint-settings .ts-cache-source-picker { display:flex; align-items:center; justify-content:space-between; gap:12px; font-size:12px; }
@@ -35,10 +35,10 @@
 #tavern-sprint-settings .ts-cache-item-meta dd { margin:0; overflow-wrap:anywhere; text-align:start; }
 #tavern-sprint-settings .ts-cache-policy { padding-block-start:12px; margin-block-start:12px; border-block-start:1px solid var(--ts-line); }
 #tavern-sprint-settings .ts-cache-policy h4 { margin:0 0 12px; font-size:13px; }
-#tavern-sprint-settings .ts-cache-policy-fields { display:grid; gap:10px; }
+#tavern-sprint-settings .ts-cache-policy-fields { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; }
 #tavern-sprint-settings .ts-cache-policy-fields label { display:flex; flex-direction:column; gap:5px; font-size:12px; color:var(--ts-muted); }
 #tavern-sprint-settings .ts-cache-policy-fields input,
-#tavern-sprint-settings .ts-cache-policy-fields select { width:100%; }
+#tavern-sprint-settings .ts-cache-policy-fields select { width:100%; min-width:0; max-width:100%; }
 #tavern-sprint-settings .ts-cache-policy-save.menu_button { display:flex; margin-inline-start:auto; background:var(--ts-accent); border-color:var(--ts-accent); color:var(--ts-surface); font-weight:600; }
 #tavern-sprint-settings .ts-cache-back.menu_button { margin-block-end:12px; }
 #tavern-sprint-settings .ts-cache-back.menu_button::before { content:'‹'; margin-inline-end:5px; }
@@ -64,3 +64,8 @@
 
 #tavern-sprint-settings .ts-cache-policy-actions { display:flex; align-items:center; flex-wrap:wrap; gap:7px; padding-block-start:12px; border-block-start:1px solid var(--ts-line); }
 #tavern-sprint-settings .ts-cache-policy-actions .ts-cache-item-actions { display:contents; }
+
+#tavern-sprint-settings .ts-cache-resource .ts-cache-size { flex:0 1 44%; text-align:end; }
+#tavern-sprint-settings .ts-cache-inventory-summary { min-width:0; overflow-wrap:anywhere; }
+
+#tavern-sprint-settings .ts-cache-policy-fields .ts-note { font-size:13px; line-height:1.6; }

@@ -107,3 +107,27 @@ test('external source filters reset pagination, show actual card names, and keep
  filter.value='all';filter.dispatchEvent(new dom.window.Event('change'));await waitFor(()=>calls.length===4);
  assert.equal(category.querySelector('.ts-cache-category-remove').parentElement.hidden,false);
 });
+
+test('external policy separates refresh from retention and opaque rows disclose unknown size and immediate invalidation', async t => {
+    const patches=[],removals=[];
+    const effectivePolicy={ttlMs:86400000,externalStrategy:'stale-while-revalidate',externalRefreshMs:600000,behavior:'cache',source:{}};
+    const item={id:'["asset","https://cdn.test/a.js"]',categoryId:'external',label:'a.js',bytes:null,knownBytes:0,unknownSizeEntries:1,effectivePolicy,
+        capabilities:{remove:{allowed:true},refresh:{allowed:false,reason:'此资源随原始页面请求更新；立即失效后重新加载对应内容。'}}};
+    const manager={summary:async()=>({bytes:null,knownBytes:100,unknownSizeEntries:1,entries:2,effectivePolicy,categories:[{id:'worlds',available:true,bytes:100,entries:1},{id:'external',available:true,bytes:null,knownBytes:0,unknownSizeEntries:1,entries:1,effectivePolicy}]}),
+        list:async({categoryId})=>({items:categoryId==='external'?[item]:[],total:categoryId==='external'?1:0}),setPolicy:async value=>{patches.push(value);return {policy:value.patch}},remove:async value=>{removals.push(value);return {removedEntries:1,removedBytes:0,removedUnknownSizeEntries:1}}};
+    const {dom,panel,toasts}=mount(manager);t.after(()=>{panel.close();dom.window.close();});await panel.open();const doc=dom.window.document;
+    assert.match(doc.querySelector('.ts-cache-inventory-summary').textContent,/100 B.*1.*大小不可读/);
+    assert.equal(doc.querySelector('[data-category-id=worlds] [name=externalStrategy]'),null);
+    const defaults=doc.querySelector('.ts-cache-default');assert.equal(defaults.querySelector('[name=externalStrategy]').value,'stale-while-revalidate');
+    assert.match(defaults.querySelector('[name=externalStrategy]').parentElement.textContent,/不透明响应无法核验状态或远端登录变化，缓存优先可能复用旧版或失效内容；异常时请立即失效并改用网络优先。/);
+    const category=doc.querySelector('[data-category-id=external]');assert.match(category.textContent,/立即失效仅清理插件缓存，不会热替换已加载内容；必要时保存工作后强制刷新页面。/);doc.querySelector('[data-category=external]').click();await waitFor(()=>category.querySelector('.ts-cache-item'));
+    assert.match(category.querySelector('.ts-cache-category-summary .ts-cache-size').textContent,/大小不可读/);
+    assert.match(category.querySelector('.ts-cache-resource .ts-cache-size').textContent,/大小不可读/);
+    const sizeLabel=[...category.querySelectorAll('.ts-cache-item-meta dt')].find(node=>node.textContent==='正文大小');assert.match(sizeLabel.nextElementSibling.textContent,/大小不可读/);
+    const policy=category.querySelector('.ts-cache-browser-list > .ts-cache-policy');policy.querySelector('[name=externalStrategy]').value='network-first';policy.querySelector('[name=externalRefreshSeconds]').value='60';policy.querySelector('.ts-cache-policy-save').click();await waitFor(()=>patches.length);
+    assert.equal(patches[0].patch.externalRefreshMs,60000);assert.equal(patches[0].patch.externalStrategy,'network-first');assert.equal(patches[0].patch.ttlMs,null);
+    await waitFor(()=>!policy.querySelector('.ts-cache-policy-save').disabled);
+    const row=category.querySelector('.ts-cache-item');assert.match(row.querySelector('.ts-cache-size').textContent,/大小不可读/);assert.equal(row.querySelector('.ts-cache-refresh').disabled,true);
+    assert.equal(row.querySelector('.ts-cache-remove').textContent,'立即失效并删除');row.querySelector('.ts-cache-remove').click();await waitFor(()=>removals.length);
+    await waitFor(()=>toasts.length===2);assert.match(toasts.at(-1)[1],/1.*大小不可读/);
+});
