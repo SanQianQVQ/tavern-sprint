@@ -765,5 +765,8 @@
   "本阶段 {0} 秒 · 累计 {1} 秒": "This stage: {0} s · Total: {1} s",
   "本次显示 {0} 条 · 历史共 {1} 条": "This view: {0} messages · Full history: {1}",
   "待处理": "Pending",
+  "缩略图": "Thumbnails",
+  "缩略图本地缓存": "Local thumbnail cache",
+  "按账号缓存已加载的角色、Persona 和背景缩略图；可设置期限、手动清理，本站换图后自动失效。": "Cache loaded character, persona and background thumbnails per account. Set a retention period or clear them manually; image changes on this site invalidate the cache.",
   "预热失败": "Warmup failed"
 }

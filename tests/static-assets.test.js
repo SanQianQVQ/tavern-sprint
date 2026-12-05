@@ -104,3 +104,10 @@ test('MVU-only cache plan enables the worker without enumerating unrelated asset
  const plan=await service.plan(f.user,{mvuPreload:'tavern'});
  assert.equal(plan.enabled,true);assert.equal(plan.mvu,true);assert.deepEqual(plan.assets,[]);assert.equal(plan.characterResources,false);
 });
+
+test('thumbnail-only caching enables an account plan without scanning or preloading static assets',async t=>{
+ const f=await fixture(t),service=assets.createStaticAssetService(f.root);t.after(()=>service.dispose());
+ const plan=await service.plan(f.user,{thumbnailCache:'tavern'});
+ assert.equal(plan.enabled,true);assert.equal(plan.thumbnails,true);assert.deepEqual(plan.assets,[]);
+ assert.equal((await service.plan(f.user,{})).thumbnails,false);
+});
