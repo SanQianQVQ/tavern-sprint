@@ -346,3 +346,36 @@ for (const recovery of ['restart', 'offline-prepare']) test(`consent blocked by 
     assert.equal(await fs.readFile(path.join(f.root,'a/tavern-sprint-consent.json'),'utf8'),account);
     assert.throws(()=>acquireUpdateLock(f.root),{code:'UPDATE_LOCK_BUSY'});
 });
+
+test('administrator recovery remains reachable while deployment is inactive and does not activate optimizations',async t=>{
+    const f=await fixture(t),{handlers}=await routes(f.root);
+    const stateBefore=await fs.readdir(f.root);
+    for(const key of ['GET /recovery/updates/status','POST /recovery/updates/check','POST /recovery/updates/stage']) {
+        assert.equal(typeof handlers.get(key),'function',key);
+        for(const profile of [{admin:false},{admin:'true'}]) {
+            const denied=response();await handlers.get(key)({user:{...f.user('a'),profile},body:{admin:true}},denied);
+            assert.equal(denied.code,403);
+        }
+    }
+    assert.deepEqual(await fs.readdir(f.root),stateBefore);
+    const result=response();await handlers.get('GET /recovery/updates/status')({user:{...f.user('a'),profile:{admin:true}}},result);
+    assert.equal(result.code,200);assert.equal(result.body.isAdmin,true);
+    const state=response();await handlers.get('GET /consent')({user:f.user('a')},state);
+    assert.equal(state.body.deploymentAccepted,false);assert.equal(state.body.activation.state,'awaiting-consent');
+    assert.equal(handlers.has('GET /compression'),false);
+    assert.equal(handlers.has('POST /recovery/updates/policy'),false);
+});
+
+test('prepared runtime failure keeps administrator recovery routes available',async t=>{
+    const f=await fixture(t),plugin=await installable(f);
+    const {acceptDeployment}=await import('../server/consent.js');await acceptDeployment(f.root,TERMS_VERSION);
+    const copied=await import(new URL(`file://${plugin}/server/index.js`));f.cleanup(()=>copied.exit());
+    const hook=Symbol.for('tavern-sprint.chat-line-index'),previous=globalThis[hook];globalThis[hook]=()=>{};
+    f.cleanup(()=>{if(previous===undefined)delete globalThis[hook];else globalThis[hook]=previous;});
+    const {handlers}=await routes(f.root,copied.init);
+    const state=response();await handlers.get('GET /consent')({user:f.user('a')},state);
+    assert.equal(state.body.activation.state,'failed');
+    const recovered=response();await handlers.get('GET /recovery/updates/status')({user:{...f.user('a'),profile:{admin:true}}},recovered);
+    assert.equal(recovered.code,200);assert.equal(recovered.body.isAdmin,true);
+    assert.equal(handlers.has('GET /compression'),false);
+});
