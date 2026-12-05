@@ -764,5 +764,6 @@
   "加载详情": "Detalles de carga",
   "本阶段 {0} 秒 · 累计 {1} 秒": "Esta etapa: {0} s · Total: {1} s",
   "本次显示 {0} 条 · 历史共 {1} 条": "Esta vista: {0} mensajes · Historial completo: {1}",
-  "待处理": "Pendiente"
+  "待处理": "Pendiente",
+  "预热失败": "Falló la precarga"
 }

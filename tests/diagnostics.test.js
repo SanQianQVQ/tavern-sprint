@@ -125,3 +125,27 @@ test('MVU load observations keep full addresses, separate facts, and one semanti
     assert.match(rows[0].textContent,/0 B/);assert.doesNotMatch(rows[4].textContent,/0 B/);
     assert.match(container.querySelector('.ts-mvu-loads').textContent,/未记录不代表缓存命中/);
 });
+
+
+test('MVU partial warmup stays orange while resource outcomes and successful storage remain visible', t => {
+    const dom=new JSDOM('<section></section>');t.after(()=>dom.window.close());
+    const container=dom.window.document.querySelector('section');
+    const mvu={phase:'complete',completed:1,failed:1,skipped:1,cacheMode:'plugin',resources:[
+        {url:'https://example.test/success.js',status:'completed',bytes:512000,storage:'CacheStorage'},
+        {url:'https://example.test/fail.js',status:'failed',bytes:0,error:'HTTP 503'},
+        {url:'https://example.test/skipped.js',status:'skipped',bytes:0,error:'page-byte-budget'},
+    ]};
+    const diagnostics=createDiagnostics({container,globals:dom.window,read:()=>({runtime:{active:true,mvu}})});
+    t.after(()=>diagnostics.dispose());diagnostics.refresh();
+    const section=title=>[...container.querySelectorAll('.ts-diagnostic-section')].find(node=>node.querySelector('h4')?.textContent===title);
+    const state=()=>section('MVU 静态脚本预热').querySelector('dd');
+    assert.equal(state().dataset.tone,'warning');assert.equal(state().textContent,'部分预热未完成');
+    const rows=[...section('MVU 资源明细').querySelectorAll('dd')];
+    assert.deepEqual(rows.map(node=>node.dataset.tone),['running','error','warning']);
+    assert.match(rows[0].textContent,/512000 B · CacheStorage/);assert.match(rows[1].textContent,/HTTP 503/);
+    assert.match(rows[2].textContent,/page-byte-budget/);
+    assert.equal(JSON.parse(container.querySelector('pre').textContent).runtime.mvu.resources[0].storage,'CacheStorage');
+    mvu.completed=0;mvu.failed=2;dom.window.dispatchEvent(new dom.window.Event('tavern-sprint:mvu-status'));
+    assert.equal(state().dataset.tone,'error');assert.equal(state().textContent,'预热失败');
+    mvu.phase='disposed';diagnostics.refresh();assert.equal(state().dataset.tone,'off');
+});
