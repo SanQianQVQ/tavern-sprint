@@ -31,7 +31,7 @@ async function mount({ frontendVersion = null, serverVersion, language = 'zh-CN'
     if(early) w.__tavernSprintPlan=Promise.resolve(payload);
     const context={extensionSettings,eventTypes:{EXTENSION_SETTINGS_LOADED:'settled',...(appReady?{APP_READY:'ready'}:{})},eventSource:{once:(name,callback)=>listeners.set(name,callback)},getRequestHeaders:()=>({'Content-Type':'application/json','X-CSRF-Token':'test'}),saveSettingsDebounced:()=>{}};
     w.SillyTavern={getContext:()=>context};
-    // main.js is reached only after the separate consent bootstrap has verified acceptance.
+    // index.js is reached only after the separate consent bootstrap has verified acceptance.
     w.__tavernSprintConsentAccepted = true;
     w.toastr = { success: message => toasts.push({ type: 'success', message }), error: message => toasts.push({ type: 'error', message }) };
     w.__native = nativeAvailable ? { tavernSprintSaveSettingsConfirmed: async signal => {
@@ -46,8 +46,8 @@ async function mount({ frontendVersion = null, serverVersion, language = 'zh-CN'
     if (legacyNative) { w.__native.saveSettings = () => w.__nativeSave(); w.__nativeSave = w.__native.tavernSprintSaveSettingsConfirmed.bind(null, new AbortController().signal); delete w.__native.tavernSprintSaveSettingsConfirmed; }
     w.__testDeps={...workbench,installTheme:options=>workbench.installTheme({...options,globals:w}),installResourceProvenance:options=>installResourceProvenance({...options,globals:w}),getI18n:()=>localization,LANGUAGES,createCachePanel,createCdnPanel,createCacheManager:()=>({summary:async()=>({categories:[],entries:0,bytes:0}),dispose(){}}),createDiagnostics: options => createDiagnostics({...options,globals:w}),cacheCapability:(name,capability)=>cacheCapability(name,capability,w),createConnectionMonitor,...features,...config,...runtime,...updates,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,settingsOwnershipTarget,installRuntime: options => runtime.installRuntime({...options,globals:w,document:w.document})};
     w.__registry={findExtension:()=>null,getExtensionManifest:()=>frontendVersion ? {version:frontendVersion} : null,extensionTypes:{'third-party/tavern-sprint':'local'}};
-    let source=await fs.readFile(new URL('../frontend/main.js',import.meta.url),'utf8');
-    source=source.replace(/^import .+;\n/gm,'').replace("await import('/scripts/extensions.js')",'globalThis.__registry').replace("await import('/script.js')", 'globalThis.__native').replaceAll('import.meta.url', '"http://localhost/scripts/extensions/third-party/tavern-sprint/frontend/main.js"');
+    let source=await fs.readFile(new URL('../frontend/index.js',import.meta.url),'utf8');
+    source=source.replace(/^import .+;\n/gm,'').replace("await import('/scripts/extensions.js')",'globalThis.__registry').replace("await import('/script.js')", 'globalThis.__native').replaceAll('import.meta.url', '"http://localhost/scripts/extensions/third-party/tavern-sprint/frontend/index.js"');
     await w.eval(`(async()=>{const {compactStatus,createSectionNavigation,installTheme,installResourceProvenance,getI18n,LANGUAGES,createCachePanel,createCdnPanel,createCacheManager,createDiagnostics,statusTone,cacheCapability,createConnectionMonitor,ASSET_CACHE_FEATURES,FEATURES,defaultProviders,normalizeProviders,providerOptions,featureStatus,extensionUpdateTarget,createUpdateClient,waitForUpdateReadiness,detectCapabilities,installRuntime,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,settingsOwnershipTarget}=globalThis.__testDeps;\n${source}\nawait languageInitialization;\n})()`);
     return {w,calls,listeners,context,toasts,localization,runIdle:()=>idle.shift()?.(),dispose:()=>dom.window.close()};
 }

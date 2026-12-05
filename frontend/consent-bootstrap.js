@@ -2,7 +2,7 @@ import { getI18n } from './i18n.js';
 import { readConsent, acceptConsent, acceptDeployment, suspendConsentWorker, stopConsentFeatures, hasCurrentConsent } from './consent.js';
 import { createConsentUi } from './consent-ui.js';
 
-export async function bootConsent({ globals = globalThis, document = globals.document, activate = () => import('./main.js'), read = readConsent, suspend = suspendConsentWorker } = {}) {
+export async function bootConsent({ globals = globalThis, document = globals.document, activate = () => import('./index.js'), read = readConsent, suspend = suspendConsentWorker } = {}) {
     const context = globals.SillyTavern.getContext();
     const i18n = getI18n(globals);
     globals.__tavernSprintConsentAccepted = false;

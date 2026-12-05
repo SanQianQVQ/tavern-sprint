@@ -88,8 +88,9 @@ test('legacy worker retirement unregisters only TavernSprint and requires a relo
     assert.deepEqual(await suspendConsentWorker(globals),{reloadRequired:false});assert.equal(ours,1);
 });
 test('entry module never awaits the consent dialog or directly imports the optimizer',async()=>{
-    const fs=await import('node:fs/promises');const source=await fs.readFile(new URL('../frontend/index.js',import.meta.url),'utf8');
-    assert.match(source,/void bootConsent\(\)/);assert.doesNotMatch(source,/^\s*(?:const .*?=\s*)?await /m);assert.doesNotMatch(source,/from ['"]\.\/main\.js/);
+    const fs=await import('node:fs/promises');const source=await fs.readFile(new URL('../frontend/consent-entry.js',import.meta.url),'utf8');
+    assert.equal(JSON.parse(await fs.readFile(new URL('../manifest.json',import.meta.url),'utf8')).js,'frontend/consent-entry.js');
+    assert.match(source,/void bootConsent\(\)/);assert.doesNotMatch(source,/^\s*(?:const .*?=\s*)?await /m);assert.doesNotMatch(source,/from ['"]\.\/index\.js/);
 });
 test('frontend-only native save requires an observed successful persistence response',async()=>{
     const {saveNativeConsent}=await load();
