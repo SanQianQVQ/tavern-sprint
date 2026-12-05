@@ -2,28 +2,35 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { atomicWrite, patchFailure } from './patch.js';
 
+/** Only source-controlled exact replacements can be normalized, never disk records. */
+export function normalizeExactSourcePatch(source, patch, marker, label) {
+    if (!source.includes(marker)) return source;
+    for (const change of patch.records) {
+        const replacement = [change.replacement, ...(change.legacyReplacements || [])]
+            .find(candidate => source.split(candidate).length === 2);
+        if (!replacement) throw new Error(`${label} patch modified; inspect before removal`);
+        source = source.replace(replacement, () => change.original);
+    }
+    if (source.includes(marker)) throw new Error(`${label} patch modified; inspect before removal`);
+    return source;
+}
+
 /** Exact source adapters: validate the complete set before touching any consumer. */
 export function createExperimentalSourcePatch({ marker, record, label, patches }) {
     async function read(root, patch) {
         const file = path.join(root, patch.file), stat = await fs.lstat(file);
         if (!stat.isFile()) throw new Error(`${patch.file} is not a regular file`);
         const source = await fs.readFile(file, 'utf8');
-        let normalized = source;
-        if (source.includes(marker)) {
-            for (const change of patch.records) {
-                if (normalized.split(change.replacement).length !== 2) throw new Error(`${label} patch modified; inspect before removal`);
-                normalized = normalized.replace(change.replacement, () => change.original);
-            }
-            if (normalized.includes(marker)) throw new Error(`${label} patch modified; inspect before removal`);
-        }
+        const normalized = normalizeExactSourcePatch(source, patch, marker, label);
         return { file, stat, source, normalized, patch };
     }
+    const current = ({ source, patch }) => patch.records.every(change => source.split(change.replacement).length === 2);
     const compatible = ({ normalized, patch }) => patch.records.every(change => normalized.split(change.original).length === 2);
     return {
         async status(root) {
             try {
                 const consumers = await Promise.all(patches.map(patch => read(root, patch)));
-                const supported = consumers.every(value => value.source !== value.normalized && compatible(value));
+                const supported = consumers.every(value => current(value) && compatible(value));
                 return { supported, reason: supported ? '' : `${label}适配尚未完整安装，或源码结构不兼容` };
             } catch (error) { return { supported: false, reason: `${label}: ${error.code || error.message}` }; }
         },
@@ -31,10 +38,10 @@ export function createExperimentalSourcePatch({ marker, record, label, patches }
             try {
                 const consumers = await Promise.all(patches.map(patch => read(root, patch)));
                 if (!consumers.every(compatible)) return { supported: false, failureKind: 'incompatible', reason: `${label}源码结构不兼容` };
-                if (consumers.every(value => value.source !== value.normalized)) return { supported: true, reason: '' };
+                if (consumers.every(current)) return { supported: true, reason: '' };
                 await atomicWrite(path.join(root, record), JSON.stringify({ version: 1, patches, status: 'prepared' }, null, 2));
                 for (const value of consumers) {
-                    if (value.source !== value.normalized) continue;
+                    if (current(value)) continue;
                     let updated = value.normalized;
                     for (const change of value.patch.records) updated = updated.replace(change.original, () => change.replacement);
                     await atomicWrite(value.file, updated, value.stat.mode);
