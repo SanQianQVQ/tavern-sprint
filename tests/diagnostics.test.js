@@ -149,3 +149,41 @@ test('MVU partial warmup stays orange while resource outcomes and successful sto
     assert.equal(state().dataset.tone,'error');assert.equal(state().textContent,'预热失败');
     mvu.phase='disposed';diagnostics.refresh();assert.equal(state().dataset.tone,'off');
 });
+
+test('manual refresh animates and confirms updated data; automatic refresh stays quiet', t => {
+    const dom = new JSDOM('<section></section>');
+    t.after(() => dom.window.close());
+    const globals = dom.window, container = globals.document.querySelector('section');
+    const notifications = [], timers = new Map(); let serial = 0, reads = 0, fail = false;
+    globals.setTimeout = callback => { timers.set(++serial, callback); return serial; };
+    globals.clearTimeout = id => timers.delete(id);
+    const notify = type => (message, title, options) => {
+        const item = { type, message, options, value: JSON.parse(container.querySelector('pre').textContent), removed: false };
+        notifications.push(item); return { remove() { item.removed = true; } };
+    };
+    globals.toastr = { success: notify('success'), error: notify('error') };
+    const diagnostics = createDiagnostics({ container, globals, read: () => { if (fail) throw Error('read failed'); return { runtime: { pendingSaves: ++reads } }; } });
+    t.after(() => diagnostics.dispose());
+    diagnostics.refresh();
+    globals.dispatchEvent(new globals.Event('tavern-sprint:mvu-status'));
+    assert.equal(notifications.length, 0);
+    const button = container.querySelector('.ts-diagnostic-refresh');
+    button.click();
+    assert.equal(button.classList.contains('ts-refresh-feedback'), true);
+    assert.equal(notifications[0].type, 'success');
+    assert.equal(notifications[0].message, '运行详情已更新');
+    assert.equal(notifications[0].value.runtime.pendingSaves, 3);
+    assert.equal(notifications[0].options.timeOut, 2500);
+    for (const callback of timers.values()) callback(); timers.clear();
+    assert.equal(button.classList.contains('ts-refresh-feedback'), false);
+    fail = true; button.click();
+    assert.equal(notifications[0].removed, true);
+    assert.equal(notifications[1].type, 'error');
+    assert.equal(notifications[1].message, '运行详情刷新失败，请重试');
+    assert.equal(button.classList.contains('ts-refresh-feedback'), false);
+    fail = false; button.click(); diagnostics.dispose();
+    assert.equal(notifications.at(-1).removed, true);
+    assert.equal(button.classList.contains('ts-refresh-feedback'), false);
+    assert.equal(timers.size, 0);
+    button.click(); assert.equal(reads, 4);
+});

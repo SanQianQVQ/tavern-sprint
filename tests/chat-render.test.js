@@ -596,3 +596,35 @@ test('JSONL import closes reading after parsing before native clear and prompt s
     time = 1030; clear.resolve(); await pending;
     assert.equal(control.snapshot().stages.find(stage => stage.id === 'reading').elapsedMs, 20);
 });
+
+test('failed chat reads keep native fallback ready but do not report successful navigation', async t => {
+    const { source } = await patched(t);
+    for (const failure of ['http', 'network', 'json']) {
+        const control = scheduler(), run = chatEnvironment(source, control);
+        run.env.chat.push({ mes: 'native fallback', is_user: true });
+        run.env.fetch = async () => {
+            if (failure === 'network') throw Error('network failed');
+            return { ok: failure !== 'http', json: async () => { throw Error('invalid JSON'); } };
+        };
+        await run.api.getChat();
+        assert.equal(run.renders.length, 1, failure);
+        assert.equal(control.snapshot().phase, 'ready', failure);
+        assert.equal(control.snapshot().failed, true, failure);
+        run.env.fetch = async () => response('recovered');
+        await run.api.getChat();
+        assert.equal(control.snapshot().failed, false);
+    }
+});
+
+test('group read fallback distinguishes failed responses from valid new chats', async t => {
+    const { root } = await patched(t), source = await fs.readFile(path.join(root, 'public/scripts/group-chats.js'), 'utf8');
+    for (const [result, failed] of [[{ ok: false }, true], [{ ok: true, json: async () => ({ error: 'invalid' }) }, true], [{ ok: true, json: async () => [] }, false]]) {
+        const control = scheduler(), token = control.begin();
+        const env = { fetch: async () => result, getRequestHeaders: () => ({}) };
+        const load = new Function('env', `with(env){${extract(source, 'async function loadGroupChat(')};return loadGroupChat;}`)(env);
+        assert.deepEqual(await load('group-a', token), []);
+        token.beginBuild(1); token.ready();
+        assert.equal(control.snapshot().failed, failed);
+        assert.equal(control.snapshot().phase, 'ready');
+    }
+});
