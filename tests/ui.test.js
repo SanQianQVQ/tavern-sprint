@@ -31,6 +31,8 @@ async function mount({ frontendVersion = null, serverVersion, language = 'zh-CN'
     if(early) w.__tavernSprintPlan=Promise.resolve(payload);
     const context={extensionSettings,eventTypes:{EXTENSION_SETTINGS_LOADED:'settled',...(appReady?{APP_READY:'ready'}:{})},eventSource:{once:(name,callback)=>listeners.set(name,callback)},getRequestHeaders:()=>({'Content-Type':'application/json','X-CSRF-Token':'test'}),saveSettingsDebounced:()=>{}};
     w.SillyTavern={getContext:()=>context};
+    // index.js is reached only after the separate consent bootstrap has verified acceptance.
+    w.__tavernSprintConsentAccepted = true;
     w.toastr = { success: message => toasts.push({ type: 'success', message }), error: message => toasts.push({ type: 'error', message }) };
     w.__native = nativeAvailable ? { tavernSprintSaveSettingsConfirmed: async signal => {
         if (nativeSave) await nativeSave({ signal, context, w });

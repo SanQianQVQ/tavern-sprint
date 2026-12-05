@@ -3,9 +3,9 @@ const abortError = () => new DOMException('Extension initialization task cancell
 /** Opt-in cooperative scheduling. Extensions retain their own listeners, state and open controls. */
 export function createExtensionInitApi({ planPromise, globals = globalThis, yieldTask = () => new Promise(resolve => globals.setTimeout(resolve, 0)) } = {}) {
     const panels = new Map(), batches = new Map();
-    let enabled = false, settled = false, disposed = false;
+    let enabled = false, settled = false, disposed = false, disabled = false;
     const ready = Promise.resolve(planPromise).then(plan => {
-        enabled = plan?.providers?.extensionInitTasks === 'tavern' && plan?.capabilities?.extensionInitTasks?.supported === true;
+        enabled = !disabled && plan?.providers?.extensionInitTasks === 'tavern' && plan?.capabilities?.extensionInitTasks?.supported === true;
     }, () => {}).then(() => { settled = true; return enabled; });
     function validate(id, callback) {
         if (disposed) throw new Error('Extension initialization API is disposed');
@@ -61,9 +61,9 @@ export function createExtensionInitApi({ planPromise, globals = globalThis, yiel
                 snapshot: () => ({ id, state }),
             };
             panels.set(id, handle);
-            ready.then(optedIn => {
+            ready.then(() => {
                 if (state !== 'registered') return;
-                if (optedIn) state = 'waiting';
+                if (enabled) state = 'waiting';
                 else handle.open().catch(() => {});
             });
             return handle;
@@ -88,7 +88,7 @@ export function createExtensionInitApi({ planPromise, globals = globalThis, yiel
             batches.set(id, task);
             task.done = (async () => {
                 try {
-                    const optimized = await ready;
+                    await ready;
                     controller.signal.throwIfAborted(); state = 'running';
                     let chunkStarted = performance.now(), chunkCount = 0;
                     for (const item of pendingItems) {
@@ -96,7 +96,7 @@ export function createExtensionInitApi({ planPromise, globals = globalThis, yiel
                         await run(item, { signal: controller.signal });
                         controller.signal.throwIfAborted();
                         completed++; chunkCount++;
-                        if (optimized && completed < total && (chunkCount >= 16 || performance.now() - chunkStarted >= 8)) {
+                        if (enabled && completed < total && (chunkCount >= 16 || performance.now() - chunkStarted >= 8)) {
                             await yieldTask();
                             chunkCount = 0; chunkStarted = performance.now();
                         }
@@ -114,6 +114,10 @@ export function createExtensionInitApi({ planPromise, globals = globalThis, yiel
             })();
             task.done.catch(() => {});
             return task;
+        },
+        disable() {
+            disabled = true; enabled = false;
+            for (const panel of panels.values()) if (['registered','waiting'].includes(panel.snapshot().state)) panel.open().catch(() => {});
         },
         cancelBatches() { for (const task of batches.values()) task.cancel(); },
         snapshot: () => ({ enabled, settled, disposed, panels: [...panels.values()].map(panel => panel.snapshot()), tasks: [...batches.values()].map(task => task.snapshot()) }),

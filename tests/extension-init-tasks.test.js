@@ -65,3 +65,9 @@ test('account change still aborts configuration and clears private readers when 
  assert.equal((await globals.fetch('/api/users/logout',{method:'POST'})).status,204);
  assert.equal(runtime.configurationSignal.aborted,true);assert.equal(cleared.length,4);assert.deepEqual(globals.tavernSprintInit.snapshot().panels,[]);
 });
+test('consent withdrawal switches scheduling to native without removing another extension panel',async()=>{
+ const api=mod.createExtensionInitApi({planPromise:plan(true)});let mounted=0,cleaned=0;
+ const panel=api.registerPanel({id:'other/settings',mount(){mounted++;return()=>cleaned++;}});await tick();assert.equal(mounted,0);
+ api.disable();await panel.open();assert.equal(mounted,1);assert.equal(cleaned,0);assert.equal(api.snapshot().enabled,false);assert.equal(api.snapshot().disposed,false);
+ const later=api.registerPanel({id:'later/settings',mount(){mounted++;}});await tick();assert.equal(mounted,2);await later.open();
+});
