@@ -765,5 +765,9 @@
   "本阶段 {0} 秒 · 累计 {1} 秒": "Tahap ini: {0} detik · Total: {1} detik",
   "本次显示 {0} 条 · 历史共 {1} 条": "Tampilan ini: {0} pesan · Seluruh riwayat: {1}",
   "待处理": "Menunggu",
-  "预热失败": "Pemuatan awal gagal"
+  "预热失败": "Pemuatan awal gagal",
+  "加载成功 · 本次用时 {0} 秒": "Berhasil dimuat · Waktu muat: {0} dtk",
+  "界面设置": "Pengaturan antarmuka",
+  "运行详情已更新": "Detail runtime diperbarui",
+  "运行详情刷新失败，请重试": "Tidak dapat memperbarui detail runtime. Coba lagi."
 }

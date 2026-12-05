@@ -7,7 +7,7 @@ const setText = (node, text) => { if (node.textContent !== text) node.textConten
 /** One view per navigation; progress never adds work to the native loading path. */
 export function createChatRenderStatus({ globals = globalThis, document = globals.document, i18n = getI18n(globals) } = {}) {
     let mode = readChatProgressStyle(globals);
-    let state, node, refs, toast, chat, observer, previousInert;
+    let state, node, refs, toast, successToast, chat, observer, previousInert;
     let showTimer, clockTimer, started = 0;
     let disposed = false, dismissed = false, shown = false, expanded = false;
     const styleId = 'tavern-sprint-chat-progress-style';
@@ -47,6 +47,9 @@ export function createChatRenderStatus({ globals = globalThis, document = global
         // Native toastr.remove can delete other focused notifications; clear animates globally.
         if (toast) toast.remove();
         node.remove(); node = toast = refs = undefined;
+    }
+    function removeSuccess() {
+        successToast?.remove(); successToast = undefined;
     }
     function paint() {
         if (!node) return;
@@ -155,7 +158,7 @@ export function createChatRenderStatus({ globals = globalThis, document = global
     }
     function changeMode(event) {
         if (!Object.hasOwn(CHAT_PROGRESS_STYLES, event.detail)) return;
-        mode = event.detail; clockTimer?.(); clockTimer = undefined; remove(); dismissed = false;
+        mode = event.detail; clockTimer?.(); clockTimer = undefined; remove(); removeSuccess(); dismissed = false;
         if (state?.loading && shown) show();
     }
     globals.addEventListener(CHAT_PROGRESS_EVENT, changeMode);
@@ -166,18 +169,26 @@ export function createChatRenderStatus({ globals = globalThis, document = global
             if (next.blocked) globals.toastr?.info(i18n.t('消息就绪后即可执行此操作'), undefined, { preventDuplicates: true });
             const fresh = next.loading && (!state?.loading || next.navigation !== state.navigation);
             const reuse = fresh && node && state?.loading;
+            const completed = mode === 'overlay' && state?.loading && !next.loading && next.phase === 'ready' && !next.failed;
+            const elapsed = completed ? ((globals.performance.now() - (next.startedAt ?? started)) / 1000).toFixed(2) : undefined;
             state = next;
             if (fresh) {
-                clearTimers(); dismissed = false; expanded = false; started = globals.performance.now();
+                clearTimers(); removeSuccess(); dismissed = false; expanded = false; started = globals.performance.now();
                 if (reuse) {
                     refs.details.open = false; refs.list.replaceChildren(); refs.rows.clear(); paint(); tickClock();
                 } else { remove(); shown = false; showTimer = schedule(show, 250); }
-            } else if (!next.loading) { clearTimers(); remove(); }
+            } else if (!next.loading) {
+                clearTimers(); remove();
+                if (completed) successToast = globals.toastr?.success(i18n.t('加载成功 · 本次用时 {0} 秒', elapsed), undefined, {
+                    iconClass: 'toast-success', timeOut: 2500, extendedTimeOut: 500, escapeHtml: true,
+                    progressBar: false, positionClass: 'toast-top-center', showDuration: 0, hideDuration: 0,
+                });
+            }
             // Native formatting reports every message. Only retain the latest snapshot;
             // the existing 250 ms display clock paints counts, phases and time together.
         },
         dispose() {
-            disposed = true; clearTimers(); remove(); unsubscribe();
+            disposed = true; clearTimers(); remove(); removeSuccess(); unsubscribe();
             globals.removeEventListener(CHAT_PROGRESS_EVENT, changeMode);
         },
     };

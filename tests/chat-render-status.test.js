@@ -59,6 +59,7 @@ function timedView(t, mode) {
     const tick=ms=>{const end=now+ms;while(true){const next=[...timers.entries()].filter(([,x])=>x.at<=end).sort((a,b)=>a[1].at-b[1].at)[0];if(!next)break;now=next[1].at;timers.delete(next[0]);next[1].fn();}now=end;};
     if(mode)globals.localStorage.setItem('tavernSprint.chatProgressStyle',mode);
     const toasts=[];globals.toastr={info(message,title,options){const container=document.createElement('div');container.className='toast';container.append(message);document.body.append(container);const toast={0:container,remove(){container.remove();}};toasts.push({toast,options});return toast;},remove(){throw Error('Native remove can clear unrelated focused notifications');},clear(){throw Error('Native clear inherits a completion fade delay');}};
+    globals.toastr.success=(message,title,options)=>{const container=document.createElement('div');container.className='toast toast-success';container.textContent=message;document.body.append(container);const toast={0:container,remove(){container.remove();}};toasts.push({toast,options,message,type:'success'});return toast;};
     const view=createChatRenderStatus({globals,document});
     t.after(()=>{view.dispose();dom.window.close();});
     return {globals,document,view,tick,timers,toasts};
@@ -66,7 +67,7 @@ function timedView(t, mode) {
 const loading=(navigation=1)=>({loading:true,phase:'loading',completed:0,total:0,navigation});
 const building=(completed=12,navigation=1)=>({loading:true,phase:'building',completed,total:20,navigation});
 const ready=(navigation=1)=>({loading:false,phase:'ready',completed:20,total:20,navigation});
-test('default C is delayed, covers only chat and leaves no completion toast or overlay',t=>{
+test('default C removes the overlay and restores chat before its success toast',t=>{
     const {view,document,tick,toasts}=timedView(t);
     view.update(loading());assert.equal(document.querySelector('[data-tavern-sprint-chat-status]'),null);
     tick(250);const node=document.querySelector('[data-tavern-sprint-chat-status]');
@@ -76,7 +77,7 @@ test('default C is delayed, covers only chat and leaves no completion toast or o
     assert.equal(node.querySelector('[role=progressbar]').hasAttribute('aria-valuenow'),false);
     view.update(building());tick(250);assert.equal(node.querySelector('[role=progressbar]').getAttribute('aria-valuenow'),'12');
     view.update(ready());assert.equal(node.isConnected,false);assert.equal(document.querySelector('#chat').inert,false);
-    tick(2000);assert.equal(document.querySelector('[data-tavern-sprint-chat-status]'),null);assert.equal(toasts.length,0);
+    tick(2000);assert.equal(document.querySelector('[data-tavern-sprint-chat-status]'),null);assert.equal(toasts.length,1);assert.equal(toasts[0].type,'success');
 });
 test('fast navigation never flashes C after completion',t=>{
     const {view,document,tick}=timedView(t);view.update(loading());tick(100);view.update(ready());tick(1000);
@@ -131,11 +132,11 @@ test('details default closed, show measured stages and truncated history, reset 
     view.update(detailed({navigation:2,stage:'character',startedAt:1400,stageStartedAt:1400,stages:[],total:0,completed:0,historyTotal:0}));
     assert.equal(details.open,false);assert.equal(details.querySelectorAll('li').length,0);
 });
-test('all styles remove progress immediately when ready with no completion notification',t=>{
+test('all styles remove progress immediately; only C adds success feedback',t=>{
     for(const mode of ['inline','toast','overlay']){
         const {view,document,tick,toasts,timers}=timedView(t,mode);view.update(detailed());tick(250);view.update(ready());
         assert.equal(document.querySelector('[data-tavern-sprint-chat-status]'),null,mode);assert.equal(timers.size,0,mode);
-        assert.equal(toasts.length,mode==='toast'?1:0);
+        assert.equal(toasts.length,mode==='inline'?0:1);
     }
 });
 test('closed details do not rebuild rows and DOM updates are coalesced',t=>{
@@ -159,4 +160,35 @@ test('progress tasks can run between native scheduler.yield continuations',t=>{
     tick(250);assert.ok(document.querySelector('[data-tavern-sprint-chat-status]'));
     view.update(detailed({completed:200}));assert.equal(tasks.length,2,'message reports reuse the existing display clock');
     view.dispose();assert.equal(tasks.slice(1).every(task=>task.signal.aborted),true);
+});
+
+
+test('C success reports exact current navigation time once, including fast loads',t=>{
+    const {view,tick,toasts,document}=timedView(t);
+    view.update({...loading(),startedAt:0});tick(1234);view.update(ready());
+    assert.equal(document.querySelector('[data-tavern-sprint-chat-status]'),null);
+    assert.equal(document.querySelector('#chat').inert,false);
+    assert.match(toasts[0].message,/加载成功.*1.23/);
+    assert.equal(toasts[0].options.iconClass,'toast-success');
+    assert.equal(toasts[0].options.timeOut,2500);
+    view.update(ready());assert.equal(toasts.length,1);
+    view.update({...loading(2),startedAt:1234});assert.equal(toasts[0].toast[0].isConnected,false);
+    tick(100);view.update(ready(1));assert.equal(toasts.length,1);
+    view.update(ready(2));assert.match(toasts[1].message,/0.10/);
+    view.dispose();assert.equal(toasts[1].toast[0].isConnected,false);
+});
+test('C does not report success for failed, cancelled or disposed loads',t=>{
+    const {view,tick,toasts}=timedView(t);
+    view.update(loading());tick(250);view.update({...ready(),phase:'idle'});
+    view.update(ready());assert.equal(toasts.length,0);
+    view.update(loading(2));view.dispose();view.update(ready(2));assert.equal(toasts.length,0);
+});
+
+test('C does not announce success when native fallback becomes ready after a read failure', t => {
+    const { view, tick, toasts, document } = timedView(t);
+    view.update(loading()); tick(250);
+    view.update({ ...ready(), failed: true });
+    assert.equal(toasts.length, 0);
+    assert.equal(document.querySelector('[data-tavern-sprint-chat-status]'), null);
+    assert.equal(document.querySelector('#chat').inert, false);
 });
