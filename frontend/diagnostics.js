@@ -1,9 +1,10 @@
+import { createDebugExport } from './debug-panel.js';
 import { getI18n } from './i18n.js';
 import { iconMarkup } from './workbench.js';
 import { mvuStatus, statusTone } from './config.js';
 
 /** Read existing counters only; opening diagnostics must not start a disabled feature. */
-export function createDiagnostics({ container, read, globals = globalThis, i18n = getI18n(globals) }) {
+export function createDiagnostics({ container, read, globals = globalThis, i18n = getI18n(globals), environment, log, getContext, signal }) {
     const document = container.ownerDocument;
     const t = i18n.t;
     container.innerHTML = `<div class="ts-diagnostic-head"><h3 id="ts-diagnostic-overview-title">概览</h3><button type="button" class="menu_button ts-icon-action ts-diagnostic-refresh">${iconMarkup('refresh')}</button></div><div class="ts-diagnostic-overview" role="region" aria-labelledby="ts-diagnostic-overview-title"></div><h3 class="ts-diagnostic-title" id="ts-diagnostic-features-title">功能接管</h3><div class="ts-diagnostic-features" role="region" aria-labelledby="ts-diagnostic-features-title"></div><div class="ts-diagnostic-head ts-diagnostic-json-head"><h3 id="ts-diagnostic-json-title">原始 JSON</h3><div class="ts-diagnostic-copy-actions"><span class="ts-diagnostic-copy-feedback" role="status"></span><button type="button" class="menu_button ts-icon-action ts-diagnostic-copy"></button></div></div><pre class="ts-diagnostic-json ts-metrics" role="region" aria-labelledby="ts-diagnostic-json-title"></pre>`;
@@ -18,6 +19,8 @@ export function createDiagnostics({ container, read, globals = globalThis, i18n 
     i18n.bindAttribute(refreshButton,'title',()=>t('刷新详情'));
     let copyState = 'idle', copyTimer, disposed = false;
     const timers = document.defaultView;
+    let lastSnapshot;
+    const debugExport = createDebugExport({container,read:()=>{refresh();return lastSnapshot;},environment,log,getContext,signal,globals,i18n});
     function showCopyState(state) {
         copyState = state;
         copyButton.dataset.copied = String(state === 'success');
@@ -158,11 +161,12 @@ export function createDiagnostics({ container, read, globals = globalThis, i18n 
             if (snapshot.storageError) rows.push(['存储错误',snapshot.storageError,'error']);
             section(name,rows);
         }
-        json.textContent = JSON.stringify({ ...value, snapshots, startup }, null, 2);
+        lastSnapshot = { ...value, snapshots, startup };
+        json.textContent = JSON.stringify(lastSnapshot, null, 2);
     }
     refreshButton.addEventListener('click',refresh);
     const changed = () => { if (container.isConnected && !container.closest('[hidden]')) refresh(); };
     const events = ['tavern-sprint:mvu-status','tavern-sprint:chat-render-status'];
     for (const event of events) globals.addEventListener?.(event, changed);
-    return { refresh, dispose() { disposed = true; timers.clearTimeout(copyTimer); copyButton.removeEventListener('click',copyJson); refreshButton.removeEventListener('click',refresh); for (const event of events) globals.removeEventListener?.(event, changed); i18n.releaseTree(container); } };
+    return { refresh, dispose() { disposed = true; debugExport.dispose(); timers.clearTimeout(copyTimer); copyButton.removeEventListener('click',copyJson); refreshButton.removeEventListener('click',refresh); for (const event of events) globals.removeEventListener?.(event, changed); i18n.releaseTree(container); } };
 }

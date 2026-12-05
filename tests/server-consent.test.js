@@ -114,13 +114,13 @@ test('consent routes enforce identity and gate every optimization/write family w
     const anonymous=response(); middleware[0]({},anonymous,()=>assert.fail()); assert.equal(anonymous.code,401);
     const initial=response(); middleware[0]({user:a},initial,()=>{}); assert.equal(initial.headers['Cache-Control'],'private, no-store');
     for (const pathname of ['/config','/startup/characters','/cdn/config','/compression','/updates/stage','/static-assets/read']) {
-        const rejected=response(); await middleware[1]({user:a,path:pathname},rejected,()=>assert.fail(pathname)); assert.equal(rejected.code,403);
+        const rejected=response(); await middleware[2]({user:a,path:pathname},rejected,()=>assert.fail(pathname)); assert.equal(rejected.code,403);
     }
     const plan=response();await handlers.get('GET /static-assets/plan')({user:a},plan);
     assert.equal(plan.body.enabled,false);assert.equal(plan.body.version,1);assert.equal(plan.body.namespace,plan.body.consent.scope);
     const saved=response();await handlers.get('POST /consent')({user:a,body:{version:TERMS_VERSION,accepted:true}},saved);assert.equal(saved.body.accepted,true);
-    let next=false;await middleware[1]({user:a},response(),()=>{next=true;});assert.equal(next,true);
-    const other=response();await middleware[1]({user:f.user('b')},other,()=>assert.fail());assert.equal(other.code,403);
+    let next=false;await middleware[2]({user:a},response(),()=>{next=true;});assert.equal(next,true);
+    const other=response();await middleware[2]({user:f.user('b')},other,()=>assert.fail());assert.equal(other.code,403);
     const active=response();await handlers.get('GET /static-assets/plan')({user:a},active);assert.equal(active.body.consent.accepted,true);
 });
 

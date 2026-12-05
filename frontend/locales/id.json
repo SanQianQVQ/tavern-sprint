@@ -768,5 +768,20 @@
   "缩略图": "Gambar mini",
   "缩略图本地缓存": "Cache gambar mini lokal",
   "按账号缓存已加载的角色、Persona 和背景缩略图；可设置期限、手动清理，本站换图后自动失效。": "Simpan gambar mini karakter, persona, dan latar yang dimuat per akun. Atur masa simpan atau hapus secara manual; perubahan gambar di situs ini membatalkan cache.",
-  "预热失败": "Pemuatan awal gagal"
+  "预热失败": "Pemuatan awal gagal",
+  "导出调试 ZIP": "Ekspor ZIP debug",
+  "调试包内容选项": "Opsi paket debug",
+  "默认仅导出诊断状态和错误元数据。以下内容可能包含隐私，每次导出需单独选择。": "Secara default, hanya status diagnostik dan metadata kesalahan yang diekspor. Opsi berikut dapat memuat data pribadi dan harus dipilih untuk setiap ekspor.",
+  "当前聊天内容": "Isi percakapan saat ini",
+  "当前角色卡信息": "Informasi kartu karakter saat ini",
+  "记录并包含生成请求": "Rekam dan sertakan permintaan generasi",
+  "请求仅从勾选后开始记录生成参数，取消勾选或切换聊天会清空；不是完整网络抓包。不会收集认证头、Cookie 或密钥字段。": "Parameter generasi direkam hanya setelah dipilih. Membatalkan pilihan atau berpindah percakapan menghapus rekaman. Ini bukan tangkapan jaringan lengkap. Header autentikasi, cookie, dan kolom kunci tidak disertakan.",
+  "已记录 {0} 条生成请求；分享前请检查内容。": "{0} permintaan direkam; periksa sebelum dibagikan.",
+  "当前酒馆不提供生成请求事件，无法记录请求。": "Versi SillyTavern ini tidak menyediakan peristiwa generasi; permintaan tidak dapat direkam.",
+  "此 ZIP 将包含：{0}。其中可能有私人内容或正文中的密钥，请检查后再分享。继续导出？": "ZIP ini akan memuat: {0}. Isinya mungkin mencakup data pribadi atau kunci yang ditulis dalam teks. Periksa sebelum dibagikan. Lanjutkan ekspor?",
+  "正在生成调试 ZIP…": "Membuat ZIP debug…",
+  "已生成 ZIP 并请求下载；分享前请检查文件。": "ZIP dibuat dan unduhan diminta; periksa berkas sebelum dibagikan.",
+  "已生成 ZIP；服务端诊断不可用，原因已写入包内。": "ZIP dibuat; diagnostik server tidak tersedia. Alasannya tercantum dalam paket.",
+  "导出已取消。": "Ekspor dibatalkan.",
+  "导出失败，请重试。": "Ekspor gagal. Coba lagi."
 }

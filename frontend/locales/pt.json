@@ -768,5 +768,20 @@
   "缩略图": "Miniaturas",
   "缩略图本地缓存": "Cache local de miniaturas",
   "按账号缓存已加载的角色、Persona 和背景缩略图；可设置期限、手动清理，本站换图后自动失效。": "Armazena por conta as miniaturas carregadas de personagens, personas e fundos. Permite definir a validade e limpar manualmente; alterações de imagem neste site invalidam o cache.",
-  "预热失败": "Falha no pré-carregamento"
+  "预热失败": "Falha no pré-carregamento",
+  "导出调试 ZIP": "Exportar ZIP de diagnóstico",
+  "调试包内容选项": "Opções do pacote",
+  "默认仅导出诊断状态和错误元数据。以下内容可能包含隐私，每次导出需单独选择。": "Por padrão, apenas o estado do diagnóstico e os metadados de erros são exportados. As opções abaixo podem conter dados privados e devem ser selecionadas em cada exportação.",
+  "当前聊天内容": "Conteúdo da conversa atual",
+  "当前角色卡信息": "Informações do cartão atual",
+  "记录并包含生成请求": "Registrar e incluir solicitações de geração",
+  "请求仅从勾选后开始记录生成参数，取消勾选或切换聊天会清空；不是完整网络抓包。不会收集认证头、Cookie 或密钥字段。": "Registra parâmetros de geração somente após a seleção. Desmarcar ou trocar de conversa apaga os registros. Não é uma captura completa de rede. Cabeçalhos de autenticação, cookies e campos de chaves são excluídos.",
+  "已记录 {0} 条生成请求；分享前请检查内容。": "{0} solicitações registradas; revise antes de compartilhar.",
+  "当前酒馆不提供生成请求事件，无法记录请求。": "Esta versão do SillyTavern não fornece eventos de geração; não é possível registrar solicitações.",
+  "此 ZIP 将包含：{0}。其中可能有私人内容或正文中的密钥，请检查后再分享。继续导出？": "Este ZIP incluirá: {0}. Pode conter dados privados ou chaves digitadas no texto. Revise antes de compartilhar. Continuar?",
+  "正在生成调试 ZIP…": "Criando ZIP de diagnóstico…",
+  "已生成 ZIP 并请求下载；分享前请检查文件。": "ZIP criado e download solicitado; revise os arquivos antes de compartilhar.",
+  "已生成 ZIP；服务端诊断不可用，原因已写入包内。": "ZIP criado; diagnóstico do servidor indisponível. O motivo está no pacote.",
+  "导出已取消。": "Exportação cancelada.",
+  "导出失败，请重试。": "Falha na exportação. Tente novamente."
 }
