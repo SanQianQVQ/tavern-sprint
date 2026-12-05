@@ -741,5 +741,8 @@
   "加载前预热已完成": "Precalentamiento previo completado",
   "加载前预热未完成": "Sin precalentamiento previo",
   "仅观察可访问页面中的脚本；未记录不代表缓存命中。": "Solo se observan scripts de páginas accesibles; la ausencia de registros no implica un acierto de caché.",
-  "加载前完成预热，不代表此次缓存命中由预热带来。": "Un precalentamiento previo no demuestra que causara este acierto de caché."
+  "加载前完成预热，不代表此次缓存命中由预热带来。": "Un precalentamiento previo no demuestra que causara este acierto de caché.",
+  "管理员维护": "Mantenimiento de administrador",
+  "此处只检查和暂存服务端更新，不启用优化功能。": "Consulta y prepara actualizaciones del servidor sin activar las optimizaciones.",
+  "当前服务端不支持恢复更新。请部署管理员先升级服务端并重启；仅更新前端无法补齐此接口。": "Esta versión del servidor no admite actualizaciones de recuperación. Un administrador debe actualizar el complemento del servidor y reiniciarlo. Actualizar solo la interfaz no puede añadir este endpoint."
 }
