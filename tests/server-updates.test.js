@@ -1,3 +1,4 @@
+import { consentFixture } from './helpers-consent.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -315,9 +316,14 @@ test('turning off an automatic update during download prevents pending installat
     assert.equal((await service.stage(admin)).server.state,'staged');
 });
 
-for(const failure of ['optional','io','updater'])test(`update preparation handles ${failure} failures without changing optional compatibility semantics`,async t=>{
+for(const failure of ['optional','io','updater','terms'])test(`update preparation handles ${failure} failures without changing optional compatibility semantics`,async t=>{
     const f=await fixture(t);const repository=new URL('../',import.meta.url).pathname;
+    await consentFixture(f.root);
     for(const name of ['server','tools','shared'])await fs.cp(path.join(repository,name),path.join(f.author,name),{recursive:true});
+    if(failure==='terms') {
+        const file=path.join(f.author,'shared/terms.js');
+        await fs.writeFile(file,(await fs.readFile(file,'utf8')).replace(/export const TERMS_VERSION = '[^']+';/,"export const TERMS_VERSION = '2099-01-01';"));
+    }
     await fs.cp(path.join(repository,'node_modules/es-module-lexer'),path.join(f.root,'node_modules/es-module-lexer'),{recursive:true});
     if(process.platform!=='linux') {
         const lockDependencies=JSON.parse(await fs.readFile(path.join(f.root,'.tavern-sprint-updates/lock-dependencies.json'),'utf8'));
@@ -339,8 +345,13 @@ for(const failure of ['optional','io','updater'])test(`update preparation handle
         return f.runner(command,args,options);
     };
     const outcome=await transaction.applyPendingUpdate(f.root,{pluginRoot:f.pluginRoot,runner});
-    assert.equal(outcome.applied,failure==='optional');assert.equal(outcome.rolledBack,failure!=='optional');
-    assert.equal(JSON.parse(await fs.readFile(path.join(f.pluginRoot,'package.json'),'utf8')).version,failure==='optional'?'2.0.0':'1.0.0');
+    const applies = ['optional','terms'].includes(failure);
+    assert.equal(outcome.applied,applies);assert.equal(outcome.rolledBack,!applies);
+    assert.equal(JSON.parse(await fs.readFile(path.join(f.pluginRoot,'package.json'),'utf8')).version,applies?'2.0.0':'1.0.0');
+    if (failure==='terms') {
+        assert.equal(await fs.readFile(path.join(f.root,'public/script.js'),'utf8'),'native');
+        assert.notEqual(JSON.parse(await fs.readFile(path.join(f.root,'.tavern-sprint-consent.json'),'utf8')).version,'2099-01-01');
+    }
 });
 
 test('preparation classifies missing optional sources separately from installation write failures',async t=>{

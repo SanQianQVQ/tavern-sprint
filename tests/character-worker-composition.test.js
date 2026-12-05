@@ -1,3 +1,4 @@
+import { consentFixture } from './helpers-consent.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -85,6 +86,7 @@ test('prepared real host keeps both character adapters and the complete-catalog 
     for (const name of ['package.json', 'package-lock.json', 'manifest.json']) await fs.copyFile(path.join(pluginSource, name), path.join(plugin, name));
     await fs.symlink(path.join(pluginSource, 'node_modules'), path.join(plugin, 'node_modules'), 'dir');
     const prepare = path.join(plugin, 'tools/prepare-startup.js');
+    await consentFixture(root);
     let prepared;
     try { prepared = execFileSync(process.execPath, [prepare, root], { encoding: 'utf8', cwd: root, timeout: 10000 }); }
     catch (error) { assert.fail(`${error.message}\n${error.stdout}\n${error.stderr}`); }
@@ -96,6 +98,7 @@ test('prepared real host keeps both character adapters and the complete-catalog 
         const {setConfigFilePath}=await import(pathToFileURL(path.join(root,'src/util.js')).href);setConfigFilePath(path.join(root,'config.yaml'));
         const {getUserDirectories}=await import(pathToFileURL(path.join(root,'src/users.js')).href);
         const directories=getUserDirectories('default-user');for(const directory of Object.values(directories))await fs.mkdir(directory,{recursive:true});
+        await fs.writeFile(path.join(directories.root,'tavern-sprint-consent.json'),await fs.readFile(path.join(root,'.tavern-sprint-consent.json')));
         const service=await createService(root);try{const config=await service.getConfig({directories,profile:{handle:'default-user',created:1}});
         console.log('CAPABILITIES '+JSON.stringify({png:config.characterPng,worker:config.capabilities.characterWorker,catalog:config.capabilities.characterCatalog}));}finally{await service.dispose();}`;
     const probe = path.join(root, 'probe.mjs');await fs.writeFile(probe, script);

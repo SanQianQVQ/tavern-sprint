@@ -3,10 +3,10 @@
   "loading_order": -2000,
   "requires": [],
   "optional": [],
-  "js": "frontend/index.js",
+  "js": "frontend/consent-entry.js",
   "css": "frontend/style.css",
   "author": "SanQianQVQ",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "homePage": "https://github.com/sanqianqvq/tavern-sprint",
   "auto_update": false
 }

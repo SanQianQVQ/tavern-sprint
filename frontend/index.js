@@ -101,6 +101,7 @@ panel.innerHTML = `<div class="inline-drawer"><div class="inline-drawer-toggle i
         <dt>官方仓库</dt><dd><a class="ts-about-repository" dir="ltr" href="https://github.com/SanQianQVQ/tavern-sprint" target="_blank" rel="noopener noreferrer">github.com/SanQianQVQ/tavern-sprint</a></dd>
         <dt>开源协议</dt><dd><a class="ts-about-license" dir="ltr" href="https://github.com/SanQianQVQ/tavern-sprint/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">AGPL-3.0-only</a> · <a class="ts-about-notice" href="https://github.com/SanQianQVQ/tavern-sprint/blob/main/NOTICE" target="_blank" rel="noopener noreferrer">第三方声明</a></dd>
       </dl>
+      <button type="button" class="menu_button ts-about-terms">阅读使用条款</button>
       <button type="button" class="menu_button ts-about-updates">打开更新管理</button>
       <h4>免费开源与官方来源</h4>
       <p>本项目免费开源，可从官方 GitHub 仓库免费获取。请警惕冒充作者或官方的收费分发与服务；第三方收费不代表作者授权、合作或背书。使用、修改和再分发的权利以 AGPL-3.0-only 为准。</p>
@@ -168,6 +169,8 @@ for (const tab of tabs) {
         event.preventDefault(); selectTab(tabs[next]); tabs[next].focus();
     });
 }
+
+panel.querySelector('.ts-about-terms').addEventListener('click', () => globalThis.__tavernSprintShowTerms?.());
 
 panel.querySelector('.ts-about-updates').addEventListener('click', () => {
     selectTab(panel.querySelector('#ts-tab-maintenance'));
