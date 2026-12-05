@@ -65,17 +65,17 @@ test('CDN locale switching preserves credential drafts, raw public paths and mak
     }
     panel.close();
 });
-test('diagnostics localizes overview while preserving raw JSON and selected tab',async t=>{
+test('diagnostics localizes overview while preserving raw JSON and all console regions',async t=>{
     const {container,i18n,dom}=mount(t);
     const raw={runtime:{active:true,identityChanging:false,mvu:{available:true,completed:1}},features:[{label:'角色索引',status:{state:'ready',label:'已就绪 · 等待扩展注册'},renderStatus:()=>i18n.t('已就绪 · 等待扩展注册')}]};
     dom.window.__tavernSprintCharacterBackground={snapshot:()=>({phase:'indexing',complete:false,progress:{done:1}})};
     const diagnostics=createDiagnostics({container,i18n,globals:dom.window,read:()=>raw});diagnostics.refresh();
     const json=container.querySelector('pre').textContent;
-    container.querySelector('[data-diagnostic-view=json]').click();
+    assert.equal(container.querySelector('[data-diagnostic-view]'),null);
     for(const locale of Object.keys(LANGUAGES)){
         await i18n.setLanguage(locale);
         assert.equal(container.querySelector('pre').textContent,json);
-        assert.equal(container.querySelector('[data-diagnostic-view=json]').getAttribute('aria-selected'),'true');
+        assert.equal(container.querySelector('pre').hidden,false);
         assert.equal(container.querySelector('h4').textContent,i18n.t('当前页面'));
         assert.ok([...container.querySelectorAll('dd')].some(node=>node.textContent===i18n.t('已就绪 · 等待扩展注册')));
         if(!locale.startsWith('zh'))assert.doesNotMatch(container.querySelector('.ts-diagnostic-overview').textContent,/[\u3400-\u9fff]/,locale);
@@ -107,16 +107,16 @@ test('post-operation statistics failures preserve nested dynamic translations',a
     panel.close();
 });
 
-test('MVU events refresh visible diagnostics, preserve JSON tab, and stop after disposal', async t => {
+test('MVU events refresh visible diagnostics, keep JSON visible, and stop after disposal', async t => {
     const {container,i18n,dom}=mount(t);
     const mvu={available:true,phase:'idle',discovered:0,scheduled:9,completed:0,failed:0,active:0,bytes:0,resources:[]};
     const diagnostics=createDiagnostics({container,i18n,globals:dom.window,read:()=>({runtime:{active:true,mvu}})});
-    diagnostics.refresh();container.querySelector('[data-diagnostic-view=json]').click();
+    diagnostics.refresh();
     mvu.phase='complete';mvu.completed=1;mvu.bytes=123;
     mvu.resources=[{url:'https://cdn.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate/artifact/bundle.js',status:'completed',bytes:123,error:''}];
     dom.window.dispatchEvent(new dom.window.CustomEvent('tavern-sprint:mvu-status'));
     assert.equal(JSON.parse(container.querySelector('pre').textContent).runtime.mvu.completed,1);
-    assert.equal(container.querySelector('[data-diagnostic-view=json]').getAttribute('aria-selected'),'true');
+    assert.equal(container.querySelector('pre').hidden,false);
     assert.match(container.querySelector('.ts-diagnostic-overview').textContent,/123/);
     for (const locale of Object.keys(LANGUAGES)) {
         await i18n.setLanguage(locale);
