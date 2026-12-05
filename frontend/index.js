@@ -1,3 +1,4 @@
+import { installDebugLog } from './debug-log.js';
 import { compactStatus, createSectionNavigation, installTheme, installLayout, iconMarkup } from './workbench.js';
 import { installChatProgressPreference } from './chat-progress-preference.js';
 import { getI18n, LANGUAGES } from './i18n.js';
@@ -17,6 +18,7 @@ import { detectCapabilities, installRuntime } from './runtime.js';
 import { createUpdateClient, extensionUpdateTarget, waitForUpdateReadiness } from './updates.js';
 
 const context = SillyTavern.getContext();
+const debugLog = installDebugLog(globalThis);
 const registry = await import('/scripts/extensions.js');
 const key = 'tavernSprint';
 const i18n = getI18n();
@@ -36,7 +38,7 @@ try {
         if (response.ok) config = await response.json();
     }
     if (config) { server = config; providers = config.providers; }
-} catch (error) { console.warn('[TavernSprint]', error); }
+} catch (error) { debugLog.record('configuration-read',error); console.warn('[TavernSprint]', error); }
 function readCapabilities(activationSettled = false) {
     const result = detectCapabilities(document, globalThis, registry, { activationSettled });
     for (const [name, feature] of Object.entries(FEATURES)) {
@@ -49,6 +51,7 @@ const bootCore = server?.core || [];
 let activationSettled = false;
 let replacingRuntime = false;
 const managementLifetime = new AbortController();
+managementLifetime.signal.addEventListener('abort',()=>debugLog.dispose(),{once:true});
 installResourceProvenance({ signal: managementLifetime.signal });
 let cacheManager, cachePanel, cdnPanel;
 let saving = false;
@@ -311,7 +314,7 @@ function updateStatuses() {
         i18n.bindText(label, () => compactStatus(featureStatus({ name, draft:select.value, saved:providers[name], boot:bootProviders[name], capability:observed[name], runtime:current, globals:globalThis, resources, preload:preloadMetrics, translate:t }),t).label);
         const fullStatus = select.parentElement.querySelector('.ts-feature-detail-status');
         i18n.bindText(fullStatus, () => t('当前：{0}',featureStatus({...currentOptions,translate:t}).label));
-        diagnosticFeatures.push({ label: FEATURES[name].label.replace('（原生 shallow 契约）',''), status:featureStatus(currentOptions), tone:compactStatus(currentStatus,t).tone, renderStatus:()=>compactStatus(featureStatus({...currentOptions,translate:t}),t).label });
+        diagnosticFeatures.push({ id:name, provider:bootProviders[name], savedProvider:providers[name], externalProviders:Object.entries(observed[name]?.providerAvailability || {}).filter(([,value])=>value.active).map(([name])=>name), label: FEATURES[name].label.replace('（原生 shallow 契约）',''), status:featureStatus(currentOptions), tone:compactStatus(currentStatus,t).tone, renderStatus:()=>compactStatus(featureStatus({...currentOptions,translate:t}),t).label });
         const draft = select.parentElement.querySelector('.ts-feature-draft');
         i18n.bindText(draft, () => ['unsaved','reload','restart'].includes(status.state) ? status.label : ''); draft.hidden = !draft.textContent;
 
@@ -486,6 +489,7 @@ panel.querySelector('.ts-save').addEventListener('click', async event => {
         setPageFeedback(savingPage, savedMessage, savingMaintenance ? 'running' : 'warning');
         globalThis.toastr.success(savedMessage(), 'TavernSprint');
     } catch (error) {
+        debugLog.record('settings-save',error);
         const failureMessage = () => t`保存未完成：${t(error.message)}${remoteWritten && error.name !== 'AbortError' ? t('。部分服务器配置可能已保存，请在刷新前重试。') : ''}`;
         setPageFeedback(savingPage, failureMessage, 'error');
         globalThis.toastr.error(failureMessage(), 'TavernSprint', { escapeHtml: true });
@@ -496,9 +500,10 @@ panel.querySelector('.ts-save').addEventListener('click', async event => {
         panel.querySelector('.ts-update-auto-enabled').disabled = !panel.querySelector('.ts-update-check-enabled').checked;
     }
 });
-const diagnostics = createDiagnostics({ i18n, retryMvu: url => runtime.retryMvu(url), container: panel.querySelector('#ts-panel-runtime'), read: () => ({
-    runtime: runtime.snapshot(), preload: preloadMetrics, features: diagnosticFeatures,
-}) });
+const diagnostics = createDiagnostics({ i18n, retryMvu: url => runtime.retryMvu(url), log:debugLog, getContext:()=>SillyTavern.getContext(), signal:managementLifetime.signal, environment:()=>({frontendVersion,serverVersion:server?.version,hostVersion:server?.baseline,userAgent:navigator.userAgent}), container: panel.querySelector('#ts-panel-runtime'), read: () => {
+    updateStatuses();
+    return {runtime:runtime.snapshot(),preload:preloadMetrics,features:diagnosticFeatures};
+} });
 (document.querySelector('#extensions_settings2') || document.querySelector('#extensions_settings')).append(panel);
 themeController.refresh();
 
@@ -600,6 +605,7 @@ async function updateAction(action, component) {
     syncUpdateButtons();
     try { await action(); }
     catch (error) {
+        debugLog.record('update-action',error);
         if (component === 'frontend') frontendUpdateState = 'failed';
         if (component === 'server') serverUpdateFailed = true;
         const unavailable = ['GIT_UNAVAILABLE', 'NPM_UNAVAILABLE', 'FRONTEND_UPDATE_UNAVAILABLE'].includes(error.code);
@@ -714,7 +720,7 @@ globalThis.addEventListener('pagehide', () => {
     globalThis.removeEventListener('tavern-sprint:asset-cache-status', cacheStatusChanged);
     globalThis.removeEventListener('tavern-sprint:runtime-status', updateStatuses);
     globalThis.removeEventListener('tavern-sprint:mvu-status', updateStatuses);
-    diagnostics.dispose(); themeController.dispose(); layoutController.dispose(); chatProgressController.dispose(); performanceNavigation?.dispose(); cacheNavigation?.dispose();
+    diagnostics.dispose(); debugLog.dispose(); themeController.dispose(); layoutController.dispose(); chatProgressController.dispose(); performanceNavigation?.dispose(); cacheNavigation?.dispose();
     if (typeof globalThis.cancelIdleCallback === 'function') globalThis.cancelIdleCallback(idleUpdate);
     else globalThis.clearTimeout(idleUpdate);
 }, { once: true });
