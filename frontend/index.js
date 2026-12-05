@@ -500,7 +500,7 @@ panel.querySelector('.ts-save').addEventListener('click', async event => {
         panel.querySelector('.ts-update-auto-enabled').disabled = !panel.querySelector('.ts-update-check-enabled').checked;
     }
 });
-const diagnostics = createDiagnostics({ i18n, log:debugLog, getContext:()=>SillyTavern.getContext(), signal:managementLifetime.signal, environment:()=>({frontendVersion,serverVersion:server?.version,hostVersion:server?.baseline,userAgent:navigator.userAgent}), container: panel.querySelector('#ts-panel-runtime'), read: () => {
+const diagnostics = createDiagnostics({ i18n, retryMvu: url => runtime.retryMvu(url), log:debugLog, getContext:()=>SillyTavern.getContext(), signal:managementLifetime.signal, environment:()=>({frontendVersion,serverVersion:server?.version,hostVersion:server?.baseline,userAgent:navigator.userAgent}), container: panel.querySelector('#ts-panel-runtime'), read: () => {
     updateStatuses();
     return {runtime:runtime.snapshot(),preload:preloadMetrics,features:diagnosticFeatures};
 } });

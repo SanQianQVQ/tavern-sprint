@@ -1124,7 +1124,8 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
         const abort = ()=>controller?.abort();
         operationSignal?.addEventListener('abort',abort,{once:true});
         if (operationSignal?.aborted) abort();
-        const timeout = controller ? timing.setTimeout(abort,15000) : null;
+        let timedOut = false;
+        const timeout = controller ? timing.setTimeout(() => { timedOut = true; abort(); },15000) : null;
         if (controller) backgroundControllers.add(controller);
         backgroundOwners.set(pendingKey,{clientId,attempt,controller});
         const task = (async()=>{
@@ -1132,7 +1133,10 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
             const input = request || new Request(url,{mode:'cors',credentials:'omit',cache:force?'reload':'no-cache',priority:'low',signal:controller.signal});
             let response, receivedBytes=0;
             try { response = trace ? await trace.fetch(input) : await fetchImpl(input); }
-            catch (error) { error.mvuFetchStarted=true;throw error; }
+            catch (error) { error.mvuFetchStarted=true; error.receivedBytes=0;
+                if (timedOut) error=Object.assign(new Error(error.message),{code:'MVU_TIMEOUT',receivedBytes:0,mvuFetchStarted:true});
+                else if (error instanceof TypeError) error.code='MVU_NETWORK';
+                throw error; }
             try {
                 currentGeneration(generation);
                 const expiresAt = mvuExpiry(response,url,now());
@@ -1140,7 +1144,11 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
                     await invalidateExternal(plan,candidate,generation);
                     return {response,stored:false,cacheHit:false,bytes:0,receivedBytes:0};
                 }
-                const bytes = await boundedBody(response.clone(),Math.min(8*1024*1024,byteBudget),{onBytes:value=>{receivedBytes=value;}});
+                const bytes = await boundedBody(response.clone(),Math.min(8*1024*1024,byteBudget),{onBytes:value=>{receivedBytes=value;}}).catch(error => {
+                    if (timedOut) error=Object.assign(new Error(error.message),{code:'MVU_TIMEOUT',receivedBytes:0,mvuFetchStarted:true});
+                    else if (error instanceof TypeError) error.code='MVU_NETWORK';
+                    throw error;
+                });
                 let changed = false;
                 if (previous) {
                     const before = await boundedBody(previous,8*1024*1024);
@@ -1441,7 +1449,7 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
                 if (!plan?.enabled || !plan.mvu || !url || !['auto','reload'].includes(event.data.refreshMode || 'auto')) throw new Error('MVU 插件缓存未启用或地址不受支持');
                 const result = await mvuResource(plan,url,{force:event.data.refreshMode==='reload',generation,clientId:id,byteBudget,operationSignal:preparation.controller.signal});
                 if (result.response.body) void result.response.body.cancel().catch(()=>{});
-                if (!result.stored) throw Object.assign(new Error('MVU 资源未保存到插件缓存'),{receivedBytes:result.receivedBytes});
+                if (!result.stored) throw Object.assign(new Error('MVU 资源未保存到插件缓存'),{receivedBytes:result.receivedBytes,httpStatus:result.response.status});
                 port?.postMessage({ok:true,stored:true,bytes:result.bytes,receivedBytes:result.receivedBytes,cacheHit:result.cacheHit});return;
             }
             if(type==='tavern-sprint-assets-prepare' && plan?.enabled) {
@@ -1453,7 +1461,7 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
             currentGeneration(generation);
 
             port?.postMessage({ok:true,mvuCacheVersion:1,sourceTracking:Boolean(plan?.external || plan?.characterResources || plan?.mvu),enabled:plan?.enabled,...metrics,bytes:data?[...data.entries.values()].reduce((sum,bytes)=>sum+bytes,0):0});
-        }catch(error){port?.postMessage({ok:false,...(Number.isFinite(error.receivedBytes)?{receivedBytes:error.receivedBytes}:{}),error:generation!==epoch?'用户身份已变化，请刷新页面后重试':error.message});}
+        }catch(error){port?.postMessage({ok:false,...(['MVU_TIMEOUT','MVU_NETWORK'].includes(error.code)?{code:error.code}:{}),...(Number.isInteger(error.httpStatus)&&error.httpStatus>=100&&error.httpStatus<=599?{httpStatus:error.httpStatus}:{}),...(Number.isFinite(error.receivedBytes)?{receivedBytes:error.receivedBytes}:{}),error:generation!==epoch?'用户身份已变化，请刷新页面后重试':error.message});}
         finally {
             if (preparation?.controller && port) port.onmessage=null;
             if(preparation){const pending=preparations.get(id);pending?.delete(preparation);if(!pending?.size)preparations.delete(id);}

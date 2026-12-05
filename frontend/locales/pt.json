@@ -788,5 +788,14 @@
   "已生成 ZIP 并请求下载；分享前请检查文件。": "ZIP criado e download solicitado; revise os arquivos antes de compartilhar.",
   "已生成 ZIP；服务端诊断不可用，原因已写入包内。": "ZIP criado; diagnóstico do servidor indisponível. O motivo está no pacote.",
   "导出已取消。": "Exportação cancelada.",
-  "导出失败，请重试。": "Falha na exportação. Tente novamente."
+  "导出失败，请重试。": "Falha na exportação. Tente novamente.",
+  "尝试次数：{0}": "Tentativas: {0}",
+  "自动重试次数：{0}/3": "Novas tentativas automáticas: {0}/3",
+  "自动重试时间：{0}": "Próxima tentativa automática: {0}",
+  "重试资源：{0}": "Tentar recurso novamente: {0}",
+  "下载结果尚未确认，请刷新页面后重试": "O resultado do download não está confirmado. Recarregue a página para tentar novamente.",
+  "本页下载预算已用完，请刷新页面后重试": "O limite de download desta página foi esgotado. Recarregue a página para tentar novamente.",
+  "此资源当前无需重试": "Este recurso não precisa de uma nova tentativa no momento.",
+  "本页无法手动重试": "A nova tentativa manual não está disponível nesta página.",
+  "未能安排重试，请刷新详情后再试": "Não foi possível enfileirar a nova tentativa. Atualize os detalhes e tente novamente."
 }

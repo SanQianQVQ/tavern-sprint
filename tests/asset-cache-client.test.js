@@ -266,3 +266,15 @@ test('post-startup core preparation uses only same-origin planned module paths a
   assert.deepEqual(f.calls.slice(1),[{type:'tavern-sprint-assets-prepare',urls:['/script.js','/scripts/a.js']}]);
  }finally{runtime.dispose();}
 });
+
+test('MVU retry metadata passes through the worker client only with bounded known values',async()=>{
+ const f=fixture(),worker=f.globals.navigator.serviceWorker.controller;
+ let metadata={code:'MVU_TIMEOUT',httpStatus:503,receivedBytes:1024};
+ worker.postMessage=(message,ports)=>ports?.[0].postMessage(message.type==='tavern-sprint-mvu-prepare'?{ok:false,error:'failed',...metadata}:{ok:true,mvuCacheVersion:1,enabled:true});
+ const cache=installAssetCache({globals:f.globals});
+ try {await cache.ready;
+  await assert.rejects(cache.warmMvu('https://cdn.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate/artifact/bundle.js'),error=>error.code==='MVU_TIMEOUT'&&error.httpStatus===503&&error.receivedBytes===1024);
+  metadata={code:'arbitrary',httpStatus:900,receivedBytes:-1};
+  await assert.rejects(cache.warmMvu('https://cdn.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate/artifact/bundle.js'),error=>error.code===undefined&&error.httpStatus===undefined&&error.receivedBytes===undefined);
+ } finally {cache.dispose();}
+});

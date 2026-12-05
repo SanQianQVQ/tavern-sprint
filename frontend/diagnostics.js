@@ -4,7 +4,7 @@ import { iconMarkup } from './workbench.js';
 import { mvuStatus, statusTone } from './config.js';
 
 /** Read existing counters only; opening diagnostics must not start a disabled feature. */
-export function createDiagnostics({ container, read, globals = globalThis, i18n = getI18n(globals), environment, log, getContext, signal }) {
+export function createDiagnostics({ container, read, retryMvu, globals = globalThis, i18n = getI18n(globals), environment, log, getContext, signal }) {
     const document = container.ownerDocument;
     const t = i18n.t;
     container.innerHTML = `<div class="ts-diagnostic-head"><h3 id="ts-diagnostic-overview-title">概览</h3><button type="button" class="menu_button ts-icon-action ts-diagnostic-refresh">${iconMarkup('refresh')}</button></div><div class="ts-diagnostic-overview" role="region" aria-labelledby="ts-diagnostic-overview-title"></div><h3 class="ts-diagnostic-title" id="ts-diagnostic-features-title">功能接管</h3><div class="ts-diagnostic-features" role="region" aria-labelledby="ts-diagnostic-features-title"></div><div class="ts-diagnostic-head ts-diagnostic-json-head"><h3 id="ts-diagnostic-json-title">原始 JSON</h3><div class="ts-diagnostic-copy-actions"><span class="ts-diagnostic-copy-feedback" role="status"></span><button type="button" class="menu_button ts-icon-action ts-diagnostic-copy"></button></div></div><pre class="ts-diagnostic-json ts-metrics" role="region" aria-labelledby="ts-diagnostic-json-title"></pre>`;
@@ -17,7 +17,7 @@ export function createDiagnostics({ container, read, globals = globalThis, i18n 
     const copyFeedback = container.querySelector('.ts-diagnostic-copy-feedback');
     i18n.bindAttribute(refreshButton,'aria-label',()=>t('刷新详情'));
     i18n.bindAttribute(refreshButton,'title',()=>t('刷新详情'));
-    let copyState = 'idle', copyTimer, refreshTimer, refreshToast, disposed = false;
+    let copyState = 'idle', copyTimer, refreshTimer, refreshToast, disposed = false, retryErrorUrl;
     const timers = document.defaultView;
     let lastSnapshot;
     const debugExport = createDebugExport({container,read:()=>{refresh();return lastSnapshot;},environment,log,getContext,signal,globals,i18n});
@@ -63,7 +63,53 @@ export function createDiagnostics({ container, read, globals = globalThis, i18n 
         block.append(list); target.append(block);
         return block;
     }
+    function renderMvuResources(resources) {
+        if (!resources.length) return;
+        const block = document.createElement('section'); block.className = 'ts-diagnostic-section ts-mvu-resources';
+        const heading = document.createElement('h4'); i18n.bindText(heading,()=>t('MVU 资源明细')); block.append(heading);
+        const list = document.createElement('dl'); list.className = 'ts-mvu-warmup-list'; block.append(list); overview.append(block);
+        const labels = {queued:'已安排',active:'进行中',completed:'已完成',failed:'失败',skipped:'已跳过',cancelled:'已取消'};
+        const tones = {queued:'processing',active:'processing',completed:'running',failed:'error',skipped:'warning',cancelled:'off'};
+        const blocked = {disposed:'本页未启用','budget-unknown':'下载结果尚未确认，请刷新页面后重试','page-byte-budget':'本页下载预算已用完，请刷新页面后重试','not-failed':'此资源当前无需重试'};
+        for (const [index,resource] of resources.entries()) {
+            const name = document.createElement('dt'); name.dir = 'ltr'; name.textContent = resource.url;
+            const detail = document.createElement('dd'); detail.className = 'ts-mvu-resource'; detail.dataset.url = resource.url; detail.dataset.tone = tones[resource.status]; detail.tabIndex = -1;
+            const summary = document.createElement('span');
+            i18n.bindText(summary,()=>`${t(labels[resource.status] || resource.status)} · ${resource.bytes} B · ${resource.storage || '—'}${resource.error ? ` · ${resource.error}` : ''}`); detail.append(summary);
+            const facts = document.createElement('div'); facts.className = 'ts-mvu-retry-details';
+            if (resource.attempts !== undefined) {
+                const attempts = document.createElement('span'); i18n.bindText(attempts,()=>t('尝试次数：{0}',resource.attempts)); facts.append(attempts);
+            }
+            if (resource.autoRetries !== undefined) {
+                const retries = document.createElement('span'); i18n.bindText(retries,()=>t('自动重试次数：{0}/3',resource.autoRetries)); facts.append(retries);
+            }
+            if (resource.nextRetryAt) {
+                const schedule = document.createElement('span'); schedule.className = 'ts-mvu-retry-time';
+                i18n.bindText(schedule,()=>t('自动重试时间：{0}',new Date(resource.nextRetryAt).toLocaleString(i18n.locale))); facts.append(schedule);
+            }
+            detail.append(facts);
+            if (resource.status === 'failed') {
+                const button = document.createElement('button'); button.type = 'button'; button.className = 'menu_button ts-mvu-retry';
+                button.disabled = !resource.canRetry || typeof retryMvu !== 'function';
+                i18n.bindText(button,()=>t('重试')); i18n.bindAttribute(button,'aria-label',()=>t('重试资源：{0}',resource.url));
+                if (button.disabled || retryErrorUrl === resource.url) {
+                    const note = document.createElement('span'); note.className = 'ts-mvu-retry-note'; note.id = `ts-mvu-retry-note-${index}`;
+                    const message = retryErrorUrl === resource.url ? '未能安排重试，请刷新详情后再试' : blocked[resource.retryBlockedReason] || '本页无法手动重试';
+                    i18n.bindText(note,()=>t(message)); detail.append(note); button.setAttribute('aria-describedby',note.id);
+                }
+                button.addEventListener('click',()=>{
+                    if (disposed || button.disabled) return;
+                    button.disabled = true;
+                    retryErrorUrl = retryMvu(resource.url) ? undefined : resource.url;
+                    refresh();
+                });
+                detail.append(button);
+            }
+            list.append(name,detail);
+        }
+    }
     function refresh() {
+        const focusedMvu = document.activeElement?.closest('.ts-mvu-resource')?.dataset.url;
         const value = read(); const runtime = value.runtime || {};
         const snapshots = {};
         for (const [name, key] of [['角色索引','__tavernSprintCharacterBackground'],['快速回复','__tavernSprintQuickReplies'],['私人正文缓存','__tavernSprintPrivateData'],['聊天历史分批加载','__tavernSprintChatRenderScheduler']]) {
@@ -131,11 +177,7 @@ export function createDiagnostics({ container, read, globals = globalThis, i18n 
             section('MVU 静态脚本预热', [['运行状态',()=>mvuStatus(runtime.mvu,t).label,statusTone(mvuStatus(runtime.mvu,t).state)],['存储',runtime.mvu.cacheMode === 'plugin' ? 'CacheStorage' : 'HTTP'],['脚本中发现的地址',runtime.mvu.discovered],['已安排',runtime.mvu.scheduled],['已完成',runtime.mvu.completed],['失败',runtime.mvu.failed],['已跳过',runtime.mvu.skipped],['进行中',runtime.mvu.active],['已读取字节',runtime.mvu.bytes]]);
             const note = document.createElement('p'); note.className = 'ts-note';
             i18n.bindText(note, () => t(runtime.mvu.cacheMode === 'plugin' ? '插件模式只有保存成功才计为完成；实际复用以切卡后的加载记录为准。' : '预热仅准备 HTTP 缓存；完成数和读取字节不代表节省的请求或流量。')); overview.append(note);
-            const labels = {queued:'已安排',active:'进行中',completed:'已完成',failed:'失败',skipped:'已跳过',cancelled:'已取消'};
-            const tones = {queued:'processing',active:'processing',completed:'running',failed:'error',skipped:'warning',cancelled:'off'};
-            const resources = section('MVU 资源明细', (runtime.mvu.resources || []).map(resource => [resource.url,()=>`${t(labels[resource.status] || resource.status)} · ${resource.bytes} B · ${resource.storage || '—'}${resource.error ? ` · ${resource.error}` : ''}`,tones[resource.status]]));
-            resources?.classList.add('ts-mvu-resources');
-            for (const term of resources?.querySelectorAll('dt') || []) term.dir = 'ltr';
+            renderMvuResources(runtime.mvu.resources || []);
         }
         const phaseLabels = { preparing:'正在准备', interactive:'可交互', indexing:'正在建立索引', complete:'已完成', error:'失败' };
         const fields = { '角色索引':[['阶段','phase'],['已完成','complete']], '快速回复':[['集合','sets'],['已读取集合','loadedSets'],['正文大小（字节）','bodyBytes'],['固定集合','pinnedSets'],['待保存集合','dirtySets']], '私人正文缓存':[['本页持久缓存命中','persistentHits'],['下载正文','downloadedBodies'],['版本检查','versionChecks'],['失效记录','invalidations']] };
@@ -163,6 +205,10 @@ export function createDiagnostics({ container, read, globals = globalThis, i18n 
         }
         lastSnapshot = { ...value, snapshots, startup };
         json.textContent = JSON.stringify(lastSnapshot, null, 2);
+        if (focusedMvu) {
+            const row = [...overview.querySelectorAll('.ts-mvu-resource')].find(node=>node.dataset.url === focusedMvu);
+            (row?.querySelector('button:not(:disabled)') || row)?.focus({preventScroll:true});
+        }
     }
     function clearRefreshFeedback() {
         timers.clearTimeout(refreshTimer);

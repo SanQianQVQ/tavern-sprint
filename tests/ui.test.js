@@ -1043,3 +1043,19 @@ test('chat progress selector keeps default C and changes presentation without sa
     assert.equal(env.calls.length, before);
     assert.deepEqual([...env.w.document.querySelectorAll('select[data-feature]')].map(node => node.value), choices);
 });
+
+test('runtime diagnostics manual retry reaches the current MVU runtime without repeating successful sources',async t=>{
+    const requests=[];let recover=false;
+    const env=await mount({providers:{mvuPreload:'tavern'},appReady:true,appReadyAlready:true,assetRuntime:{warmMvu:async url=>{
+        requests.push(url);if(requests.length===1 || (url===requests[0]&&!recover))throw Object.assign(Error('HTTP 404'),{status:404});
+        return {stored:true,bytes:512000,receivedBytes:512000,cacheHit:false};
+    }}});t.after(env.dispose);
+    await env.listeners.get('settled')();
+    for(let turn=0;turn<12;turn++){env.runIdle();await flush();}
+    const doc=env.w.document;doc.querySelector('#ts-tab-runtime').click();await flush();
+    assert.equal(requests.length,9);const button=doc.querySelector('.ts-mvu-retry');assert.ok(button);assert.equal(button.disabled,false);
+    recover=true;button.click();button.click();await flush();env.runIdle();await flush();
+    assert.equal(requests.length,10);assert.equal(requests.at(-1),requests[0]);
+    assert.equal(doc.querySelector('.ts-mvu-retry'),null);
+    const rows=[...doc.querySelectorAll('.ts-mvu-resource')];assert.equal(rows.length,9);assert.ok(rows.every(row=>row.dataset.tone==='running'));
+});

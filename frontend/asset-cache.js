@@ -148,7 +148,7 @@ export function installAssetCache({globals=globalThis,document=globals.document,
                     onProgress?.({completed:data.completed,total:data.total,updatedEntries:data.updatedEntries,failedEntries:data.failedEntries});
                     return;
                 }
-                data?.ok?finish(null,data):finish(Object.assign(new Error(data?.error||'资源缓存操作失败'),Number.isFinite(data?.receivedBytes)?{receivedBytes:data.receivedBytes}:{}));
+                data?.ok?finish(null,data):finish(Object.assign(new Error(data?.error||'资源缓存操作失败'),{...(['MVU_TIMEOUT','MVU_NETWORK'].includes(data?.code)?{code:data.code}:{}),...(Number.isInteger(data?.httpStatus)&&data.httpStatus>=100&&data.httpStatus<=599?{httpStatus:data.httpStatus}:{}),...(Number.isFinite(data?.receivedBytes)&&data.receivedBytes>=0?{receivedBytes:data.receivedBytes}:{})}));
             };
             signal?.addEventListener('abort',abort,{once:true});operationSignal?.addEventListener('abort',abort,{once:true});
             if(signal?.aborted||operationSignal?.aborted){abort();return;}
