@@ -17,7 +17,7 @@ import { createAssetWorkerSource } from './asset-worker-source.js';
 import { loadPrivateDataAdapter, privateDataScope, createPrivateDataService, mountPrivateDataRoutes } from './private-data.js';
 import { installPrivateDataPatch, privateDataPatchStatus } from './private-data-patch.js';
 import { STARTUP_PARALLEL_PATCH_FILES, installStartupParallelPatch, startupParallelPatchStatus } from './startup-parallel-patch.js';
-import { createUpdateService, mountUpdateRoutes } from './updates.js';
+import { createUpdateService, mountUpdateRoutes, mountRecoveryUpdateRoutes } from './updates.js';
 import { installMacroTextPatch, retireLegacyMacroTextPatch, macroTextPatchStatus, MACRO_TEXT_PATCH_FILES } from './macro-text-patch.js';
 import { settingsSavePatchStatus } from './settings-save-patch.js';
 import fs from 'node:fs/promises';
@@ -54,8 +54,9 @@ export { installPatch, removePatch };
 export const info = {id:'tavern-sprint', name:'TavernSprint', description:'酒馆性能优化'};
 let activeService;
 let activeUpdates;
+let updateInitialization;
 let ownedRuntimeLease;
-const PLUGIN_VERSION = '0.1.18';
+const PLUGIN_VERSION = '0.1.19';
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const assetNames = ['frontend/i18n.js', ...['en','zh-CN','zh-TW','hi','es','ar','fr','bn','pt','id','ur','ru'].map(locale => `frontend/locales/${locale}.json`), 'frontend/workbench.js','frontend/cache-panel.js','frontend/cdn-panel.js','frontend/diagnostics.js','frontend/cache-manager.js','frontend/cache-policy.js','frontend/mvu-preload.js','shared/cdn.js','frontend/cache-capabilities.js','frontend/asset-cache.js','frontend/resource-provenance.js','frontend/private-data.js','frontend/private-store.js','frontend/early.js','frontend/startup-parallel.js','frontend/runtime.js','frontend/transport.js','frontend/config.js','frontend/startup.js','frontend/character-catalog.js','frontend/character-background.js','frontend/character-search.js','frontend/entity-catalog.js','frontend/preset-catalog.js','frontend/quick-reply-catalog.js','frontend/baibai-sortable-cleanup.js','shared/features.js'];
 function badRequest(message) { return Object.assign(new Error(message), {status:400}); }
@@ -445,11 +446,23 @@ export async function init(router) {
         if (providers.quickReplyRead !== 'tavern') return res.redirect(307,'/api/settings/get');
         return res.json(await service.quickReplies(req.user));
     }));
+    async function getUpdates() {
+        if (activeUpdates) return activeUpdates;
+        updateInitialization ||= createUpdateService(root).then(updates=>{activeUpdates=updates;return updates;});
+        try { return await updateInitialization; }
+        finally { updateInitialization=null; }
+    }
+    // Recovery authorizes native administrators before constructing the updater.
+    // It neither starts its automatic scheduler nor enables optimization services.
+    mountRecoveryUpdateRoutes(router,getUpdates);
     router.use(async (req,res,next) => {
         try { await consent.requireAccepted(req.user); if (!service) return res.status(503).json({code:'DEPLOYMENT_RESTART_REQUIRED'}); next(); }
         catch (error) { res.status(error.status || 500).json({code:error.code || 'CONSENT_CHECK_FAILED'}); }
     });
-    if (startPreparedService) await startService();
+    if (startPreparedService) {
+        try { await startService(); }
+        catch (error) { activation = {state:'failed', requiresRestart:false, reason:error.code ? `${error.code}: ${error.message}` : error.message}; }
+    }
     // A prior confirmation may have saved consent before preparation failed.
     // Recover only under a real lease registered by the current startup runner.
     else if (deployed && hasRuntimeUpdateLease(root)) await prepareService();
@@ -479,12 +492,11 @@ export async function init(router) {
         let nextService, updates;
         try {
             nextService = await createService(root);
-            updates = await createUpdateService(root);
             nextService.chatRegistry.attach();
             nextService.pngRegistry.attach();
             nextService.characterReads.attach();
+            updates = await getUpdates();
         } catch (error) {
-            await updates?.dispose();
             await nextService?.dispose();
             ownedRuntimeLease?.release(); ownedRuntimeLease = null;
             throw error;
@@ -582,4 +594,4 @@ export async function init(router) {
     }
 }
 
-export async function exit() { await activeUpdates?.dispose();activeUpdates=null;await activeService?.dispose();activeService=null;ownedRuntimeLease?.release();ownedRuntimeLease=null; }
+export async function exit() { await updateInitialization?.catch(()=>{});updateInitialization=null;await activeUpdates?.dispose();activeUpdates=null;await activeService?.dispose();activeService=null;ownedRuntimeLease?.release();ownedRuntimeLease=null; }

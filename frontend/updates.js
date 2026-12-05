@@ -13,7 +13,7 @@ function officialRemote(value) {
     return typeof value === 'string' && /^(?:https:\/\/github\.com\/|git@github\.com:)sanqianqvq\/tavern-sprint(?:\.git)?\/?$/i.test(value);
 }
 
-export function createUpdateClient({ target, fetchImpl = globalThis.fetch, getHeaders = () => ({}), getFrontendCapabilities = () => null, signal } = {}) {
+export function createUpdateClient({ target, api = API, fetchImpl = globalThis.fetch, getHeaders = () => ({}), getFrontendCapabilities = () => null, signal } = {}) {
     async function request(url, body) {
         signal?.throwIfAborted();
         const response = await fetchImpl(url, {
@@ -37,7 +37,7 @@ export function createUpdateClient({ target, fetchImpl = globalThis.fetch, getHe
     async function checkFrontend() {
         requireAvailable('canCheck');
         if (!target) throw new Error('无法确认前端安装目录，请通过酒馆扩展管理器检查更新');
-        const result = await request(`${API}/frontend/check`, target);
+        const result = await request(`${api}/frontend/check`, target);
         if (result.originVerified !== true || !officialRemote(result.remoteUrl) || result.currentBranchName !== 'main' || !result.currentCommitHash) {
             throw new Error('前端不是官方仓库的 main 分支 Git 安装，请通过原安装方式更新');
         }
@@ -48,7 +48,7 @@ export function createUpdateClient({ target, fetchImpl = globalThis.fetch, getHe
         requireAvailable('canUpdate');
         const before = await checkFrontend();
         if (before.isUpToDate || !canContinue()) return before;
-        const updated = await request(`${API}/frontend/update`, target);
+        const updated = await request(`${api}/frontend/update`, target);
         if (updated.originVerified !== true || !officialRemote(updated.remoteUrl) || !updated.shortCommitHash) throw new Error('酒馆未确认前端更新结果');
         const after = await checkFrontend();
         if (!after.isUpToDate || !after.currentCommitHash.startsWith(updated.shortCommitHash)) throw new Error('前端更新后的版本尚未确认，请重试检查');
@@ -56,10 +56,10 @@ export function createUpdateClient({ target, fetchImpl = globalThis.fetch, getHe
     }
     return {
         target, checkFrontend, updateFrontend,
-        serverStatus: () => request(`${API}/status`),
-        checkServer: () => request(`${API}/check`, {}),
-        stageServer: () => request(`${API}/stage`, {}),
-        savePolicy: policy => request(`${API}/policy`, policy),
+        serverStatus: () => request(`${api}/status`),
+        checkServer: () => request(`${api}/check`, {}),
+        stageServer: () => request(`${api}/stage`, {}),
+        savePolicy: policy => request(`${api}/policy`, policy),
         async automatic(policy, canContinue = () => policy.checkEnabled && policy.autoUpdate) {
             if (!policy?.checkEnabled) return null;
             const capability = availability();

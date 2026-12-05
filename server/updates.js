@@ -144,8 +144,20 @@ export async function createUpdateService(root,{pluginRoot=packageRoot,runner=ru
     async function dispose() {closed=true;clearTimeout(timer);controller.abort();await busy?.catch(()=>{});await policyWrites.catch(()=>{});await frontend.dispose();}
     return {status,check,stage,setPolicy,start,dispose,checkFrontend:(user,input)=>frontendAction('check',user,input),updateFrontend:(user,input)=>frontendAction('update',user,input)};
 }
+const updateRoute=handler=>async(req,res)=>{try{res.json(await handler(req));}catch(error){res.status(error.status||500).json({error:error.message,...(error.code?{code:error.code}:{})});}};
+
+export function mountRecoveryUpdateRoutes(router,getService) {
+    for (const [method,path,action] of [['get','status','status'],['post','check','check'],['post','stage','stage']]) {
+        router[method](`/recovery/updates/${path}`,updateRoute(async req=>{
+            if (req.user?.profile?.admin !== true) throw Object.assign(updateError('仅管理员可以使用恢复维护',403),{code:'RECOVERY_ADMIN_REQUIRED'});
+            const service=await getService();
+            return service[action](req.user);
+        }));
+    }
+}
+
 export function mountUpdateRoutes(router,service) {
-    const route=handler=>async(req,res)=>{try{res.json(await handler(req));}catch(error){res.status(error.status||500).json({error:error.message,...(error.code?{code:error.code}:{})});}};
+    const route=updateRoute;
     router.post('/updates/frontend/check',route(req=>service.checkFrontend(req.user,req.body)));
     router.post('/updates/frontend/update',route(req=>service.updateFrontend(req.user,req.body)));
     router.get('/updates/status',route(req=>service.status(req.user)));
