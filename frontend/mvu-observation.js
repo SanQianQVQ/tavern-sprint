@@ -32,8 +32,10 @@ export function observeMvuLoads({ globals, accepts, warmedAt, onChange }) {
             finish();
         };
         try {
-            controller.postMessage({ type:'tavern-sprint-mvu-load', url:record.url, after:record.startedAt - 2,
-                before:win.performance.timeOrigin + entry.responseEnd + 2 }, [channel.port2]);
+            // Page and worker clocks can differ by several milliseconds. The worker
+            // still requires one unique record for this client and exact URL.
+            controller.postMessage({ type:'tavern-sprint-mvu-load', url:record.url, after:record.startedAt - 100,
+                before:win.performance.timeOrigin + entry.responseEnd + 100 }, [channel.port2]);
         } catch { finish(); }
     }
     function detach(document) {

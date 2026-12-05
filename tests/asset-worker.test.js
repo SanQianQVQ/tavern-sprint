@@ -46,6 +46,8 @@ test('MVU cache-storage evidence preserves the response and stays separate from 
  }
  let result;await worker.message({source:{id:'frame'},data:{type:'tavern-sprint-mvu-load',url,after:origin+10,before:origin+15},ports:[{postMessage:value=>result=value}]});
  assert.equal(downloads,1);assert.equal(result.load.source,'cache-storage');assert.equal(result.load.transferBytes,0);
+ await worker.message({source:{id:'frame'},data:{type:'tavern-sprint-mvu-load',url,after:origin-100,before:origin+100},ports:[{postMessage:value=>result=value}]});
+ assert.equal(result.load,null,'a wider clock window cannot choose between repeated loads');
 });
 
 test('overlapping MVU fetches cannot misattribute another request resource timing', async () => {
