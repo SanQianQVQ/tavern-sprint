@@ -741,5 +741,8 @@
   "加载前预热已完成": "Pemanasan selesai sebelum pemuatan",
   "加载前预热未完成": "Belum dipanaskan sebelum pemuatan",
   "仅观察可访问页面中的脚本；未记录不代表缓存命中。": "Hanya skrip di halaman yang dapat diakses yang diamati; tanpa catatan tidak berarti cache ditemukan.",
-  "加载前完成预热，不代表此次缓存命中由预热带来。": "Pemanasan sebelumnya tidak membuktikan bahwa cache ini berasal dari pemanasan tersebut."
+  "加载前完成预热，不代表此次缓存命中由预热带来。": "Pemanasan sebelumnya tidak membuktikan bahwa cache ini berasal dari pemanasan tersebut.",
+  "管理员维护": "Pemeliharaan administrator",
+  "此处只检查和暂存服务端更新，不启用优化功能。": "Periksa dan siapkan pembaruan server tanpa mengaktifkan optimasi.",
+  "当前服务端不支持恢复更新。请部署管理员先升级服务端并重启；仅更新前端无法补齐此接口。": "Versi server ini tidak mendukung pembaruan pemulihan. Administrator harus memperbarui plugin server dan memulai ulang. Memperbarui frontend saja tidak dapat menambahkan endpoint ini."
 }

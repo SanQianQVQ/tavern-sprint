@@ -281,3 +281,16 @@
     #tavern-sprint-settings[data-layout="flat"] .ts-flat-region>:not(.ts-flat-title) { padding:12px; }
     #tavern-sprint-settings[data-layout="flat"] .ts-cache-settings-region>.ts-actions button { max-width:100%; }
 }
+
+.ts-recovery-dialog { box-sizing:border-box; width:min(38rem,calc(100vw - 1.5rem)); max-height:calc(100dvh - 2rem); margin:auto; padding:1.25rem; overflow:auto; color:var(--SmartThemeBodyColor,#eee); background:var(--SmartThemeBlurTintColor,#24262b); border:1px solid var(--SmartThemeBorderColor,#777); border-radius:12px; text-align:start; font-size:1rem; line-height:1.6; }
+.ts-recovery-dialog::backdrop { background:rgb(0 0 0 / .65); }
+.ts-recovery-dialog h2 { margin:0; font-size:1.35rem; }
+.ts-recovery-dialog p { overflow-wrap:anywhere; }
+.ts-recovery-dialog dl { display:flex; flex-wrap:wrap; gap:.5rem 1rem; }
+.ts-recovery-dialog dd { margin:0; overflow-wrap:anywhere; }
+.ts-recovery-dialog footer { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:.65rem; }
+.ts-recovery-dialog .menu_button { min-height:44px; margin:0; white-space:normal; }
+.ts-recovery-dialog button:disabled { opacity:.5; cursor:not-allowed; }
+.ts-recovery-dialog [hidden] { display:none !important; }
+.ts-recovery-dialog :focus-visible { outline:2px solid currentColor; outline-offset:3px; }
+@media (max-width:480px) { .ts-recovery-dialog footer .menu_button { flex:1 1 100%; } }

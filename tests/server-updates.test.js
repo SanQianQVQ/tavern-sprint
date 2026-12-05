@@ -492,3 +492,70 @@ test('a frontend cwd moved during Git spawn does not disable another account upd
     assert.equal((await service.status(bob)).capabilities.frontend.canCheck,true);
     assert.equal((await service.checkFrontend(bob,target)).originVerified,true);
 });
+
+for (const prepared of [false,true]) test(`managed update migrates a published lock runner and activates accepted deployment in one restart (prepared=${prepared})`,async t=>{
+    const f=await fixture(t);
+    // Use the real target installer and runtime; only remote access and dependency
+    // installation are redirected to local fixtures as in the staging tests.
+    for(const directory of ['server','shared','tools','frontend']) await fs.cp(path.resolve(directory),path.join(f.author,directory),{recursive:true});
+    for(const file of ['package.json','package-lock.json']) await fs.copyFile(path.resolve(file),path.join(f.author,file));
+    await put(f.author,'.gitignore','node_modules\n');
+    await exec('git',['add','.'],{cwd:f.author});await exec('git',['commit','-qm','real preparation and runtime'],{cwd:f.author});await exec('git',['push'],{cwd:f.author});
+    const runner=async(command,args,options)=>{
+        if((command==='npm'||command==='npm.cmd')&&args[0]==='ci') {
+            await fs.symlink(path.resolve('node_modules'),path.join(options.cwd,'node_modules'),'junction');
+            return {stdout:'',stderr:''};
+        }
+        return f.runner(command,args,options);
+    };
+    await put(f.root,'package.json','{"type":"module","version":"1.19.1"}');
+    await put(f.root,'public/index.html','<head></head>');
+    const userRoot=path.join(f.root,'data/admin');await fs.mkdir(path.join(userRoot,'extensions'),{recursive:true});
+    await consentFixture(f.root,[userRoot]);
+    const deploymentFile=path.join(f.root,'.tavern-sprint-consent.json');
+    const receipt=JSON.parse(await fs.readFile(deploymentFile));receipt.prepared=prepared;await fs.writeFile(deploymentFile,JSON.stringify(receipt));
+    const account=await fs.readFile(path.join(userRoot,'tavern-sprint-consent.json'),'utf8');
+    const lockFile=path.join(f.root,'.tavern-sprint-updates/runner/server/update-lock.js');
+    const installedLock=await fs.readFile(lockFile,'utf8');
+    const dependency=installedLock.match(/require\(([^)]+)\)\.flockSync/)[1];
+    const publishedLock=await fs.readFile(new URL('./fixtures/update-lock-0.1.16.js',import.meta.url),'utf8');
+    await fs.writeFile(lockFile,publishedLock.replace("'fs-ext-extra-prebuilt'",dependency));
+    const service=await updates.createUpdateService(f.root,{pluginRoot:f.pluginRoot,runner});t.after(()=>service.dispose());
+    assert.equal((await service.stage(admin)).server.state,'staged');
+    // This is the normal host entry: the existing external bootstrap runs before
+    // importing the new plugin. No manual prepare command is invoked by the test.
+    await put(f.root,'src/server-main.js',`
+import fs from 'node:fs/promises';
+import {init,exit} from '../plugins/tavern-sprint/server/index.js';
+import {hasRuntimeUpdateLease,acquireUpdateLock} from '../plugins/tavern-sprint/server/update-lock.js';
+const handlers=new Map(),router={use(){},get(p,f){handlers.set('GET '+p,f);},post(p,f){handlers.set('POST '+p,f);}};
+await init(router);
+const user={profile:{admin:true},directories:{root:process.cwd()+'/data/admin',extensions:process.cwd()+'/data/admin/extensions'}};
+let consent;await handlers.get('GET /consent')({user},{json(value){consent=value;}});
+let locked=false;try{acquireUpdateLock(process.cwd()).release();}catch(error){locked=error.code==='UPDATE_LOCK_BUSY';}
+await fs.writeFile('observed.json',JSON.stringify({consent,locked,registered:hasRuntimeUpdateLease(process.cwd()),compression:handlers.has('GET /compression')}));
+await exit();
+`);
+    const result=await exec(process.execPath,['server.js'],{cwd:f.root});
+    assert.match(result.stdout,/服务器更新已应用/,result.stderr);
+    const observed=JSON.parse(await fs.readFile(path.join(f.root,'observed.json')));
+    assert.equal(observed.consent.activation.state,'active');assert.equal(observed.consent.accepted,true);
+    assert.equal(observed.locked,true);assert.equal(observed.registered,false);assert.equal(observed.compression,true);
+    const current=JSON.parse(await fs.readFile(deploymentFile));assert.equal(current.prepared,true);assert.equal(current.acceptedAt,receipt.acceptedAt);
+    assert.equal(await fs.readFile(path.join(userRoot,'tavern-sprint-consent.json'),'utf8'),account);
+    assert.match(await fs.readFile(lockFile,'utf8'),/TavernSprint\.runtimeUpdateLeases/);
+    await assert.rejects(fs.access(path.join(f.root,'.tavern-sprint-updates/pending.json')),{code:'ENOENT'});
+});
+
+test('recovery routes lazily reuse the updater and can stage an update without starting optimization services',async t=>{
+    const f=await fixture(t),service=await updates.createUpdateService(f.root,{pluginRoot:f.pluginRoot,runner:f.runner});t.after(()=>service.dispose());
+    const routes=new Map();let requested=0;
+    updates.mountRecoveryUpdateRoutes({get:(p,fn)=>routes.set('GET '+p,fn),post:(p,fn)=>routes.set('POST '+p,fn)},async()=>{requested++;return service;});
+    const response=()=>({code:200,status(code){this.code=code;return this;},json(body){this.body=body;}});
+    const denied=response();await routes.get('POST /recovery/updates/stage')({user},denied);assert.equal(denied.code,403);assert.equal(requested,0);
+    for(const [key,expected] of [['GET /recovery/updates/status','idle'],['POST /recovery/updates/check','idle'],['POST /recovery/updates/stage','staged']]) {
+        const result=response();await routes.get(key)({user:admin},result);assert.equal(result.code,200);assert.equal(result.body.server.state,expected);
+    }
+    assert.equal(requested,3);assert.equal(routes.size,3);
+    assert.equal(await fs.readFile(path.join(f.root,'public/script.js'),'utf8'),'old adapter');
+});

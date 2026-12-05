@@ -195,3 +195,12 @@ test('startup shows the returned activation reason without requiring another agr
     assert.equal(w.document.querySelector('.ts-consent-accept').hidden,true);
     dom.window.close();
 });
+
+test('failed deployment exposes administrator maintenance without requiring another agreement',async()=>{
+    const {createConsentUi}=await import('../frontend/consent-ui.js');const dom=new JSDOM('<body></body>');let opened=0;
+    const ui=createConsentUi({document:dom.window.document,i18n:{t:v=>v,direction:'ltr',locale:'zh-CN'},onRecovery:()=>{opened++;}});
+    ui.setState({confirmed:true,disabled:true,recoveryAvailable:true});ui.open();
+    const button=dom.window.document.querySelector('.ts-consent-recovery');assert.ok(button);assert.equal(button.hidden,false);assert.equal(button.disabled,false);
+    button.click();assert.equal(opened,1);
+    ui.setState({confirmed:true,recoveryAvailable:false});assert.equal(button.hidden,true);dom.window.close();
+});
