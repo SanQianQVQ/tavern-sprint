@@ -764,5 +764,6 @@
   "加载详情": "Detail pemuatan",
   "本阶段 {0} 秒 · 累计 {1} 秒": "Tahap ini: {0} detik · Total: {1} detik",
   "本次显示 {0} 条 · 历史共 {1} 条": "Tampilan ini: {0} pesan · Seluruh riwayat: {1}",
-  "待处理": "Menunggu"
+  "待处理": "Menunggu",
+  "预热失败": "Pemuatan awal gagal"
 }

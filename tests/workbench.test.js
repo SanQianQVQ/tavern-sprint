@@ -85,3 +85,10 @@ test('layout defaults to cards, persists locally, and reports denied storage wit
     assert.equal(blocked.value,'flat');assert.equal(feedback.dataset.tone,'warning');assert.ok(feedback.textContent);
     blocked.dispose();dom.window.close();
 });
+
+
+test('partial warmup keeps its warning label instead of an unavailable or inactive badge', () => {
+    assert.deepEqual(compactStatus({state:'warning',label:'部分预热未完成'},t),{label:'部分预热未完成',tone:'warning'});
+    assert.deepEqual(compactStatus({state:'error',label:'预热失败'},t),{label:'预热失败',tone:'error'});
+    assert.deepEqual(compactStatus({state:'processing',label:'正在预热 MVU'},t),{label:'正在预热 MVU',tone:'processing'});
+});

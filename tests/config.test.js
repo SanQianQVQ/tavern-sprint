@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeProviders, providerOptions, featureStatus } from '../frontend/config.js';
+import { normalizeProviders, providerOptions, featureStatus, mvuStatus, statusTone } from '../frontend/config.js';
 test('unsupported native optimization is forced off, independent features remain on', () => {
  const state = normalizeProviders({corePreload:'tavern',readCoalescing:'tavern'}, {corePreload:{supported:false,reason:'missing entry'},readCoalescing:{supported:true}});
  assert.equal(state.corePreload,'native'); assert.equal(state.readCoalescing,'tavern');
@@ -98,7 +98,7 @@ test('MVU reports waiting, completed and failed warmup instead of a generic enab
     assert.equal(status({phase:'idle'}).state,'pending');
     assert.equal(status({phase:'running'}).label,'正在预热 MVU');
     assert.equal(status({phase:'complete',completed:9,failed:0}).label,'预热完成（不代表加速命中）');
-    assert.equal(status({phase:'complete',completed:8,failed:1}).state,'unavailable');
+    assert.equal(status({phase:'complete',completed:8,failed:1}).state,'warning');
     assert.equal(status({phase:'disposed'}).state,'inactive');
 });
 
@@ -147,4 +147,20 @@ test('unchecked helper capabilities remain selectable without being presented as
         assert.equal(featureStatus({name,draft:'native',saved:'native',boot:'native',capability}).label,'尚未检测');
         assert.equal(featureStatus({name,draft:'tavern',saved:'native',boot:'native',capability}).state,'unsaved');
     }
+});
+
+
+test('MVU source failures are warnings while useful warmup remains and errors only when no source completed', () => {
+    for (const phase of ['idle','running','complete']) {
+        const partial = mvuStatus({phase,completed:1,failed:1,skipped:0});
+        assert.deepEqual(partial,{state:'warning',label:'部分预热未完成'});
+        assert.equal(statusTone(partial.state),'warning');
+    }
+    assert.equal(mvuStatus({phase:'complete',completed:8,skipped:1}).state,'warning');
+    assert.equal(mvuStatus({phase:'complete',completed:0,skipped:9}).state,'warning');
+    assert.deepEqual(mvuStatus({phase:'complete',completed:0,failed:9}),{state:'error',label:'预热失败'});
+    assert.equal(mvuStatus({phase:'running',completed:0,failed:1}).state,'warning');
+    assert.equal(mvuStatus({phase:'running',failed:0}).state,'processing');
+    assert.equal(mvuStatus({phase:'complete',completed:9,failed:0,skipped:0}).state,'active');
+    assert.equal(mvuStatus({phase:'disposed',completed:8,failed:1}).state,'inactive');
 });

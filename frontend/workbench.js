@@ -4,7 +4,7 @@ import { getI18n, sourceText } from './i18n.js';
 export function compactStatus(status, t = sourceText) {
     const labels = { inactive:'未启用', active:'运行中', ready:'已就绪', pending:'等待就绪', unsaved:'尚未保存', reload:'待刷新', restart:'需重启', unavailable:'不可用', checking:'正在检测' };
     const tone = ['active','ready','external'].includes(status.state) ? 'running'
-        : ['unsaved','reload','restart'].includes(status.state) ? 'warning'
+        : ['unsaved','reload','restart','warning'].includes(status.state) ? 'warning'
         : ['pending','checking','processing'].includes(status.state) ? 'processing'
         : ['unavailable','error','offline','auth','missing'].includes(status.state) ? 'error' : 'off';
     return { label: labels[status.state] ? t(labels[status.state]) : status.label || t('未知'), tone };
