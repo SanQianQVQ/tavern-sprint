@@ -4,7 +4,7 @@ export function createChatRenderScheduler({ globals = globalThis, document = glo
     let sequence = 0;
     let disposed = false;
     let nativeCleanup = 0;
-    let state = { loading: false, completed: 0, total: 0, navigation: 0, phase: 'idle',
+    let state = { loading: false, completed: 0, total: 0, navigation: 0, phase: 'idle', failed: false,
         stage: null, startedAt: null, stageStartedAt: null, stages: Object.freeze([]), historyTotal: null };
     const now = () => (globals.performance || globalThis.performance).now();
     function completedStage(at) {
@@ -74,6 +74,10 @@ export function createChatRenderScheduler({ globals = globalThis, document = glo
                 if (token.phase !== 'building') return;
                 publish({ completed, total });
             },
+            fail() {
+                token.check();
+                publish({ failed: true });
+            },
             ready() {
                 if (!token.current() || !state.loading) return;
                 const stages = completedStage(now());
@@ -89,7 +93,7 @@ export function createChatRenderScheduler({ globals = globalThis, document = glo
         };
         active = token;
         const startedAt = now();
-        publish({ loading: true, completed: 0, total: 0, navigation: ++sequence, phase: 'loading',
+        publish({ loading: true, completed: 0, total: 0, navigation: ++sequence, phase: 'loading', failed: false,
             stage: 'character', startedAt, stageStartedAt: startedAt, stages: Object.freeze([]), historyTotal: null });
         return token;
     }

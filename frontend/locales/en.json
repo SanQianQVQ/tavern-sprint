@@ -768,5 +768,10 @@
   "缩略图": "Thumbnails",
   "缩略图本地缓存": "Local thumbnail cache",
   "按账号缓存已加载的角色、Persona 和背景缩略图；可设置期限、手动清理，本站换图后自动失效。": "Cache loaded character, persona and background thumbnails per account. Set a retention period or clear them manually; image changes on this site invalidate the cache.",
-  "预热失败": "Warmup failed"
+  "预热失败": "Warmup failed",
+  "加载成功 · 本次用时 {0} 秒": "Loaded successfully · Load time: {0} s",
+  "界面设置": "Interface settings",
+  "运行详情已更新": "Runtime details updated",
+  "运行详情刷新失败，请重试": "Could not refresh runtime details. Please try again.",
+  "关闭进度显示": "Off — hide loading progress"
 }
