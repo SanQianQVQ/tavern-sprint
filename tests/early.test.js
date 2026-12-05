@@ -158,7 +158,7 @@ for (const mode of ['enabled', 'native', 'unsupported']) test(`chat batching fla
  const dom = new JSDOM('', { url: 'http://localhost/' });
  t.after(() => dom.window.close());
  dom.window.DOMTokenList.prototype.supports = () => true;
- const globals = { __tavernSprintChatRenderBatch: true };
+ const globals = dom.window; globals.__tavernSprintChatRenderBatch = true;
  let respond;
  const running = early.startPreloading(dom.window.document, () => new Promise(resolve => { respond = resolve; }), { globals });
  assert.equal(globals.__tavernSprintChatRenderBatch, false);
@@ -191,7 +191,7 @@ test('optional chat batching modules load only when enabled and failure leaves o
   const dom = new JSDOM('', { url: 'http://localhost/' });
   t.after(() => dom.window.close());
   dom.window.DOMTokenList.prototype.supports = () => true;
-  const globals = { console: { warn() {} } }, imports = [];
+  const globals = dom.window, imports = []; globals.console.warn = () => {};
   const running = early.startPreloading(dom.window.document, async () => acceptedResponse({ core: [], providers: { chatRenderBatch: mode === 'native' ? 'native' : 'tavern', markdownSpanScan: 'tavern' }, capabilities: { chatRenderBatch: { supported: true }, markdownSpanScan: { supported: true } } }), {
    globals,
    async importModule(url) {

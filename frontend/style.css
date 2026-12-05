@@ -1,4 +1,5 @@
 @import url('./cache-panel.css');
+@import url('./chat-render-status.css');
 
 #tavern-sprint-settings {
     container-type: inline-size;
@@ -294,3 +295,6 @@
 .ts-recovery-dialog [hidden] { display:none !important; }
 .ts-recovery-dialog :focus-visible { outline:2px solid currentColor; outline-offset:3px; }
 @media (max-width:480px) { .ts-recovery-dialog footer .menu_button { flex:1 1 100%; } }
+
+#tavern-sprint-settings .ts-chat-progress-preference { display:flex; align-items:center; gap:.7rem; flex-wrap:wrap; margin-top:.8rem; font-size:.85em; }
+#tavern-sprint-settings .ts-chat-progress-preference select { flex:1; min-width:12rem; }

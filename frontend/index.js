@@ -1,4 +1,5 @@
 import { compactStatus, createSectionNavigation, installTheme, installLayout, iconMarkup } from './workbench.js';
+import { installChatProgressPreference } from './chat-progress-preference.js';
 import { getI18n, LANGUAGES } from './i18n.js';
 import { installResourceProvenance } from './resource-provenance.js';
 import { createCacheManager } from './cache-manager.js';
@@ -69,6 +70,8 @@ panel.innerHTML = `<div class="inline-drawer"><div class="inline-drawer-toggle i
     <p class="ts-connection-help ts-note" hidden></p><p class="ts-restart" hidden></p>
     <div class="ts-preferences"><div class="ts-language-row"><label for="ts-language">插件语言</label><select id="ts-language" class="text_pole"></select></div><div class="ts-language-row"><label for="ts-theme">界面主题</label><select id="ts-theme" class="text_pole"></select></div></div>
     <p class="ts-note ts-language-help" role="status"></p><p class="ts-note ts-theme-help" role="status"></p>
+    <div class="ts-chat-progress-preference"><label for="ts-chat-progress-style">角色切换进度</label><select id="ts-chat-progress-style" class="text_pole"></select></div>
+    <p class="ts-note">启用聊天历史分批加载后生效。即时切换，仅保存在当前浏览器。</p><p class="ts-note ts-chat-progress-feedback" role="status"></p>
     <div class="ts-tabs" role="tablist" aria-label="TavernSprint 设置分区">
       <button type="button" id="ts-tab-performance" role="tab" aria-selected="true" aria-controls="ts-panel-performance" tabindex="0"><i class="fa-solid fa-gauge-high" aria-hidden="true"></i> 性能优化</button>
       <button type="button" id="ts-tab-cache" role="tab" aria-selected="false" aria-controls="ts-panel-cache" tabindex="-1"><i class="fa-solid fa-hard-drive" aria-hidden="true"></i> 缓存管理</button>
@@ -123,6 +126,7 @@ panel.innerHTML = `<div class="inline-drawer"><div class="inline-drawer-toggle i
 i18n.translateTree(panel);
 const themeController = installTheme({panel,select:panel.querySelector('#ts-theme'),feedback:panel.querySelector('.ts-theme-help'),i18n});
 const layoutController = installLayout({panel,select:panel.querySelector('#ts-layout'),feedback:panel.querySelector('.ts-layout-feedback'),i18n,onChange:applyLayout});
+const chatProgressController = installChatProgressPreference({select:panel.querySelector('#ts-chat-progress-style'),feedback:panel.querySelector('.ts-chat-progress-feedback'),i18n});
 const actions = panel.querySelector('.ts-actions');
 function applyLayout() {
     const expanded = layoutController.value === 'flat';
@@ -708,7 +712,7 @@ globalThis.addEventListener('pagehide', () => {
     globalThis.removeEventListener('tavern-sprint:asset-cache-status', cacheStatusChanged);
     globalThis.removeEventListener('tavern-sprint:runtime-status', updateStatuses);
     globalThis.removeEventListener('tavern-sprint:mvu-status', updateStatuses);
-    diagnostics.dispose(); themeController.dispose(); layoutController.dispose(); performanceNavigation?.dispose(); cacheNavigation?.dispose();
+    diagnostics.dispose(); themeController.dispose(); layoutController.dispose(); chatProgressController.dispose(); performanceNavigation?.dispose(); cacheNavigation?.dispose();
     if (typeof globalThis.cancelIdleCallback === 'function') globalThis.cancelIdleCallback(idleUpdate);
     else globalThis.clearTimeout(idleUpdate);
 }, { once: true });
