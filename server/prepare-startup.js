@@ -9,7 +9,7 @@ import { installCdnPatch } from './cdn-patch.js';
 import { installPrivateDataPatch } from './private-data-patch.js';
 import { installStartupParallelPatch } from './startup-parallel-patch.js';
 import { installUpdatePatches } from './update-patch.js';
-import { installMacroTextPatch, retireLegacyMacroTextPatch } from './macro-text-patch.js';
+import { installMacroTextPatch } from './macro-text-patch.js';
 import { installStartupPatches } from './startup-patch.js';
 import { installChatIndexPatch } from './chat-index-patch.js';
 import { installCharacterCatalogPatch } from './character-catalog-patch.js';
@@ -26,11 +26,7 @@ import { deploymentAccepted, markDeploymentPrepared } from './consent.js';
 
 export async function prepareStartup(root) {
     root = path.resolve(root);
-    if (!await deploymentAccepted(root)) {
-        try { await retireLegacyMacroTextPatch(root); }
-        catch (error) { return {consentRequired:true, prepared:false, reason:error.message}; }
-        return {consentRequired:true, prepared:false};
-    }
+    const consentRequired = !await deploymentAccepted(root);
     if ((await chatRenderPatchStatus(root)).supported) await removeChatRenderPatch(root);
     const outcomes=await installStartupPatches(root);
     outcomes.compression=await installCompressionPatch(root);
@@ -56,6 +52,6 @@ export async function prepareStartup(root) {
     outcomes.helperEvents=await installHelperResourcePatch(root);
     outcomes.chatRenderBatch=await installChatRenderPatch(root);
     const prepared = outcomes.updates.supported && !Object.values(outcomes).some(value=>value.failureKind==='error');
-    if (prepared) await markDeploymentPrepared(root);
-    return {prepared, ...outcomes};
+    if (prepared && !consentRequired) await markDeploymentPrepared(root);
+    return {prepared, consentRequired, ...outcomes};
 }

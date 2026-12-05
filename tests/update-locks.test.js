@@ -6,7 +6,7 @@ import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { once } from 'node:events';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { installUpdatePatches } from '../server/update-patch.js';
 
 const exec = promisify(execFile);
@@ -259,4 +259,27 @@ export async function applyPendingUpdate(root) {
     await assert.rejects(exec(process.execPath, [cli,f.root]), /旧版 PID 锁.*prepare-startup/);
     await assert.rejects(fs.access(path.join(f.root, 'unexpected-apply')), {code:'ENOENT'});
     assert.deepEqual(JSON.parse(await fs.readFile(path.join(f.directory,'runtime.json'))), {pid:process.pid});
+});
+
+test('runtime lease ownership is shared across copied runner and plugin modules, not inferred from PID records', async t => {
+    const f=await fixture(t);
+    // Keep both modules in one child so Windows can unload the copied native
+    // library before the fixture removes its immutable dependency directory.
+    const program = `
+        import assert from 'node:assert/strict';
+        import fs from 'node:fs/promises';
+        const root = ${JSON.stringify(f.root)};
+        const pluginLock = await import(${JSON.stringify(new URL('../server/update-lock.js',import.meta.url).href)});
+        const copiedLock = await import(${JSON.stringify(pathToFileURL(path.join(f.directory,'runner/server/update-lock.js')).href)});
+        await fs.writeFile(${JSON.stringify(path.join(f.directory,'runtime.json'))},JSON.stringify({version:2,pid:process.pid,token:'unowned'}));
+        assert.equal(pluginLock.hasRuntimeUpdateLease(root),false);
+        const lease = copiedLock.acquireUpdateLock(root);
+        try {
+            lease.record('runtime.json');
+            assert.equal(pluginLock.hasRuntimeUpdateLease(root),true);
+            assert.throws(()=>pluginLock.acquireUpdateLock(root),{code:'UPDATE_LOCK_BUSY'});
+        } finally { lease.release(); }
+        assert.equal(pluginLock.hasRuntimeUpdateLease(root),false);
+    `;
+    await exec(process.execPath,['--input-type=module','-e',program]);
 });
