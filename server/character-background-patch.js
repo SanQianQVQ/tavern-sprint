@@ -1,3 +1,4 @@
+import { normalizeChatRenderPatch } from './chat-render-patch.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { atomicWrite, patchFailure } from './patch.js';
@@ -112,6 +113,7 @@ export const characterBackgroundRecords = [
 ];
 export const CHARACTER_BACKGROUND_FILES = [...new Set(characterBackgroundRecords.map(item => item.file))];
 export function stripCharacterBackgroundConsumer(source, file) {
+    source = normalizeChatRenderPatch(source, file);
     for (const item of characterBackgroundRecords.filter(item => item.file === file)) {
         if (source.split(item.replacement).length > 2) throw new Error(`Modified background character patch in ${file}`);
         source = source.replace(item.replacement, item.original);
@@ -124,7 +126,7 @@ async function inspect(root) {
     for (const file of CHARACTER_BACKGROUND_FILES) {
         const target = path.join(root, file), stat = await fs.lstat(target);
         if (!stat.isFile()) throw new Error(`${file} is not a regular file`);
-        const source = await fs.readFile(target, 'utf8'), normalized = stripCharacterBackgroundConsumer(source, file);
+        const source = normalizeChatRenderPatch(await fs.readFile(target, 'utf8'), file), normalized = stripCharacterBackgroundConsumer(source, file);
         let patched = normalized;
         for (const item of characterBackgroundRecords.filter(item => item.file === file)) {
             if (patched.split(item.original).length !== 2) throw new Error(`${file}: unsupported background character consumer`);

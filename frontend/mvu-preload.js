@@ -34,39 +34,47 @@ function imports(source) {
     return found;
 }
 
-function collectMvuGroups(trees) {
-    const groups = [];
+export function collectMvuImports(trees) {
+    const urls = new Set();
     for (const tree of trees) {
         if (tree.enabled !== true) continue;
         const scripts = tree.type === 'folder' ? tree.scripts : [tree];
         for (const script of scripts) {
             if (script.type !== 'script' || script.enabled !== true || typeof script.content !== 'string') continue;
-            const urls = [...new Set(imports(script.content))];
-            if (urls.length) groups.push(urls);
+            for (const url of imports(script.content)) urls.add(url);
         }
     }
-    return groups;
-}
-
-export function collectMvuImports(trees) {
-    return [...new Set(collectMvuGroups(trees).flat())];
+    return [...urls];
 }
 
 /** Predictive, opt-in HTTP-cache warmup. No framework execution or variable caching. */
-export function installMvuPreload({ globals = globalThis, context = globals.SillyTavern?.getContext?.() ?? {} } = {}) {
+export function installMvuPreload({ globals = globalThis, context = globals.SillyTavern?.getContext?.() ?? {}, refreshMode = 'auto' } = {}) {
     const lifetime = new AbortController(), resources = new Map(), queue = [], listeners = [];
-    const state = { available:false, predictiveAvailable:typeof globals.fetch === 'function', phase:'waiting', scheduledGroups:0, completedGroups:0, scheduled:0, completed:0, failed:0, skipped:0, active:0, bytes:0, receivedBytes:0, discovered:0 };
-    const discovered = new Set(), groups = new Set();
+    const state = { available:false, predictiveAvailable:typeof globals.fetch === 'function', phase:'waiting', refreshMode:refreshMode === 'reload' ? 'reload' : 'auto', scheduled:0, completed:0, failed:0, skipped:0, active:0, bytes:0, receivedBytes:0, discovered:0 };
+    const discovered = new Set();
     let closed = false, ready = globals[APP_READY] === true, draining, idleCancel;
     const notify = () => {
         if (typeof globals.dispatchEvent === 'function' && typeof globals.CustomEvent === 'function') globals.dispatchEvent(new globals.CustomEvent('tavern-sprint:mvu-status'));
     };
     const observation = observeMvuLoads({ globals, accepts:frameworkUrl,
         warmedAt:url=>resources.get(url)?.completedAt, onChange:notify });
-    function enqueue(urls, source) {
-        const key = JSON.stringify(urls);
-        if (groups.has(key) || groups.size >= 32) return;
-        groups.add(key); state.scheduledGroups++; queue.push({urls,source});
+    function enqueue(url, source) {
+        let resource = resources.get(url);
+        if (resource) {
+            if (source !== 'script' || resource.source === 'script' || resource.status !== 'queued') return;
+            resource.source = 'script';
+            const queued = queue.indexOf(resource);
+            if (queued < 0) return;
+            queue.splice(queued, 1);
+        } else {
+            if (resources.size >= 32) return;
+            resource = { url, source, status:'queued', bytes:0, error:'' };
+            resources.set(url, resource); state.scheduled++;
+        }
+        // Reserve common-source capacity, but prioritize the current scripts.
+        const common = source === 'script' ? queue.findIndex(item => item.source === 'common') : -1;
+        if (common >= 0) queue.splice(common, 0, resource);
+        else queue.push(resource);
     }
     function waitForIdle() {
         state.phase = 'idle'; notify();
@@ -80,48 +88,40 @@ export function installMvuPreload({ globals = globalThis, context = globals.Sill
     }
     async function drain() {
         while (!closed && queue.length) {
-            const group = queue.shift();
-            for (const url of group.urls) {
-                if (resources.get(url)?.status === 'completed') { state.completedGroups++; break; }
-                if (resources.has(url)) continue;
-                if (resources.size >= 32 || closed) break;
-                await waitForIdle();
-                if (closed) break;
-                const resource = { url, source:group.source, status:'queued', bytes:0, error:'' };
-                resources.set(url, resource); state.scheduled++;
-                if (state.receivedBytes >= MAX_TOTAL_BYTES) {
-                    resource.status = 'skipped'; resource.error = 'page-byte-budget'; state.skipped++; break;
+            const resource = queue.shift();
+            if (state.receivedBytes >= MAX_TOTAL_BYTES) {
+                resource.status = 'skipped'; resource.error = 'page-byte-budget'; state.skipped++; continue;
+            }
+            await waitForIdle();
+            if (closed) break;
+            const controller = new AbortController();
+            const abort = () => controller.abort();
+            lifetime.signal.addEventListener('abort', abort, {once:true});
+            let timedOut = false;
+            const timeout = globals.setTimeout(() => { timedOut = true; controller.abort(); }, 15000);
+            resource.status = 'active'; state.active = 1; state.phase = 'running'; notify();
+            let reader;
+            try {
+                const response = await globals.fetch(resource.url, { credentials:'omit', mode:'cors', cache:state.refreshMode === 'reload' ? 'reload' : 'default', priority:'low', signal:controller.signal });
+                if (!response.ok || response.type === 'opaque') {
+                    await response.body?.cancel();
+                    throw new Error(`HTTP ${response.status}`);
                 }
-                const controller = new AbortController();
-                const abort = () => controller.abort();
-                lifetime.signal.addEventListener('abort', abort, {once:true});
-                let timedOut = false;
-                const timeout = globals.setTimeout(() => { timedOut = true; controller.abort(); }, 15000);
-                resource.status = 'active'; state.active = 1; state.phase = 'running'; notify();
-                let reader;
-                try {
-                    const response = await globals.fetch(resource.url, { credentials:'omit', mode:'cors', cache:'default', priority:'low', signal:controller.signal });
-                    if (!response.ok || response.type === 'opaque') {
-                        await response.body?.cancel();
-                        throw new Error(`HTTP ${response.status}`);
+                reader = response.body?.getReader();
+                if (reader) for (;;) {
+                    const {done, value} = await reader.read();
+                    if (done) break;
+                    resource.bytes += value.byteLength; state.receivedBytes += value.byteLength;
+                    if (resource.bytes > MAX_BYTES || state.receivedBytes > MAX_TOTAL_BYTES) {
+                        await reader.cancel(); throw new Error('byte-budget');
                     }
-                    reader = response.body?.getReader();
-                    if (reader) for (;;) {
-                        const {done, value} = await reader.read();
-                        if (done) break;
-                        resource.bytes += value.byteLength; state.receivedBytes += value.byteLength;
-                        if (resource.bytes > MAX_BYTES || state.receivedBytes > MAX_TOTAL_BYTES) {
-                            await reader.cancel(); throw new Error('byte-budget');
-                        }
-                    }
-                    if (!closed) { resource.status = 'completed'; resource.completedAt = Date.now(); state.completed++; state.bytes += resource.bytes; }
-                } catch (error) {
-                    if (!closed) { resource.status = 'failed'; resource.error = timedOut ? 'timeout' : error.message; state.failed++; }
-                } finally {
-                    reader?.releaseLock(); globals.clearTimeout(timeout);
-                    lifetime.signal.removeEventListener('abort', abort); state.active = 0; notify();
                 }
-                if (resource.status === 'completed') { state.completedGroups++; break; }
+                if (!closed) { resource.status = 'completed'; resource.completedAt = Date.now(); state.completed++; state.bytes += resource.bytes; }
+            } catch (error) {
+                if (!closed) { resource.status = 'failed'; resource.error = timedOut ? 'timeout' : error.message; state.failed++; }
+            } finally {
+                reader?.releaseLock(); globals.clearTimeout(timeout);
+                lifetime.signal.removeEventListener('abort', abort); state.active = 0; notify();
             }
         }
         if (!closed) { state.phase = 'complete'; notify(); }
@@ -132,14 +132,13 @@ export function installMvuPreload({ globals = globalThis, context = globals.Sill
             if (closed) return Promise.resolve();
             const helper = globals.TavernHelper;
             state.available = typeof helper?.getScriptTrees === 'function';
-            let found = false;
+            for (const url of COMMON_URLS) enqueue(url, 'common');
             if (state.available) for (const type of ['character', 'preset', 'global']) {
                 let trees;
                 try { trees = helper.getScriptTrees({type}); } catch { continue; }
-                for (const urls of collectMvuGroups(trees)) { found = true; for (const url of urls) discovered.add(url); enqueue(urls, 'script'); }
+                for (const url of collectMvuImports(trees)) { discovered.add(url); enqueue(url, 'script'); }
             }
             state.discovered = discovered.size;
-            if (!found) enqueue(COMMON_URLS, 'common');
             notify();
             if (ready && !draining && queue.length && state.predictiveAvailable) draining = drain().finally(() => { draining = undefined; });
             return draining ?? Promise.resolve();

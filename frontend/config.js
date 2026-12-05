@@ -23,8 +23,7 @@ export function mvuStatus(mvu, t = sourceText) {
     if (mvu.phase === 'waiting') return { state:'pending', label:t('等待扩展就绪') };
     if (mvu.phase === 'idle') return { state:'pending', label:t('等待空闲预热') };
     if (mvu.phase === 'running') return { state:'active', label:t('正在预热 MVU') };
-    const satisfied = mvu.completedGroups > 0 && mvu.completedGroups === mvu.scheduledGroups;
-    if (!satisfied && (mvu.failed || mvu.skipped)) return { state:'unavailable', label:t('部分预热未完成') };
+    if (mvu.failed || mvu.skipped) return { state:'unavailable', label:t('部分预热未完成') };
     return { state:'active', label:t('预热完成（不代表加速命中）') };
 }
 
@@ -51,6 +50,17 @@ export function featureStatus({ name, draft, saved, boot, capability = {}, runti
         if (cache?.storageError) return { state:'unavailable', label:t('浏览器存储不可用 · 使用原生读取') };
         if (cache?.active && cache[name === 'worldCache' ? 'worldEnabled' : 'presetEnabled']) return { state:'active', label:t('本地正文缓存已启用') };
         return { state:'inactive', label:name === 'presetCache' ? t('需同时启用预设正文按需加载') : t('本页缓存尚未启用') };
+    }
+    if (name === 'helperEvents') {
+        if (globals.__tavernSprintHelperEvents !== true) return { state:'inactive', label:t('本页未启用') };
+        return globals.__tavernSprintHelperEventsState?.active
+            ? { state:'active', label:t('本页已启用') } : { state:'ready', label:t('已就绪') };
+    }
+    if (name === 'chatRenderBatch') {
+        const rendering = globals.__tavernSprintChatRenderScheduler?.snapshot?.();
+        if (globals.__tavernSprintChatRenderBatch !== true || !rendering || rendering.disposed) return { state:'inactive', label:t('本页未启用') };
+        if (rendering.loading) return { state:'pending', label:rendering.total > 0 ? t`已准备 ${rendering.completed}/${rendering.total} 条消息` : t('正在加载聊天历史…') };
+        return { state:'active', label:t('本页已启用') };
     }
     if (name === 'characterCatalog') {
         const background = globals.__tavernSprintCharacterBackground?.snapshot?.();

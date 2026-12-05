@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { normalizeCdnPatch } from './cdn-patch.js';
+import { normalizeHelperResourcePatch } from './helper-resource-patch.js';
 
 const SOURCES = ['src/server-main.js','src/server-startup.js','src/middleware/webpack-serve.js','src/middleware/userCss.js','webpack.config.js','src/users.js'];
 
@@ -8,8 +9,9 @@ const SOURCES = ['src/server-main.js','src/server-startup.js','src/middleware/we
 export async function staticAssetCapability(root) {
     const files = SOURCES.map(file => path.join(root, file));
     try {
-        const [rawMain,startup,webpack,userCss,config,users] = await Promise.all(files.map(file => fs.readFile(file,'utf8').then(source => source.replaceAll('\r\n','\n'))));
-        const main = normalizeCdnPatch(rawMain);
+        const [rawMain,startup,webpack,userCss,config,rawUsers] = await Promise.all(files.map(file => fs.readFile(file,'utf8').then(source => source.replaceAll('\r\n','\n'))));
+        const main = normalizeCdnPatch(normalizeHelperResourcePatch(rawMain));
+        const users = normalizeHelperResourcePatch(rawUsers);
         const require = (condition, part) => { if (!condition) throw new Error(`静态资源响应映射尚未适配：${part}`); };
         const front = `const webpackMiddleware = getWebpackServeMiddleware();
 app.use(webpackMiddleware);

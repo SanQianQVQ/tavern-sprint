@@ -24,6 +24,9 @@ const languageInitialization = i18n.setLanguage(i18n.preference).catch(error => 
 const api = '/api/plugins/tavern-sprint';
 let server = null;
 let providers = { ...defaultProviders(), ...context.extensionSettings[key]?.providers };
+let savedMvuRefreshMode = context.extensionSettings[key]?.mvuRefreshMode === 'reload' ? 'reload' : 'auto';
+const bootMvuRefreshMode = savedMvuRefreshMode;
+let draftMvuRefreshMode = savedMvuRefreshMode;
 try {
     let config = await globalThis.__tavernSprintPlan?.catch(() => null);
     if (!config) {
@@ -48,7 +51,7 @@ let cacheManager, cachePanel, cdnPanel;
 let saving = false;
 let preloadMetrics;
 let capabilities = readCapabilities();
-let runtime = installRuntime({ providers, capabilities, registry, configurationWrites: true });
+let runtime = installRuntime({ providers, capabilities, registry, configurationWrites: true, mvuRefreshMode: bootMvuRefreshMode });
 function watchManagementIdentity() {
     runtime.configurationSignal.addEventListener('abort', () => { if (!replacingRuntime) { managementLifetime.abort(); cacheManager?.dispose(); } }, { once:true });
 }
@@ -262,6 +265,11 @@ const groups = [
 ];
 let diagnosticFeatures = [];
 function updateStatuses() {
+    const refreshStatus = panel.querySelector('#ts-mvu-refresh-status');
+    if (refreshStatus) {
+        i18n.bindText(refreshStatus, () => draftMvuRefreshMode !== savedMvuRefreshMode ? t('尚未保存') : savedMvuRefreshMode !== bootMvuRefreshMode ? t('待刷新') : '');
+        refreshStatus.hidden = !refreshStatus.textContent;
+    }
     diagnosticFeatures = [];
     const observed = readCapabilities(activationSettled);
     const current = runtime.snapshot();
@@ -322,6 +330,27 @@ function renderControls() {
             i18n.bindAttribute(info,'aria-label',()=>t('说明')+' · '+t(feature.label));
             info.addEventListener('click',()=>{help.hidden=!help.hidden;info.setAttribute('aria-expanded',String(!help.hidden));});
             row.append(label, select, state, info, help); section.append(row);
+            if (name === 'mvuPreload') {
+                const refreshRow = document.createElement('div'); refreshRow.className = 'ts-feature';
+                const refreshLabel = document.createElement('label'); refreshLabel.htmlFor = 'ts-mvu-refresh-mode'; i18n.bindText(refreshLabel, () => t('MVU 启动刷新'));
+                const refresh = document.createElement('select'); refresh.id = refreshLabel.htmlFor; refresh.className = 'text_pole';
+                for (const [value, text] of [['auto', '自动（遵循 HTTP 缓存）'], ['reload', '每次启动完整下载']]) {
+                    const option = document.createElement('option'); option.value = value; i18n.bindText(option, () => t(text)); refresh.append(option);
+                }
+                refresh.value = draftMvuRefreshMode;
+                const refreshStatus = document.createElement('span'); refreshStatus.id = 'ts-mvu-refresh-status'; refreshStatus.className = 'ts-feature-status'; refreshStatus.dataset.tone = 'warning';
+                const refreshHelp = document.createElement('small'); refreshHelp.id = 'ts-mvu-refresh-help'; refreshHelp.className = 'ts-feature-help';
+                i18n.bindText(refreshHelp, () => t('自动复用有效 HTTP 缓存，过期时由浏览器校验；完整下载会增加流量。仅在 MVU 预热启用时生效，保存并刷新后应用。'));
+                refresh.setAttribute('aria-describedby', refreshHelp.id);
+                refresh.addEventListener('change', () => { draftMvuRefreshMode = refresh.value; updateStatuses(); });
+                const description = document.createElement('div'); description.className = 'ts-feature-description'; description.hidden = true;
+                description.id = 'ts-mvu-refresh-description'; description.append(refreshHelp);
+                const info = document.createElement('button'); info.type = 'button'; info.className = 'ts-feature-info'; info.textContent = 'i';
+                info.setAttribute('aria-controls',description.id); info.setAttribute('aria-expanded','false');
+                i18n.bindAttribute(info,'aria-label',()=>t('说明')+' · '+t('MVU 启动刷新'));
+                info.addEventListener('click',()=>{description.hidden=!description.hidden;info.setAttribute('aria-expanded',String(!description.hidden));});
+                refreshRow.append(refreshLabel, refresh, refreshStatus, info, description); section.append(refreshRow);
+            }
         }
         container.append(section);
     }
@@ -334,6 +363,7 @@ panel.addEventListener('change', event => { if (event.target.matches('select[dat
 panel.querySelector('.ts-refresh-status').addEventListener('click', () => { void connection.check(); updateStatuses(); });
 panel.querySelector('.inline-drawer-toggle').addEventListener('click', () => { void connection.check({ maxAge: 30000 }); });
 globalThis.__tavernSprintEarly?.then(result => { preloadMetrics = result; updateStatuses(); }).catch(() => {});
+globalThis.addEventListener('tavern-sprint:chat-render-status', updateStatuses, { signal: managementLifetime.signal });
 renderControls();
 // Registry membership alone does not prove an extension actually activated.
 // Resolve pending ownership before ST starts loading avatars and characters.
@@ -342,7 +372,7 @@ context.eventSource?.once?.(context.eventTypes?.EXTENSION_SETTINGS_LOADED, async
     await runtime.dispose();
     activationSettled = true;
     capabilities = readCapabilities(true);
-    runtime = installRuntime({ providers: bootProviders, capabilities, registry, activationSettled: true, configurationWrites: true });
+    runtime = installRuntime({ providers: bootProviders, capabilities, registry, activationSettled: true, configurationWrites: true, mvuRefreshMode: bootMvuRefreshMode });
     replacingRuntime = false; watchManagementIdentity();
     renderControls();
 });
@@ -354,6 +384,8 @@ panel.querySelector('.ts-save').addEventListener('click', async event => {
     const area = panel.querySelector(savingPerformance ? '.ts-features' : '.ts-cache-features');
     const selected = { ...providers, ...Object.fromEntries((savingMaintenance ? [] : [...area.querySelectorAll('select[data-feature]')]).map(select=>[select.dataset.feature,select.value])) };
     const signal = runtime.configurationSignal;
+    const savingCache = activeTab === 'ts-tab-cache';
+    const mvuRefreshMode = savingCache ? draftMvuRefreshMode : savedMvuRefreshMode;
     let updatePolicy = savingMaintenance ? selectedUpdatePolicy() : savedUpdatePolicy;
     const updatePolicyChanged = savingMaintenance && updatePolicyDirty;
     const controls = [...panel.querySelectorAll('select, input, .ts-updates button')].map(select => [select, select.disabled]);
@@ -405,11 +437,12 @@ panel.querySelector('.ts-save').addEventListener('click', async event => {
         if (savingPerformance) await saveCompression(signal);
         signal.throwIfAborted();
         const saveRequestId = Array.from(globalThis.crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16).padStart(8, '0')).join('');
-        context.extensionSettings[key] = { ...context.extensionSettings[key], providers: selected, updates: updatePolicy, saveRequestId };
+        context.extensionSettings[key] = { ...context.extensionSettings[key], providers: selected, updates: updatePolicy, mvuRefreshMode, saveRequestId };
         if (typeof native.tavernSprintSaveSettingsConfirmed === 'function') await native.tavernSprintSaveSettingsConfirmed(signal);
         else await runtime.confirmSettingsSave(saveRequestId, () => native.saveSettings(), signal);
         signal.throwIfAborted();
         providers = { ...selected };
+        if (savingCache) savedMvuRefreshMode = mvuRefreshMode;
         if (savingPerformance) { compressionDirty = false; syncCompression(); }
         if (savingMaintenance) { savedUpdatePolicy = updatePolicy; if (updatePolicyChanged) updatePolicyInitialized = true; updatePolicyDirty = false; }
         updateStatuses();

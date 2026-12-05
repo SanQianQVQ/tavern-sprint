@@ -175,3 +175,47 @@ test('disposing startup releases a pending native registration without sending a
   gate.resolve();await new Promise(resolve=>setImmediate(resolve));assert.equal(f.calls.some(call=>call.type==='tavern-sprint-assets-status'),false);
  }finally{gate.resolve();runtime.dispose();}
 });
+
+test('external update notices distinguish confirmed content changes from unreadable reacquisition',async()=>{
+ const f=fixture(),notices=[];f.globals.toastr={info:message=>notices.push(message)};const runtime=installAssetCache({globals:f.globals});try{
+ await runtime.ready;
+ f.listeners.get('message')({data:{type:'tavern-sprint-assets-updated',changes:[{url:'https://cdn.test/a.js',external:true,changeKind:'unverifiable',requiresReload:true}]}});
+ f.listeners.get('message')({data:{type:'tavern-sprint-assets-updated',changes:[{url:'https://cdn.test/b.png',external:true,changeKind:'unverifiable',requiresReload:false}]}});
+ assert.equal(notices.length,0);
+ await new Promise(resolve=>setTimeout(resolve,300));
+ assert.equal(notices.length,1);assert.match(notices[0],/b.png/);assert.match(notices[0],/无法确认内容是否变化/);assert.doesNotMatch(notices[0],/已变化|确认变化/);assert.equal(runtime.snapshot().pendingReload,true);
+ f.listeners.get('message')({data:{type:'tavern-sprint-assets-updated',changes:[{url:'https://cdn.test/a.js',external:true,changeKind:'changed',requiresReload:true}]}});
+ await new Promise(resolve=>setTimeout(resolve,300));
+ assert.match(notices[1],/已比较正文并确认变化/);assert.match(notices[1],/不会自动替换/);assert.match(notices[1],/保存工作后强制刷新页面/);
+ f.listeners.get('message')({data:{type:'tavern-sprint-assets-updated',changes:[{url:'https://cdn.test/b.png',external:true,changeKind:'unverifiable',requiresReload:false}]}});
+ await new Promise(resolve=>setTimeout(resolve,300));assert.doesNotMatch(notices[2],/强制刷新/);assert.match(notices[2],/重新加载对应内容/);
+ }finally{runtime.dispose();}
+});
+
+
+test('external refresh polls visible active pages without accelerating the static refresh timer',async()=>{
+ const f=fixture(),timers=[];f.globals.document={visibilityState:'visible'};
+ f.globals.setTimeout=(fn,ms)=>{timers.push({fn,ms});return timers.length};f.globals.clearTimeout=()=>{};
+ const runtime=installAssetCache({globals:f.globals});try{
+ await runtime.ready;const tick=timers.find(item=>item.ms===60000);assert.ok(tick);assert.ok(timers.some(item=>item.ms===600000));
+ await tick.fn();assert.equal(f.calls.filter(item=>item.type==='tavern-sprint-assets-external-refresh').length,1);assert.equal(f.calls.filter(item=>item.type==='tavern-sprint-assets-refresh').length,0);
+ f.globals.document.visibilityState='hidden';await timers.filter(item=>item.ms===60000).at(-1).fn();assert.equal(f.calls.filter(item=>item.type==='tavern-sprint-assets-external-refresh').length,1);
+ }finally{runtime.dispose();}
+});
+
+test('external notification phases never claim success or request reload before a successful write',async()=>{
+ const f=fixture(),notices=[],timers=[];f.globals.toastr={info:message=>notices.push(message)};
+ f.globals.setTimeout=(fn,ms)=>{timers.push({fn,ms});return timers.length};f.globals.clearTimeout=()=>{};
+ const runtime=installAssetCache({globals:f.globals});
+ const send=(phase,changeKind='changed')=>f.listeners.get('message')({data:{type:'tavern-sprint-assets-updated',changes:[{url:'https://cdn.test/a.js',external:true,phase,changeKind,requiresReload:true}]}});
+ const show=()=>timers.filter(item=>item.ms===250).at(-1).fn();
+ try{
+  await runtime.ready;send('updating');assert.equal(Boolean(runtime.snapshot().pendingReload),false);show();
+  assert.match(notices.at(-1),/检测到可读资源变化，正在更新缓存/);assert.doesNotMatch(notices.at(-1),/已更新|强制刷新/);
+  send('updating','unverifiable');show();assert.match(notices.at(-1),/已重新获取不透明资源，正在替换缓存；内容变化无法确认/);
+  send('failed');assert.equal(Boolean(runtime.snapshot().pendingReload),false);show();assert.match(notices.at(-1),/外部缓存更新未完成，请稍后重试/);assert.doesNotMatch(notices.at(-1),/已更新|强制刷新/);
+  send('updating');send('updated');assert.equal(runtime.snapshot().pendingReload,true);show();
+  assert.match(notices.at(-1),/已比较正文并确认变化/);assert.doesNotMatch(notices.at(-1),/正在更新|未完成/);assert.equal(notices.length,4);
+  send('updating');runtime.dispose();show();assert.equal(notices.length,4);
+ }finally{runtime.dispose();}
+});

@@ -15,19 +15,20 @@ export function createCachePanel({ container, manager, toastr, signal, i18n = ge
     const document = container.ownerDocument;
     const t = i18n.t;
     const bytes = value => t(formatCacheBytes(value));
-    let epoch = 0, visible = false, reading;
+    const sizeText = value => value.unknownSizeEntries > 0 ? t`已知 ${bytes(value.knownBytes)} + ${value.unknownSizeEntries} 项大小不可读` : bytes(value.bytes);
+    let epoch = 0, visible = false, reading, unsubscribeLanguage;
     const reloadCategories = new Map(), categoryViews = new Map(), drafts = new Map(), browserStates = new Map();
     let activeCategory, defaultPolicyOpen=false;
-    container.innerHTML = `<div class="ts-cache-inventory-toolbar"><span class="ts-cache-inventory-summary" role="status"></span><button type="button" class="menu_button ts-cache-reload">刷新目录</button></div><p class="ts-note">当前浏览器的缓存正文大小，不含存储开销。CDN 标记仅用于整理，不代表缓存命中或公开共享。私人正文不参与公共 CDN 缓存。</p><div class="ts-cache-default"></div><div class="ts-cache-category-tabs" role="group"></div><div class="ts-cache-categories"></div><p class="ts-cache-inventory-status ts-note" role="status" aria-live="polite"></p>`;
+    container.innerHTML = `<div class="ts-cache-inventory-toolbar"><span class="ts-cache-inventory-summary" role="status"></span><button type="button" class="menu_button ts-cache-reload">刷新目录</button></div><p class="ts-note">显示可读取正文的大小；不透明响应的大小不可读，不计为零。浏览器存储开销另计。CDN 标记仅用于整理，不代表缓存命中或公开共享。</p><div class="ts-cache-default"></div><div class="ts-cache-category-tabs" role="group"></div><div class="ts-cache-categories"></div><p class="ts-cache-inventory-status ts-note" role="status" aria-live="polite"></p>`;
     i18n.translateTree(container);
     const status = container.querySelector('.ts-cache-inventory-status');
     const categories = container.querySelector('.ts-cache-categories');
     function applyCounts(result) {
-        i18n.bindText(container.querySelector('.ts-cache-inventory-summary'), () => t`${result.entries ?? '—'} 项 · ${bytes(result.bytes)}`);
+        i18n.bindText(container.querySelector('.ts-cache-inventory-summary'), () => t`${result.entries ?? '—'} 项 · ${sizeText(result)}`);
         for (const category of result.categories) {
             const row = [...categories.children].find(node => node.dataset.categoryId === category.id);
             const size = row?.querySelector('.ts-cache-category-summary .ts-cache-size');
-            if (size) i18n.bindText(size, () => t`${category.entries ?? '—'} 项 · ${bytes(category.bytes)}`);
+            if (size) i18n.bindText(size, () => t`${category.entries ?? '—'} 项 · ${sizeText(category)}`);
         }
         const warning = container.querySelector('.ts-cache-default-warning');
         if (warning) { warning.hidden=!result.defaultPolicyPartial; i18n.bindText(warning, () => t('两个存储的默认策略未同步；下方显示正文缓存默认值，保存时分别报告结果。')); }
@@ -80,7 +81,7 @@ export function createCachePanel({ container, manager, toastr, signal, i18n = ge
             const result=await manager[action]({target,...(patch?{patch}:{}),signal:reading?.signal,onProgress});
             if (!current(token)) return;
             const parts=[];
-            if (result.removedEntries) parts.push(()=>t`已删除 ${result.removedEntries} 项 · ${bytes(result.removedBytes)}`);
+            if (result.removedEntries) parts.push(()=>t`已删除 ${result.removedEntries} 项 · ${sizeText({bytes:result.removedBytes,knownBytes:result.removedBytes,unknownSizeEntries:result.removedUnknownSizeEntries})}`);
             if (result.updatedEntries) parts.push(()=>t`已更新 ${result.updatedEntries} 项`);
             if (result.deferredEntries) parts.push(()=>t`${result.deferredEntries} 项由当前页面使用，刷新后删除`);
             if (result.requiresReload) parts.push(()=>t('刷新后使用新的资源'));
@@ -114,6 +115,7 @@ export function createCachePanel({ container, manager, toastr, signal, i18n = ge
         const fields=element('div','ts-cache-policy-fields');form.append(fields);
         const effective=value.effectivePolicy || {}, own=value.policy || {};
         const isDefault=target.level==='default';
+        const external=isDefault || target.level==='category' && target.id==='external' || value.categoryId==='external';
         function selectField(label,name,options) {
             const wrap=element('label','',label);const select=element('select','text_pole');select.name=name;
             for(const [key,text] of options) { const option=element('option','',text);option.value=key;select.append(option); }
@@ -126,6 +128,15 @@ export function createCachePanel({ container, manager, toastr, signal, i18n = ge
         const ttlLabel=element('label','','有效期（秒）');const ttl=element('input','text_pole');ttl.type='number';ttl.min='60';ttl.max='2592000';ttl.step='1';ttl.name='ttlSeconds';ttl.placeholder=isDefault?'86400':'留空继承';i18n.translateTree(ttl);
         const ownTtl=own.ttlMs ?? (effective.source?.ttlMs===target.level || isDefault ? effective.ttlMs : undefined);
         ttl.value=ownTtl===undefined?'':String(ownTtl/1000);ttl.required=isDefault;ttlLabel.append(ttl);fields.append(ttlLabel);
+        let externalStrategy, externalRefresh;
+        if (external) {
+            externalStrategy=selectField('外链兼容请求刷新','externalStrategy',[...inheritance,['stale-while-revalidate','先用缓存，后台检查'],['network-first','网络优先，失败回退缓存']]);
+            externalStrategy.parentElement.append(element('small','ts-note','不透明响应无法核验状态或远端登录变化，缓存优先可能复用旧版或失效内容；异常时请立即失效并改用网络优先。'));
+            const refreshLabel=element('label','','自动检查间隔（秒）');externalRefresh=element('input','text_pole');externalRefresh.type='number';externalRefresh.min='60';externalRefresh.max='2592000';externalRefresh.step='1';externalRefresh.name='externalRefreshSeconds';externalRefresh.placeholder=isDefault?'600':'留空继承';i18n.translateTree(externalRefresh);
+            const ownRefresh=own.externalRefreshMs ?? (effective.source?.externalRefreshMs===target.level || isDefault ? effective.externalRefreshMs : undefined);
+            externalRefresh.value=ownRefresh===undefined?'':String(ownRefresh/1000);externalRefresh.required=isDefault;refreshLabel.append(externalRefresh);fields.append(refreshLabel);
+            form.append(element('p','ts-note','仅控制外链兼容请求；自动检查当前已观察资源，不遍历旧库存。间隔不改变缓存有效期；公开可读资源仍遵循源站新鲜度。'));
+        }
         const cdn=selectField('CDN 标记','cdnProvider',[...inheritance,...Object.entries(PROVIDERS)]);
         const customLabel=element('label','','自定义名称');const custom=element('input','text_pole');custom.name='customLabel';custom.maxLength=80;custom.value=own.customLabel ?? (effective.source?.customLabel===target.level || isDefault ? effective.customLabel : '') ?? '';custom.placeholder=isDefault?'可选':'留空继承';i18n.translateTree(custom);customLabel.append(custom);fields.append(customLabel);
         const draft=drafts.get(draftKey);
@@ -137,7 +148,9 @@ export function createCachePanel({ container, manager, toastr, signal, i18n = ge
         const feedback=element('p','ts-cache-operation-status ts-note');feedback.setAttribute('role','status');
         const save=button('保存策略','ts-cache-policy-save',async()=>{
             if(!ttl.checkValidity()) { ttl.reportValidity(); return; }
+            if(externalRefresh && !externalRefresh.checkValidity()) { externalRefresh.reportValidity(); return; }
             const patch={ttlMs:ttl.value===''?null:Number(ttl.value)*1000,behavior:behavior.value||null,cdnProvider:cdn.value||null,customLabel:custom.value.trim()||null};
+            if(external) Object.assign(patch,{externalStrategy:externalStrategy.value||null,externalRefreshMs:externalRefresh.value===''?null:Number(externalRefresh.value)*1000});
             await operation({area:form,target,action:'setPolicy',patch,onSuccess:result=>{
                 drafts.delete(draftKey);
                 const resolved=result.effectivePolicy;
@@ -152,10 +165,10 @@ export function createCachePanel({ container, manager, toastr, signal, i18n = ge
     }
     function itemRow(item) {
         const row=element('section','ts-cache-item');row.dataset.itemId=item.id;
-        const summary=element('div','ts-cache-item-summary');summary.append(element('bdi','ts-cache-name',()=>item.label || item.path || item.id),element('span','ts-cache-size',()=>bytes(item.bytes)));row.append(summary);
+        const summary=element('div','ts-cache-item-summary');summary.append(element('bdi','ts-cache-name',()=>item.label || item.path || item.id),element('span','ts-cache-size',()=>sizeText(item)));row.append(summary);
         if (item.categoryId === 'external') summary.append(element('span', 'ts-cache-source-kind ts-note', RESOURCE_SOURCES[item.sourceKind] || RESOURCE_SOURCES.unknown));
         const meta=element('dl','ts-cache-item-meta');
-        const values=[['路径',item.path===undefined?undefined:()=>item.path],['存储',item.storage===undefined?undefined:()=>item.storage],['正文大小',()=>bytes(item.bytes)],['保留版本',item.revisionCount],['有效期',()=>item.expiresAt?new Date(item.expiresAt).toLocaleString(i18n.locale):t('尚未统计')],['CDN 标记',PROVIDERS[item.effectivePolicy?.cdnProvider] || '不标记']];
+        const values=[['路径',item.path===undefined?undefined:()=>item.path],['存储',item.storage===undefined?undefined:()=>item.storage],['正文大小',()=>sizeText(item)],['保留版本',item.revisionCount],['有效期',()=>item.expiresAt?new Date(item.expiresAt).toLocaleString(i18n.locale):t('尚未统计')],['CDN 标记',PROVIDERS[item.effectivePolicy?.cdnProvider] || '不标记']];
         if(item.pinnedBytes)values.push(['当前页面使用',()=>bytes(item.pinnedBytes)]);
         for(const [label,value] of values)if(value!==undefined){const detail=element('dd','',value);if(label==='路径')detail.dir='ltr';meta.append(element('dt','',label),detail);}
         if (item.categoryId === 'external') {
@@ -165,12 +178,13 @@ export function createCachePanel({ container, manager, toastr, signal, i18n = ge
             }));
         }
         row.append(meta);
-        if(item.categoryId==='external')row.append(element('p','ts-note','单项操作会作用于整个资源 URL，包括其所有来源。'));
+        if(item.categoryId==='external')row.append(element('p','ts-note','单项操作会作用于整个资源 URL，包括其所有来源。'),element('p','ts-note','立即失效仅清理插件缓存，不会热替换已加载内容；必要时保存工作后强制刷新页面。'));
         if(['worlds','presets'].includes(item.categoryId))row.append(element('p','ts-note','私人正文不参与公共 CDN 缓存。'));
         const actions=element('div','ts-cache-item-actions');
         for(const [action,label] of [['refresh','更新'],['remove','删除']]){
             const capability=item.capabilities?.[action];
-            const control=button(label,`ts-cache-${action}`,()=>operation({area:row,target:{level:'item',id:item.id},action,resourceLabel:item.label || item.path || item.id}));
+            const actionLabel=action==='remove' && item.categoryId==='external' ? '立即失效并删除' : label;
+            const control=button(actionLabel,`ts-cache-${action}`,()=>operation({area:row,target:{level:'item',id:item.id},action,resourceLabel:item.label || item.path || item.id}));
             control.disabled=capability?.allowed!==true;control.title=capability?.reason || '';i18n.bindAttribute(control,'title',()=>t(capability?.reason || ''));actions.append(control);
             if(capability?.allowed===false && capability.reason)actions.append(element('span','ts-note',()=>t`${t(label)}：${t(capability.reason)}`));
         }
@@ -186,7 +200,7 @@ export function createCachePanel({ container, manager, toastr, signal, i18n = ge
         const browser=element('div','ts-cache-browser-list');
         const inspector=element('aside','ts-cache-inspector');
         const summary=element('div','ts-cache-category-summary');
-        summary.append(element('strong','ts-cache-name',CATEGORY_LABELS[category.id] || category.id),element('span','ts-cache-size',()=>t`${category.entries ?? '—'} 项 · ${bytes(category.bytes)}`));
+        summary.append(element('strong','ts-cache-name',CATEGORY_LABELS[category.id] || category.id),element('span','ts-cache-size',()=>t`${category.entries ?? '—'} 项 · ${sizeText(category)}`));
         const categoryPolicy = policyForm({level:'category',id:category.id},category);
         categoryPolicy.hidden=!saved.policyOpen;
         const policyButton=button('分类策略','ts-cache-category-policy-open',()=>{
@@ -228,7 +242,7 @@ export function createCachePanel({ container, manager, toastr, signal, i18n = ge
                 const policy=item.effectivePolicy;
                 if(item.categoryId==='external')name.append(element('small','ts-cache-source-kind',RESOURCE_SOURCES[item.sourceKind] || RESOURCE_SOURCES.unknown));
                 else name.append(element('small','',()=>`${t(SOURCE_LABELS[policy?.source?.ttlMs] || '默认策略')}${policy?.ttlMs ? ` · ${t('{0} 秒',policy.ttlMs/1000)}` : ''}`));
-                row.append(name,element('span','ts-cache-size',()=>bytes(item.bytes)));rows.append(row);
+                row.append(name,element('span','ts-cache-size',()=>sizeText(item)));rows.append(row);
             }
             if(!items.length){rows.append(element('p','ts-note ts-cache-empty',query?'没有匹配的缓存资源':'此分类暂无缓存，使用相关内容后会出现在这里。'));i18n.releaseTree(inspectorContent);inspectorContent.replaceChildren(element('p','ts-note','选择资源查看详情'));selectedId=null;workspace.classList.remove('is-inspecting');}
             else showItem(items.find(item=>item.id===selectedId) || items[0]);
@@ -284,11 +298,13 @@ export function createCachePanel({ container, manager, toastr, signal, i18n = ge
         search.addEventListener('input',()=>{query=search.value.trim();scopeChanged();});
         reloadCategories.set(category.id,reset);
         for(const [action,label] of [['refresh','更新此分类'],['remove','删除此分类']]){
-            const control=button(label,`ts-cache-category-${action}`,()=>operation({area:section,target:{level:'category',id:category.id},action,resourceLabel:t(CATEGORY_LABELS[category.id] || category.id)}));
+            const actionLabel=action==='remove' && category.id==='external' ? '立即失效并删除' : label;
+            const control=button(actionLabel,`ts-cache-category-${action}`,()=>operation({area:section,target:{level:'category',id:category.id},action,resourceLabel:t(CATEGORY_LABELS[category.id] || category.id)}));
             const capability=category.capabilities?.[action];control.disabled=capability?.allowed===false;
             i18n.bindAttribute(control,'title',()=>t(capability?.reason || ''));actions.append(control);
         }
         if (category.id === 'external') {
+            browser.append(element('p','ts-note','立即失效仅清理插件缓存，不会热替换已加载内容；必要时保存工作后强制刷新页面。'));
             if (category.sourceTracking) {
                 const label=element('label','ts-cache-source-picker','已观察来源'),filter=element('select','text_pole ts-cache-source-filter');
                 for (const [value,text] of Object.entries(RESOURCE_SOURCES)) {const option=element('option','',text);option.value=value;filter.append(option);}
@@ -310,15 +326,19 @@ export function createCachePanel({ container, manager, toastr, signal, i18n = ge
         });
         return section;
     }
+    function revealSelectedCategory() {
+        if(visible)container.querySelector('.ts-cache-category-tab[aria-pressed="true"]')?.scrollIntoView?.({block:'nearest',inline:'nearest'});
+    }
     async function selectCategory(id){
         activeCategory=id;
         for(const [key,view] of categoryViews)if(key!==id)view.deactivate();
         for(const control of container.querySelectorAll('.ts-cache-category-tab'))control.setAttribute('aria-pressed',String(control.dataset.category===id));
+        revealSelectedCategory();
         await categoryViews.get(id)?.activate();
     }
     async function open() {
         if(signal?.aborted)return;
-        visible=true;const token=++epoch;reading?.abort();reading=new AbortController();
+        visible=true;unsubscribeLanguage ||= i18n.subscribe(revealSelectedCategory);const token=++epoch;reading?.abort();reading=new AbortController();
         report(status,'正在读取缓存目录…','processing');
         rememberBrowser();clearInventory();
         try {
@@ -338,7 +358,7 @@ export function createCachePanel({ container, manager, toastr, signal, i18n = ge
             report(status,()=>(result.errors || []).map(item=>t(item.message || String(item))).join(t('；')),result.errors?.length?'error':'off');
         } catch(failure) {if(current(token))error(status,failure);}
     }
-    function close() {visible=false;epoch++;reading?.abort();}
+    function close() {visible=false;epoch++;reading?.abort();unsubscribeLanguage?.();unsubscribeLanguage=undefined;}
     container.querySelector('.ts-cache-reload').addEventListener('click',()=>void open());
     signal?.addEventListener('abort',forgetInventory,{once:true});
     return {open,close};

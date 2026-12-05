@@ -45,7 +45,7 @@ export function createCacheManager({ globals = globalThis, getHeaders = () => ({
     }
     function usesAssets(target) { return target.level === 'default' || (target.level === 'category' ? ['extensions', 'static', 'external'].includes(target.id) : JSON.parse(target.id)[0] === 'asset'); }
     function merge(result, next) {
-        for (const key of ['removedEntries', 'removedBytes', 'deferredEntries', 'deferredBytes', 'updatedEntries']) result[key] += next[key] || 0;
+        for (const key of ['removedEntries', 'removedBytes', 'removedUnknownSizeEntries', 'deferredEntries', 'deferredBytes', 'updatedEntries']) result[key] += next[key] || 0;
         result.requiresReload ||= Boolean(next.requiresReload); result.failures.push(...(next.failures || []));
         if (next.policy) result.policy = next.policy;
         if (next.effectivePolicy) result.effectivePolicy = next.effectivePolicy;
@@ -98,7 +98,7 @@ export function createCacheManager({ globals = globalThis, getHeaders = () => ({
                 policies = await privateStore().policies(scope);
                 for (const id of ['worlds', 'presets']) {
                     const page = await privateStore().list(scope, { categoryId: id, limit: 1 });
-                    categories.push({ id, bytes: page.bytes, entries: page.total, pinnedBytes: 0, available: true, reason: '', storage: 'IndexedDB',
+                    categories.push({ id, bytes: page.bytes, knownBytes: page.bytes, unknownSizeEntries: 0, entries: page.total, pinnedBytes: 0, available: true, reason: '', storage: 'IndexedDB',
                         policy: policies[policyKey({ level: 'category', id })] || {}, effectivePolicy: effectivePolicy(policies, id) });
                 }
             } catch (error) {
@@ -111,9 +111,10 @@ export function createCacheManager({ globals = globalThis, getHeaders = () => ({
                 for (const id of ['extensions', 'static', 'external']) categories.push({ id, bytes: null, entries: null, pinnedBytes: null, available: false, reason: error.message, storage: 'CacheStorage' });
             }
             check(signal);
-            return { version: 1, sizeBasis: 'payload', bytes: errors.length ? null : categories.reduce((sum, item) => sum + item.bytes, 0),
+            return { version: 1, sizeBasis: 'payload', bytes: errors.length || categories.some(item => item.bytes === null) ? null : categories.reduce((sum, item) => sum + item.bytes, 0),
                 entries: errors.length ? null : categories.reduce((sum, item) => sum + item.entries, 0),
-                knownBytes: categories.reduce((sum, item) => sum + (item.bytes || 0), 0), categories, errors,
+                knownBytes: categories.reduce((sum, item) => sum + (item.knownBytes ?? item.bytes ?? 0), 0),
+                unknownSizeEntries: categories.reduce((sum, item) => sum + (item.unknownSizeEntries || 0), 0), categories, errors,
                 policy: policies.default || {}, effectivePolicy: effectivePolicy(policies),
                 defaultPolicyPartial: errors.some(error => error.storage === 'IndexedDB') || !assetPolicies || JSON.stringify(effectivePolicy(policies)) !== JSON.stringify(effectivePolicy(assetPolicies)),
                 defaultPolicies: { IndexedDB: policies.default || {}, CacheStorage: assetPolicies?.default ?? null } };

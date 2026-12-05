@@ -100,3 +100,23 @@ test('canceling native deletion confirmation leaves both item and category cache
 test('completed updates that require reload are warnings rather than ongoing progress',async t=>{
  const manager={summary:async()=>({categories:[{id:'worlds',available:true}]}),list:async()=>({items:[{...item('a'),capabilities:{refresh:{allowed:true}}}],total:1}),refresh:async()=>({updatedEntries:1,requiresReload:true,failures:[]})};const {container,panel}=mount(t,manager);await panel.open();container.querySelector('.ts-cache-refresh').click();await settled(()=>container.querySelector('.ts-cache-item > .ts-cache-operation-status').textContent.includes('刷新后'));assert.equal(container.querySelector('.ts-cache-item > .ts-cache-operation-status').dataset.tone,'warning');
 });
+test('external strategy drafts survive navigation and blank values submit inherited policy fields',async t=>{
+ const patches=[];const effectivePolicy={behavior:'cache',ttlMs:86400000,externalStrategy:'network-first',externalRefreshMs:600000,source:{externalStrategy:'default',externalRefreshMs:'default'}};
+ const external={...item('asset'),categoryId:'external',effectivePolicy};
+ const manager={summary:async()=>({effectivePolicy,categories:[{id:'external',available:true,effectivePolicy}]}),list:async()=>({items:[external],total:1}),setPolicy:async({target,patch})=>{patches.push({target,patch});return {effectivePolicy,failures:[]};}};
+ const {dom,container,panel}=mount(t,manager);await panel.open();
+ let strategy=container.querySelector('.ts-cache-item [name=externalStrategy]'),refresh=container.querySelector('.ts-cache-item [name=externalRefreshSeconds]');
+ assert.equal(strategy.value,'');assert.equal(refresh.value,'');strategy.value='stale-while-revalidate';strategy.dispatchEvent(new dom.window.Event('change',{bubbles:true}));refresh.value='120';refresh.dispatchEvent(new dom.window.Event('input',{bubbles:true}));panel.close();await panel.open();
+ strategy=container.querySelector('.ts-cache-item [name=externalStrategy]');refresh=container.querySelector('.ts-cache-item [name=externalRefreshSeconds]');assert.equal(strategy.value,'stale-while-revalidate');assert.equal(refresh.value,'120');
+ refresh.value='59';container.querySelector('.ts-cache-item .ts-cache-policy-save').click();await tick();assert.equal(patches.length,0);
+ refresh.value='120';container.querySelector('.ts-cache-item .ts-cache-policy-save').click();await settled(()=>patches.length===1&&!container.querySelector('.ts-cache-item .ts-cache-policy-save').disabled);assert.equal(patches[0].patch.externalRefreshMs,120000);assert.equal(patches[0].patch.externalStrategy,'stale-while-revalidate');assert.equal(patches[0].patch.ttlMs,null);
+ container.querySelector('.ts-cache-item [name=externalStrategy]').value='';container.querySelector('.ts-cache-item [name=externalRefreshSeconds]').value='';container.querySelector('.ts-cache-item .ts-cache-policy-save').click();await settled(()=>patches.length===2);assert.equal(patches[1].patch.externalStrategy,null);assert.equal(patches[1].patch.externalRefreshMs,null);
+});
+test('selected category stays in view on selection and language changes only while the panel is open',async t=>{
+ const {createI18n}=await import('../frontend/i18n.js');const dom=new JSDOM('<section></section>');t.after(()=>dom.window.close());const container=dom.window.document.querySelector('section'),lifetime=new AbortController(),scrolls=[];
+ dom.window.HTMLElement.prototype.scrollIntoView=function(options){scrolls.push({category:this.dataset.category,options});};
+ const i18n=createI18n({globals:dom.window,loadLocale:async()=>({})}),manager={summary:async()=>({categories:[{id:'worlds',available:true},{id:'external',available:true}]}),list:async()=>({items:[],total:0})};
+ const panel=createCachePanel({container,manager,i18n,signal:lifetime.signal});await panel.open();container.querySelector('[data-category=external]').click();await tick();assert.equal(scrolls.at(-1)?.category,'external');
+ await i18n.setLanguage('ar');assert.deepEqual(scrolls.at(-1),{category:'external',options:{block:'nearest',inline:'nearest'}});
+ const count=scrolls.length;panel.close();await i18n.setLanguage('en');assert.equal(scrolls.length,count);await panel.open();const reopened=scrolls.length;await i18n.setLanguage('ar');assert.equal(scrolls.length,reopened+1);assert.equal(scrolls.at(-1).category,'external');lifetime.abort();const stopped=scrolls.length;await i18n.setLanguage('en');assert.equal(scrolls.length,stopped);
+});

@@ -44,6 +44,8 @@ export function startPreloading(document, fetchImpl = globalThis.fetch, { global
     globals.__tavernSprintActiveApiStatus = false;
     globals.__tavernSprintChatDepth = false;
     globals.__tavernSprintMarkdownSpanScan = false;
+    globals.__tavernSprintChatRenderBatch = false;
+    globals.__tavernSprintHelperEvents = false;
     async function readPlan(phase) {
         const response = await fetchImpl(`/api/plugins/tavern-sprint/plan/${phase}`, { cache: 'no-store' });
         if (!response.ok) throw Object.assign(new Error(`预加载计划读取失败 (${response.status})`), { status: response.status });
@@ -74,7 +76,38 @@ export function startPreloading(document, fetchImpl = globalThis.fetch, { global
                 }
             }
         }
+        if (current.providers.chatRenderBatch === 'tavern' && current.capabilities?.chatRenderBatch?.supported === true) {
+            try {
+                const [{ createChatRenderScheduler }, { createChatRenderStatus }] = await Promise.all([
+                    importModule('./chat-render-scheduler.js'), importModule('./chat-render-status.js'),
+                ]);
+                const chatStatus = createChatRenderStatus({ globals, document });
+                let wasLoading = false;
+                const chatScheduler = createChatRenderScheduler({ globals, document, onStateChange(state) {
+                    chatStatus.update(state);
+                    if (state.loading !== wasLoading && typeof globals.CustomEvent === 'function') {
+                        globals.dispatchEvent?.(new globals.CustomEvent('tavern-sprint:chat-render-status'));
+                    }
+                    wasLoading = state.loading;
+                } });
+                globals.__tavernSprintChatRenderScheduler = chatScheduler;
+                globals.__tavernSprintChatRenderStatus = chatStatus;
+                globals.addEventListener?.('pagehide', event => {
+                    if (event.persisted) return;
+                    chatScheduler.dispose();
+                    chatStatus.dispose();
+                });
+            } catch (error) {
+                globals.console?.warn('[TavernSprint] Chat batching initialization failed', error);
+                current.providers.chatRenderBatch = 'native';
+                current.capabilities.chatRenderBatch = { supported:false, reason:'本页聊天分批模块未能载入，使用酒馆原生加载；刷新后重试' };
+            }
+        }
         // Publish before resolving the plan observed by native consumers and the settings UI.
+        globals.__tavernSprintHelperEvents = current.providers.helperEvents === 'tavern'
+            && current.capabilities?.helperEvents?.supported === true;
+        globals.__tavernSprintChatRenderBatch = current.providers.chatRenderBatch === 'tavern'
+            && current.capabilities?.chatRenderBatch?.supported === true;
         globals.__tavernSprintMarkdownSpanScan = current.providers.markdownSpanScan === 'tavern'
             && current.capabilities?.markdownSpanScan?.supported === true;
         globals.__tavernSprintChatDepth = current.providers.chatDepth === 'tavern'
