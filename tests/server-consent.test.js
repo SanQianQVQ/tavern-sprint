@@ -9,20 +9,33 @@ import { TERMS_VERSION } from '../shared/terms.js';
 
 async function fixture(t) {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'sprint-consent-'));
-    t.after(async () => { await exit(); await fs.rm(root, {recursive:true, force:true}); });
+    const cleanups=[];
+    t.after(async () => { for (const cleanup of cleanups.reverse()) await cleanup(); await exit(); await fs.rm(root, {recursive:true, force:true}); });
     const put = async (name, value) => { const file = path.join(root, name); await fs.mkdir(path.dirname(file), {recursive:true}); await fs.writeFile(file, value); };
     await put('public/index.html', '<head></head>');
     for (const name of ['a', 'b']) await fs.mkdir(path.join(root, name, 'extensions'), {recursive:true});
     const user = name => ({directories:{root:path.join(root,name), extensions:path.join(root,name,'extensions')}});
-    return {root, put, user};
+    return {root, put, user, cleanup:action=>cleanups.push(action)};
 }
-const response = () => ({code:200, headers:{}, set(k,v){this.headers[k]=v;return this;}, status(v){this.code=v;return this;}, sendStatus(v){this.code=v;return this;}, json(v){this.body=v;return this;}});
+async function installable(f) {
+    const plugin=path.join(f.root,'plugins/tavern-sprint');
+    await fs.mkdir(plugin,{recursive:true});
+    for (const name of ['server','shared','tools']) await fs.cp(path.resolve(name),path.join(plugin,name),{recursive:true});
+    await fs.copyFile(path.resolve('package.json'),path.join(plugin,'package.json'));
+    await fs.symlink(path.resolve('node_modules'),path.join(plugin,'node_modules'));
+    await f.put('server.js',"try {\n    await import('./src/server-main.js');\n} catch (error) {console.error(error);}");
+    await f.put('src/plugin-loader.js','            const pluginRepo = git(pluginPath);');
+    await f.put('package.json','{"version":"1.19.1"}');
+    await f.put('public/script.js','export {};');
+    return plugin;
+}
+const response = () => ({code:200, headers:{}, set(k,v){this.headers[k]=v;return this;}, status(v){this.code=v;return this;}, sendStatus(v){this.code=v;return this;}, json(v){this.body=v;return this;}, redirect(code,url){this.code=code;this.location=url;return this;}});
 async function routes(root, initialize = init) {
-    const handlers = new Map(), middleware = [];
-    const router = {use(fn){middleware.push(fn);}, get(p,fn){handlers.set(`GET ${p}`,fn);}, post(p,fn){handlers.set(`POST ${p}`,fn);}};
+    const handlers = new Map(), middleware = [], registrations = [];
+    const router = {use(fn){middleware.push(fn);}, get(p,fn){registrations.push(`GET ${p}`);handlers.set(`GET ${p}`,fn);}, post(p,fn){registrations.push(`POST ${p}`);handlers.set(`POST ${p}`,fn);}};
     const cwd = process.cwd();
     try { process.chdir(root); await initialize(router); } finally { process.chdir(cwd); }
-    return {handlers, middleware};
+    return {handlers, middleware, registrations};
 }
 test('unconfirmed deployment registers native bootstrap without startup writes', async t => {
     const f = await fixture(t), {handlers} = await routes(f.root);
@@ -33,6 +46,10 @@ test('unconfirmed deployment registers native bootstrap without startup writes',
     assert.equal(res.body.consent.deploymentAccepted,false);
     assert.ok(Object.values(res.body.providers).every(value=>value==='native'));
     assert.deepEqual(res.body.core,[]);
+    for (const route of ['POST /world-names','POST /quick-replies']) {
+        const native=response();await handlers.get(route)({user:f.user('a')},native);
+        assert.equal(native.code,307);assert.equal(native.location,'/api/settings/get');
+    }
     const post=response(); await handlers.get('POST /consent')({user:f.user('a'),body:{version:TERMS_VERSION,accepted:true}},post);
     assert.equal(post.code,409);
 });
@@ -41,15 +58,20 @@ test('service construction rejects missing deployment consent before source muta
     await assert.rejects(createService(f.root), {code:'DEPLOYMENT_CONSENT_REQUIRED'});
     assert.deepEqual((await fs.readdir(f.root)).sort(), ['a','b','public']);
 });
-test('prepare CLI defers to the administrator web page without source writes or terminal confirmation', async t => {
-    const f=await fixture(t), cli=path.resolve('tools/prepare-startup.js');
+test('prepare CLI installs dormant adapters without accepting terms or starting optimization services', async t => {
+    const f=await fixture(t), plugin=await installable(f), cli=path.join(plugin,'tools/prepare-startup.js');
+    await f.put('src/server-main.js',"import { serverDirectory } from './server-directory.js';\napp.use(compression());");
     const result=spawnSync(process.execPath,[cli,f.root],{input:'yes\n',encoding:'utf8'});
-    assert.equal(result.status,0);
+    assert.equal(result.status,0,result.stderr);
     assert.equal(JSON.parse(result.stdout).consentRequired,true);
-    assert.deepEqual((await fs.readdir(f.root)).sort(), ['a','b','public']);
+    assert.equal(JSON.parse(result.stdout).prepared,true);
+    assert.match(await fs.readFile(path.join(f.root,'src/server-main.js'),'utf8'),/handle: null/);
+    await assert.rejects(fs.access(path.join(f.root,'.tavern-sprint-consent.json')),{code:'ENOENT'});
+    await assert.rejects(fs.access(path.join(f.root,'data/_cache')),{code:'ENOENT'});
+    const {handlers}=await routes(f.root),state=response();await handlers.get('GET /consent')({user:f.user('a')},state);
+    assert.equal(state.body.deploymentAccepted,false);assert.equal(handlers.has('GET /compression'),false);
     const obsolete=spawnSync(process.execPath,[cli,f.root,`--accept-terms=${TERMS_VERSION}`],{encoding:'utf8'});
     assert.notEqual(obsolete.status,0);
-    assert.deepEqual((await fs.readdir(f.root)).sort(), ['a','b','public']);
 });
 
 test('account consent is versioned, isolated, and never replaces provider drafts before acceptance', async t => {
@@ -109,8 +131,8 @@ test('only a native administrator can confirm deployment in the browser, with se
     await fs.copyFile(path.resolve('package.json'),path.join(plugin,'package.json'));
     await fs.symlink(path.resolve('node_modules'),path.join(plugin,'node_modules'));
     const copied=await import(new URL(`file://${plugin}/server/index.js`));
-    t.after(()=>copied.exit());
-    const {handlers}=await routes(f.root,copied.init), user=f.user('a');
+    f.cleanup(()=>copied.exit());
+    const {handlers,registrations}=await routes(f.root,copied.init), user=f.user('a');
     const handler=handlers.get('POST /consent/deployment');assert.equal(typeof handler,'function');
     const rejected=response();await handler({user,body:{version:TERMS_VERSION,accepted:true,isAdmin:true}},rejected);
     assert.equal(rejected.code,403);assert.deepEqual((await fs.readdir(f.root)).sort(), ['a','b','plugins','public']);
@@ -119,24 +141,67 @@ test('only a native administrator can confirm deployment in the browser, with se
     const declined=response();await handler({user:admin,body:{version:TERMS_VERSION,accepted:false}},declined);assert.equal(declined.code,400);
     await f.put('server.js',"try {\n    await import('./src/server-main.js');\n} catch (error) {console.error(error);}");
     await f.put('src/plugin-loader.js','            const pluginRepo = git(pluginPath);');
-    const accepted=response();await handler({user:admin,body:{version:TERMS_VERSION,accepted:true}},accepted);
-    assert.equal(accepted.code,200);assert.equal(accepted.body.deploymentAccepted,true);
-    assert.equal(accepted.body.isAdmin,true);assert.equal(accepted.body.accepted,false);
-    assert.deepEqual(accepted.body.activation,{state:'restart-required',requiresRestart:true});
-    assert.equal(handlers.has('GET /compression'),false);
-    const personal=response();await handlers.get('POST /consent')({user:admin,body:{version:TERMS_VERSION,accepted:true}},personal);
-    assert.equal(personal.body.accepted,true);assert.equal(personal.body.activation.requiresRestart,true);
-    const plan=response();await handlers.get('GET /plan')({user:admin},plan);
-    assert.ok(Object.values(plan.body.providers).every(value=>value==='native'));
-    assert.equal(plan.body.consent.activation.state,'restart-required');
-    assert.equal(plan.body.reasons.corePreload,'DEPLOYMENT_RESTART_REQUIRED');
     await f.put('package.json','{"version":"1.19.1"}');
     await f.put('public/script.js','export {};');
+    await f.put('src/server-main.js',"import { serverDirectory } from './server-directory.js';\napp.use(compression());");
+    const accepted=response(),concurrent=response();
+    await Promise.all([accepted,concurrent].map(res=>handler({user:admin,body:{version:TERMS_VERSION,accepted:true}},res)));
+    assert.equal(concurrent.body.activation.state,'active');
+    const {acquireUpdateLock}=await import('../server/update-lock.js');
+    assert.throws(()=>acquireUpdateLock(f.root),{code:'UPDATE_LOCK_BUSY'});
+    assert.equal(accepted.code,200);assert.equal(accepted.body.deploymentAccepted,true);
+    assert.equal(accepted.body.isAdmin,true);assert.equal(accepted.body.accepted,false);
+    assert.deepEqual(accepted.body.activation,{state:'active',requiresRestart:false});
+    assert.equal(handlers.has('GET /compression'),true);
+    const waiting=response();await handlers.get('GET /plan')({user:admin},waiting);
+    assert.ok(Object.values(waiting.body.providers).every(value=>value==='native'));
+    const personal=response();await handlers.get('POST /consent')({user:admin,body:{version:TERMS_VERSION,accepted:true}},personal);
+    assert.equal(personal.body.accepted,true);assert.equal(personal.body.activation.requiresRestart,false);
+    const plan=response();await handlers.get('GET /plan')({user:admin},plan);
+    assert.equal(plan.body.consent.activation.state,'active');
+    assert.equal(plan.body.capabilities.heavyTaskBudget.supported,true);
+    const count=registrations.length,again=response();await handler({user:admin,body:{version:TERMS_VERSION,accepted:true}},again);
+    assert.equal(again.body.activation.state,'active');assert.equal(registrations.length,count);
+    assert.equal(new Set(registrations).size,registrations.length);
+    const other=response();await handlers.get('GET /plan')({user:f.user('b')},other);
+    assert.equal(other.body.consent.accepted,false);assert.ok(Object.values(other.body.providers).every(value=>value==='native'));
+    const compression=response();await handlers.get('GET /compression')({user:admin},compression);
+    assert.equal(compression.body.supported,false);assert.equal(compression.body.requiresRestart,true);
     await copied.exit();
     const restarted=await routes(f.root,copied.init), current=response();
     await restarted.handlers.get('GET /consent')({user:admin},current);
     assert.equal(current.body.accepted,true);assert.equal(current.body.activation.state,'active');
     assert.equal(restarted.handlers.has('GET /compression'),true);
+});
+
+test('preinstalled loaded hooks remain dormant until consent and then activate without a second server start', async t => {
+    const f=await fixture(t),plugin=await installable(f);
+    await fs.symlink(path.resolve('node_modules'),path.join(f.root,'node_modules'));
+    await f.put('src/server-main.js',"import { serverDirectory } from './server-directory.js';\napp.use(compression());");
+    const prepared=spawnSync(process.execPath,[path.join(plugin,'tools/prepare-startup.js'),f.root],{encoding:'utf8'});
+    assert.equal(prepared.status,0,prepared.stderr);
+    const previous=globalThis.__tavernSprintCompression;
+    f.cleanup(()=>{if(previous===undefined)delete globalThis.__tavernSprintCompression;else globalThis.__tavernSprintCompression=previous;});
+    const source=await fs.readFile(path.join(f.root,'src/server-main.js'),'utf8');
+    let nativeCalls=0,requestHandler;
+    new Function('serverDirectory','app','compression',source.replace(/^import .*;$/m,''))(f.root,{use:fn=>{requestHandler=fn;}},()=>()=>{nativeCalls++;});
+    requestHandler({}, {}, ()=>{});assert.equal(nativeCalls,1);assert.equal(globalThis.__tavernSprintCompression.handle,null);
+    const {acquireUpdateLock}=await import('../server/update-lock.js');
+    const bootstrapLease=acquireUpdateLock(f.root);bootstrapLease.record('runtime.json');f.cleanup(()=>bootstrapLease.release());
+    const copied=await import(new URL(`file://${plugin}/server/index.js`));f.cleanup(()=>copied.exit());
+    const {handlers}=await routes(f.root,copied.init),admin={...f.user('a'),profile:{admin:true}};
+    assert.equal(globalThis.__tavernSprintCompression.handle,null);
+    const declined=response();await handlers.get('POST /consent/deployment')({user:admin,body:{version:TERMS_VERSION,accepted:false}},declined);
+    assert.equal(declined.code,400);assert.equal(globalThis.__tavernSprintCompression.handle,null);
+    const deployed=response();await handlers.get('POST /consent/deployment')({user:admin,body:{version:TERMS_VERSION,accepted:true}},deployed);
+    assert.equal(deployed.body.activation.state,'active');assert.equal(deployed.body.activation.requiresRestart,false);
+    const confirmed=response();await handlers.get('POST /consent')({user:admin,body:{version:TERMS_VERSION,accepted:true}},confirmed);
+    const compression=response();await handlers.get('GET /compression')({user:admin},compression);
+    assert.equal(compression.body.supported,true);assert.equal(compression.body.requiresRestart,false);
+    const saved=response();await handlers.get('POST /compression')({user:admin,body:{mode:'gzip',gzipLevel:6,brotliQuality:4}},saved);
+    assert.equal(saved.body.active.mode,'gzip');
+    assert.equal(typeof globalThis.__tavernSprintCompression.handle,'function');
+    await copied.exit();assert.throws(()=>acquireUpdateLock(f.root),{code:'UPDATE_LOCK_BUSY'});
 });
 
 test('web deployment persistence failure leaves sources native and preparation failure remains retryable', async t => {
@@ -156,16 +221,21 @@ test('web deployment persistence failure leaves sources native and preparation f
     assert.equal(restarted.handlers.has('GET /compression'),false);
 });
 
-for (const entry of ['init', 'prepare']) test(`${entry} retires only exact legacy macro adapters before deployment consent`, async t => {
+for (const entry of ['init', 'prepare']) test(`${entry} leaves legacy macros on native behavior before deployment consent`, async t => {
     const f=await fixture(t), legacy=JSON.parse(await fs.readFile(new URL('./fixtures/macro-text-legacy.json',import.meta.url),'utf8'));
     for (const patch of legacy) await f.put(patch.file,patch.replacement+'\n// unrelated host change\n');
+    const plugin=entry==='prepare' ? await installable(f) : null;
     let handlers;
     if (entry==='init') ({handlers}=await routes(f.root));
     else {
-        const result=spawnSync(process.execPath,[path.resolve('tools/prepare-startup.js'),f.root],{input:'no\n',encoding:'utf8'});
+        const result=spawnSync(process.execPath,[path.join(plugin,'tools/prepare-startup.js'),f.root],{input:'no\n',encoding:'utf8'});
         assert.equal(result.status,0);assert.equal(JSON.parse(result.stdout).consentRequired,true);
     }
-    for (const patch of legacy) assert.equal(await fs.readFile(path.join(f.root,patch.file),'utf8'),patch.original+'\n// unrelated host change\n');
+    for (const patch of legacy) {
+        const source=await fs.readFile(path.join(f.root,patch.file),'utf8');
+        if(entry==='init')assert.equal(source,patch.original+'\n// unrelated host change\n');
+        else {assert.match(source,/__tavernSprintConsentAccepted/);assert.ok(source.endsWith('// unrelated host change\n'));}
+    }
     const engine=await fs.readFile(path.join(f.root,legacy[1].file),'utf8');
     let trim;new Function(engine).call({addPostProcessor(value){trim=value;}});
     assert.throws(()=>trim('\n'.repeat(8*1024*1024)),RangeError);
@@ -201,12 +271,48 @@ for (const prepared of [undefined,'true',1,null]) test(`deployment receipt with 
 test('unconfirmed startup and preparation leave consent-aware macro adapters unchanged', async t => {
     const f=await fixture(t), legacy=JSON.parse(await fs.readFile(new URL('./fixtures/macro-text-legacy.json',import.meta.url),'utf8'));
     for (const patch of legacy) await f.put(patch.file,patch.original);
+    const plugin=await installable(f);
     const {installMacroTextPatch}=await import('../server/macro-text-patch.js');
     await installMacroTextPatch(f.root);
     const files=[...legacy.map(patch=>patch.file),'.tavern-sprint-macro-text-patch.json'];
     const before=await Promise.all(files.map(file=>fs.readFile(path.join(f.root,file),'utf8')));
     await routes(f.root);
-    const result=spawnSync(process.execPath,[path.resolve('tools/prepare-startup.js'),f.root],{encoding:'utf8'});
+    const result=spawnSync(process.execPath,[path.join(plugin,'tools/prepare-startup.js'),f.root],{encoding:'utf8'});
     assert.equal(result.status,0);
     for(const [index,file] of files.entries())assert.equal(await fs.readFile(path.join(f.root,file),'utf8'),before[index]);
+});
+
+test('published runner lease remains valid across managed upgrade into the prepared startup path', async t => {
+    const f=await fixture(t),plugin=await installable(f);
+    const cli=spawnSync(process.execPath,[path.join(plugin,'tools/prepare-startup.js'),f.root],{encoding:'utf8'});
+    assert.equal(cli.status,0,cli.stderr);
+    const {acceptDeployment}=await import('../server/consent.js');await acceptDeployment(f.root,TERMS_VERSION);
+    await fs.copyFile(new URL('./fixtures/update-lock-0.1.16.js',import.meta.url),path.join(plugin,'server/published-lock.js'));
+    const published=await import(new URL(`file://${plugin}/server/published-lock.js`));
+    const lease=published.acquireUpdateLock(f.root);lease.record('runtime.json');f.cleanup(()=>lease.release());
+    const {hasRuntimeUpdateLease,acquireUpdateLock}=await import('../server/update-lock.js');
+    assert.equal(hasRuntimeUpdateLease(f.root),false);
+    const copied=await import(new URL(`file://${plugin}/server/index.js`));f.cleanup(()=>copied.exit());
+    const {handlers}=await routes(f.root,copied.init),state=response();
+    await handlers.get('GET /consent')({user:f.user('a')},state);
+    assert.equal(state.body.activation.state,'active');
+    assert.throws(()=>acquireUpdateLock(f.root),{code:'UPDATE_LOCK_BUSY'});
+    await copied.exit();assert.throws(()=>acquireUpdateLock(f.root),{code:'UPDATE_LOCK_BUSY'});
+});
+
+test('failed runtime attachment releases owned resources and can retry after the conflict is removed', async t => {
+    const f=await fixture(t),plugin=await installable(f);
+    const copied=await import(new URL(`file://${plugin}/server/index.js`));f.cleanup(()=>copied.exit());
+    const {handlers}=await routes(f.root,copied.init),admin={...f.user('a'),profile:{admin:true}};
+    const hook=Symbol.for('tavern-sprint.chat-line-index'),foreign=()=>{},previous=globalThis[hook];
+    f.cleanup(()=>{if(previous===undefined)delete globalThis[hook];else globalThis[hook]=previous;});
+    globalThis[hook]=foreign;
+    const rejected=response();await handlers.get('POST /consent/deployment')({user:admin,body:{version:TERMS_VERSION,accepted:true}},rejected);
+    assert.equal(rejected.body.activation.state,'failed');assert.equal(globalThis[hook],foreign);
+    assert.equal(handlers.has('GET /compression'),false);
+    const {acquireUpdateLock}=await import('../server/update-lock.js');
+    const available=acquireUpdateLock(f.root);available.release();
+    delete globalThis[hook];
+    const retried=response();await handlers.get('POST /consent/deployment')({user:admin,body:{version:TERMS_VERSION,accepted:true}},retried);
+    assert.equal(retried.body.activation.state,'active');assert.equal(handlers.has('GET /compression'),true);
 });

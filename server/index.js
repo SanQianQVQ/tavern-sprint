@@ -1,3 +1,5 @@
+import { acquireUpdateLock, hasRuntimeUpdateLease } from './update-lock.js';
+import { ensureUpdateDirectory } from './update-common.js';
 import { prepareStartup } from './prepare-startup.js';
 import { createConsentService, deploymentAccepted, deploymentPrepared, nativeConfig } from './consent.js';
 import { installChatRenderPatch, removeChatRenderPatch, chatRenderPatchStatus, normalizeChatRenderPatch, CHAT_RENDER_PATCH_FILES } from './chat-render-patch.js';
@@ -52,7 +54,8 @@ export { installPatch, removePatch };
 export const info = {id:'tavern-sprint', name:'TavernSprint', description:'酒馆性能优化'};
 let activeService;
 let activeUpdates;
-const PLUGIN_VERSION = '0.1.16';
+let ownedRuntimeLease;
+const PLUGIN_VERSION = '0.1.17';
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const assetNames = ['frontend/i18n.js', ...['en','zh-CN','zh-TW','hi','es','ar','fr','bn','pt','id','ur','ru'].map(locale => `frontend/locales/${locale}.json`), 'frontend/workbench.js','frontend/cache-panel.js','frontend/cdn-panel.js','frontend/diagnostics.js','frontend/cache-manager.js','frontend/cache-policy.js','frontend/mvu-preload.js','shared/cdn.js','frontend/cache-capabilities.js','frontend/asset-cache.js','frontend/resource-provenance.js','frontend/private-data.js','frontend/private-store.js','frontend/early.js','frontend/startup-parallel.js','frontend/runtime.js','frontend/transport.js','frontend/config.js','frontend/startup.js','frontend/character-catalog.js','frontend/character-background.js','frontend/character-search.js','frontend/entity-catalog.js','frontend/preset-catalog.js','frontend/quick-reply-catalog.js','frontend/baibai-sortable-cleanup.js','shared/features.js'];
 function badRequest(message) { return Object.assign(new Error(message), {status:400}); }
@@ -377,9 +380,10 @@ export async function init(router) {
     const consent = createConsentService(root);
     const deployed = await deploymentAccepted(root);
     const prepared = await deploymentPrepared(root);
-    const service = deployed && prepared ? await createService(root) : null;
-    let activation = {state:service ? 'active' : deployed ? 'failed' : 'awaiting-consent', requiresRestart:false};
-    if (!service) {
+    const startPreparedService = deployed && prepared;
+    let service = null;
+    let activation = {state:deployed ? 'failed' : 'awaiting-consent', requiresRestart:false};
+    if (!startPreparedService) {
         try { await retireLegacyMacroTextPatch(root); }
         catch (error) { activation.reason = error.message; }
     }
@@ -417,24 +421,24 @@ export async function init(router) {
         preparation ||= (async () => {
             await consent.acceptForDeployment(req.user, req.body);
             try {
+                await ensureUpdateDirectory(root);
+                if (!hasRuntimeUpdateLease(root)) {
+                    ownedRuntimeLease = acquireUpdateLock(root);
+                    ownedRuntimeLease.record('runtime.json');
+                }
                 const outcomes = await prepareStartup(root);
                 if (!outcomes.prepared) {
                     const failures = Object.values(outcomes).filter(value => value && typeof value === 'object' && (value.failureKind === 'error' || value === outcomes.updates && !value.supported));
                     activation = {state:'failed', requiresRestart:false, reason:failures.map(value => value.reason).filter(Boolean).join('; ') || 'DEPLOYMENT_PREPARATION_FAILED'};
                     return;
                 }
-                activation = {state:'restart-required', requiresRestart:true};
+                await startService();
             } catch (error) { activation = {state:'failed', requiresRestart:false, reason:error.code || error.message}; }
+            finally { if (!service) { ownedRuntimeLease?.release(); ownedRuntimeLease = null; } }
         })();
         try { await preparation; } finally { preparation = null; }
         res.json(await consentStatus(req.user));
     }));
-    if (service) {
-        service.chatRegistry.attach();
-        service.pngRegistry.attach();
-        service.characterReads.attach();
-        activeService = service;
-    }
     router.get('/config', route(async (req,res) => res.json(service ? {...await service.getConfig(req.user), consent:await consentStatus(req.user)} : nativeConfig(await consentStatus(req.user)))));
     router.get('/plan', route(async (req,res) => res.json(service ? {...await service.plan(req.user), consent:await consentStatus(req.user)} : nativeConfig(await consentStatus(req.user)))));
     for (const phase of ['core', 'extensions']) router.get(`/plan/${phase}`, route(async (req,res) => res.json(service ? {...await service.plan(req.user,phase), consent:await consentStatus(req.user)} : nativeConfig(await consentStatus(req.user)))));
@@ -444,108 +448,129 @@ export async function init(router) {
         const config = await service.getConfig(req.user);
         res.json({...await service.staticAssets.plan(req.user,config.providers), consent:current});
     }));
-    router.use(async (req,res,next) => {
-        try { await consent.requireAccepted(req.user); if (!service) return res.status(503).json({code:'DEPLOYMENT_RESTART_REQUIRED'}); next(); }
-        catch (error) { res.status(error.status || 500).json({code:error.code || 'CONSENT_CHECK_FAILED'}); }
-    });
-    if (!service) return;
-    activeUpdates = await createUpdateService(process.cwd());
-    mountUpdateRoutes(router, activeUpdates);
-    mountCdnRoutes(router, service.cdn);
-    activeUpdates.start();
-    mountPrivateDataRoutes(router,{service:service.privateData,getConfig:service.getConfig});
-    router.get('/compression',route(async(req,res)=>res.json(service.compression.status(req.user))));
-    router.post('/compression',route(async(req,res)=>res.json(await service.compression.save(req.user,req.body))));
-    router.get('/static-assets/read',route(async(req,res)=>{
-        const config=await service.getConfig(req.user),policy=service.compression.policy();
-        const asset=await service.staticAssets.read(req.user,config.providers,req.query,{acceptEncoding:req.headers['accept-encoding'],compressionMode:policy.mode,gzipLevel:policy.gzipLevel});
-        res.type(asset.type);res.set('Vary','Accept-Encoding');
-        if(asset.encoding)res.set('Content-Encoding',asset.encoding);
-        res.set('Content-Length',String(asset.body.length));res.send(asset.body);
-    }));
-    router.get('/status',route(async (_req,res) => res.json(await service.status())));
-    router.post('/config',route(async (req,res) => res.json({...await service.saveConfig(req.user,req.body), consent:await consentStatus(req.user)})));
+    // Legacy source adapters may call these reads before consent; preserve native reads.
     router.post('/world-names',route(async(req,res)=>{
-        const config=await service.getConfig(req.user);
+        const config=service ? await service.getConfig(req.user) : nativeConfig(await consentStatus(req.user));
         if(config.providers.worldNames!=='tavern' || !config.capabilities.worldNames.supported) return res.redirect(307,'/api/settings/get');
         return res.json(await readWorldNames(req.user));
     }));
     router.post('/quick-replies',route(async (req,res) => {
-        const {providers} = await service.getConfig(req.user);
+        const {providers} = service ? await service.getConfig(req.user) : nativeConfig(await consentStatus(req.user));
         if (providers.quickReplyRead !== 'tavern') return res.redirect(307,'/api/settings/get');
         return res.json(await service.quickReplies(req.user));
     }));
-    for(const kind of ['settings','characters','quick-replies']) router.post(`/startup/${kind}`,route(async(req,res)=>{
-        const config=await service.getConfig(req.user);
-        const feature=kind==='characters'?'characterStreaming':'settingsStreaming';
-        if(config.providers[feature]!=='tavern' || !config.capabilities[feature]?.supported || (kind==='quick-replies' && config.providers.quickReplyRead!=='tavern')) return res.redirect(307,kind==='characters'?'/api/characters/all':'/api/settings/get');
-        res.type(FRAME_CONTENT_TYPE);
-        if(kind==='settings')return writeFrames(res,settingsFrames(req.user,service.startupAdapters.settingsFlags));
-        return writeFrames(res,kind==='characters'?characterFrames(req,service.startupAdapters.charactersModule):quickReplyFrames(req.user));
-    }));
-    router.post('/startup/settings-lazy',route(async(req,res)=>{
-        const config = await service.getConfig(req.user);
-        if (config.providers.presetLazy !== 'tavern' || !config.capabilities.presetLazy.supported) return res.status(503).json({code:'PRESET_LAZY_DISABLED'});
-        res.type(FRAME_CONTENT_TYPE);
-        return writeFrames(res, settingsFrames(req.user, service.startupAdapters.settingsFlags, {omitPresetCollections:true}));
-    }));
-    for (const collection of Object.keys(ENTITY_COLLECTIONS)) {
-        const feature = collection === 'quickreplies' ? 'quickReplyLazy' : 'presetLazy';
-        const entityRoute = action => route(async(req,res)=>{
-            const config = await service.getConfig(req.user);
-            if (config.providers[feature] !== 'tavern' || !config.capabilities[feature].supported) return res.status(503).json({code:'ENTITY_CATALOG_DISABLED'});
-            return action(await service.entityCatalog(req.user, collection), req, res);
-        });
-        router.get(`/catalog/entities/${collection}/status`,entityRoute(async(catalog,_req,res)=>res.json(await catalog.status())));
-        router.post(`/catalog/entities/${collection}/query`,entityRoute(async(catalog,req,res)=>{
-            const result = await catalog.query(req.body);
-            return res.status(result.status).json(result.body);
+    router.use(async (req,res,next) => {
+        try { await consent.requireAccepted(req.user); if (!service) return res.status(503).json({code:'DEPLOYMENT_RESTART_REQUIRED'}); next(); }
+        catch (error) { res.status(error.status || 500).json({code:error.code || 'CONSENT_CHECK_FAILED'}); }
+    });
+    if (startPreparedService) await startService();
+    async function startService() {
+        // Normal startup retains the external bootstrap lease, including published
+        // runners without the in-process registry. Live activation acquires above.
+        let nextService, updates;
+        try {
+            nextService = await createService(root);
+            updates = await createUpdateService(root);
+            nextService.chatRegistry.attach();
+            nextService.pngRegistry.attach();
+            nextService.characterReads.attach();
+        } catch (error) {
+            await updates?.dispose();
+            await nextService?.dispose();
+            ownedRuntimeLease?.release(); ownedRuntimeLease = null;
+            throw error;
+        }
+        service = nextService;
+        activeService = service;
+        activeUpdates = updates;
+        mountUpdateRoutes(router, activeUpdates);
+        mountCdnRoutes(router, service.cdn);
+        activeUpdates.start();
+        mountPrivateDataRoutes(router,{service:service.privateData,getConfig:service.getConfig});
+        router.get('/compression',route(async(req,res)=>res.json(service.compression.status(req.user))));
+        router.post('/compression',route(async(req,res)=>res.json(await service.compression.save(req.user,req.body))));
+        router.get('/static-assets/read',route(async(req,res)=>{
+            const config=await service.getConfig(req.user),policy=service.compression.policy();
+            const asset=await service.staticAssets.read(req.user,config.providers,req.query,{acceptEncoding:req.headers['accept-encoding'],compressionMode:policy.mode,gzipLevel:policy.gzipLevel});
+            res.type(asset.type);res.set('Vary','Accept-Encoding');
+            if(asset.encoding)res.set('Content-Encoding',asset.encoding);
+            res.set('Content-Length',String(asset.body.length));res.send(asset.body);
         }));
-        router.post(`/catalog/entities/${collection}/get`,entityRoute(async(catalog,req,res)=>{
+        router.get('/status',route(async (_req,res) => res.json(await service.status())));
+        router.post('/config',route(async (req,res) => res.json({...await service.saveConfig(req.user,req.body), consent:await consentStatus(req.user)})));
+        for(const kind of ['settings','characters','quick-replies']) router.post(`/startup/${kind}`,route(async(req,res)=>{
+            const config=await service.getConfig(req.user);
+            const feature=kind==='characters'?'characterStreaming':'settingsStreaming';
+            if(config.providers[feature]!=='tavern' || !config.capabilities[feature]?.supported || (kind==='quick-replies' && config.providers.quickReplyRead!=='tavern')) return res.redirect(307,kind==='characters'?'/api/characters/all':'/api/settings/get');
+            res.type(FRAME_CONTENT_TYPE);
+            if(kind==='settings')return writeFrames(res,settingsFrames(req.user,service.startupAdapters.settingsFlags));
+            return writeFrames(res,kind==='characters'?characterFrames(req,service.startupAdapters.charactersModule):quickReplyFrames(req.user));
+        }));
+        router.post('/startup/settings-lazy',route(async(req,res)=>{
+            const config = await service.getConfig(req.user);
+            if (config.providers.presetLazy !== 'tavern' || !config.capabilities.presetLazy.supported) return res.status(503).json({code:'PRESET_LAZY_DISABLED'});
+            res.type(FRAME_CONTENT_TYPE);
+            return writeFrames(res, settingsFrames(req.user, service.startupAdapters.settingsFlags, {omitPresetCollections:true}));
+        }));
+        for (const collection of Object.keys(ENTITY_COLLECTIONS)) {
+            const feature = collection === 'quickreplies' ? 'quickReplyLazy' : 'presetLazy';
+            const entityRoute = action => route(async(req,res)=>{
+                const config = await service.getConfig(req.user);
+                if (config.providers[feature] !== 'tavern' || !config.capabilities[feature].supported) return res.status(503).json({code:'ENTITY_CATALOG_DISABLED'});
+                return action(await service.entityCatalog(req.user, collection), req, res);
+            });
+            router.get(`/catalog/entities/${collection}/status`,entityRoute(async(catalog,_req,res)=>res.json(await catalog.status())));
+            router.post(`/catalog/entities/${collection}/query`,entityRoute(async(catalog,req,res)=>{
+                const result = await catalog.query(req.body);
+                return res.status(result.status).json(result.body);
+            }));
+            router.post(`/catalog/entities/${collection}/get`,entityRoute(async(catalog,req,res)=>{
+                const controller = new AbortController();
+                const onClose = () => { if (!res.writableEnded) controller.abort(); };
+                const onAbort = () => controller.abort();
+                res.once('close', onClose);
+                req.once?.('aborted', onAbort);
+                try {
+                    if (req.aborted || res.destroyed) controller.abort();
+                    const payload = await catalog.get(req.body, {signal:controller.signal});
+                    if (!res.destroyed) return res.json(payload);
+                } finally { res.off('close', onClose); req.off?.('aborted', onAbort); }
+            }));
+        }
+        const catalogRoute = (action, {background = false} = {}) => route(async(req,res)=>{
+            const config=await service.getConfig(req.user);
+            if(config.providers.characterCatalog!=='tavern' || !config.capabilities.characterCatalog.supported
+                || (background && config.capabilities.characterCatalog.background !== true)) return res.status(503).json({code:'CATALOG_DISABLED'});
+            return action(await service.catalog(req.user),req,res,config);
+        });
+        router.get('/catalog/characters/status',catalogRoute(async(catalog,_req,res)=>res.json(await catalog.status())));
+        router.post('/catalog/characters/bootstrap',catalogRoute(async(catalog,req,res)=>res.json(await catalog.bootstrap(req.body)),{background:true}));
+        router.post('/catalog/characters/query',catalogRoute(async(catalog,req,res)=>{
+            const result=await catalog.query(req.body);return res.status(result.status).json(result.body);
+        }));
+        router.post('/catalog/characters/search',catalogRoute(async(catalog,req,res)=>{
+            const controller=new AbortController();
+            const onClose=()=>{if(!res.writableEnded)controller.abort();};
+            res.once('close',onClose);
+            try{
+                if(req.aborted || res.destroyed)controller.abort();
+                const result=await service.search(catalog,req.body,{signal:controller.signal});
+                if(!res.destroyed)return res.status(result.status).json(result.body);
+            }finally{res.off('close',onClose);}
+        }));
+        router.post('/catalog/characters/get',catalogRoute(async(catalog,req,res,config)=>{
+            if (config.providers.characterWorker !== 'tavern') return res.json(await catalog.get(req.body?.id));
             const controller = new AbortController();
             const onClose = () => { if (!res.writableEnded) controller.abort(); };
-            const onAbort = () => controller.abort();
             res.once('close', onClose);
-            req.once?.('aborted', onAbort);
             try {
                 if (req.aborted || res.destroyed) controller.abort();
-                const payload = await catalog.get(req.body, {signal:controller.signal});
-                if (!res.destroyed) return res.json(payload);
-            } finally { res.off('close', onClose); req.off?.('aborted', onAbort); }
+                const body = await catalog.getSerialized(req.body?.id, {signal:controller.signal});
+                if (!res.destroyed) return res.type('application/json').send(body);
+            } finally { res.off('close', onClose); }
         }));
+        activation = {state:'active', requiresRestart:false};
     }
-    const catalogRoute = (action, {background = false} = {}) => route(async(req,res)=>{
-        const config=await service.getConfig(req.user);
-        if(config.providers.characterCatalog!=='tavern' || !config.capabilities.characterCatalog.supported
-            || (background && config.capabilities.characterCatalog.background !== true)) return res.status(503).json({code:'CATALOG_DISABLED'});
-        return action(await service.catalog(req.user),req,res,config);
-    });
-    router.get('/catalog/characters/status',catalogRoute(async(catalog,_req,res)=>res.json(await catalog.status())));
-    router.post('/catalog/characters/bootstrap',catalogRoute(async(catalog,req,res)=>res.json(await catalog.bootstrap(req.body)),{background:true}));
-    router.post('/catalog/characters/query',catalogRoute(async(catalog,req,res)=>{
-        const result=await catalog.query(req.body);return res.status(result.status).json(result.body);
-    }));
-    router.post('/catalog/characters/search',catalogRoute(async(catalog,req,res)=>{
-        const controller=new AbortController();
-        const onClose=()=>{if(!res.writableEnded)controller.abort();};
-        res.once('close',onClose);
-        try{
-            if(req.aborted || res.destroyed)controller.abort();
-            const result=await service.search(catalog,req.body,{signal:controller.signal});
-            if(!res.destroyed)return res.status(result.status).json(result.body);
-        }finally{res.off('close',onClose);}
-    }));
-    router.post('/catalog/characters/get',catalogRoute(async(catalog,req,res,config)=>{
-        if (config.providers.characterWorker !== 'tavern') return res.json(await catalog.get(req.body?.id));
-        const controller = new AbortController();
-        const onClose = () => { if (!res.writableEnded) controller.abort(); };
-        res.once('close', onClose);
-        try {
-            if (req.aborted || res.destroyed) controller.abort();
-            const body = await catalog.getSerialized(req.body?.id, {signal:controller.signal});
-            if (!res.destroyed) return res.type('application/json').send(body);
-        } finally { res.off('close', onClose); }
-    }));
 }
 
-export async function exit() { await activeUpdates?.dispose();activeUpdates=null;await activeService?.dispose();activeService=null; }
+export async function exit() { await activeUpdates?.dispose();activeUpdates=null;await activeService?.dispose();activeService=null;ownedRuntimeLease?.release();ownedRuntimeLease=null; }
