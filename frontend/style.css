@@ -26,6 +26,9 @@
 }
 #tavern-sprint-settings[data-surface="light"] { --ts-success:#187047; --ts-error:#b72c39; --ts-info:#206bc1; --ts-warning:#885b04; }
 #tavern-sprint-settings [hidden] { display:none !important; }
+#tavern-sprint-settings .inline-drawer-header { padding-inline:.4rem; gap:.6rem; }
+#tavern-sprint-settings .inline-drawer-header>b { min-width:0; overflow-wrap:anywhere; }
+#tavern-sprint-settings .inline-drawer-icon { flex-shrink:0; }
 #tavern-sprint-settings .ts-content { padding:1rem .4rem .2rem; background:var(--ts-surface); color:var(--ts-ink); }
 #tavern-sprint-settings :is(button,select,input,textarea,summary,a):focus-visible { outline:2px solid var(--ts-accent); outline-offset:3px; }
 #tavern-sprint-settings :is(input:not([type="checkbox"]),select,textarea) { color:var(--ts-ink); background:var(--ts-raised); border:1px solid var(--ts-line); border-radius:5px; padding:.45rem .55rem; min-width:0; max-width:100%; margin:0; font:inherit; font-size:.85em; box-sizing:border-box; }
