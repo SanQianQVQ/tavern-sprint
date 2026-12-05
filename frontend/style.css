@@ -194,6 +194,7 @@
 .ts-consent-dialog [hidden] { display:none !important; }
 .ts-consent-dialog :focus-visible { outline:2px solid currentColor; outline-offset:3px; }
 .ts-consent-status { font-weight:600; }
+.ts-consent-reason { max-height:min(8rem,20dvh); overflow:auto; white-space:pre-wrap; }
 #tavern-sprint-consent { padding:.5rem; }
 @media (max-width:480px) { .ts-consent-dialog { padding:1rem; } .ts-consent-dialog footer .menu_button { flex:1 1 100%; } }
 

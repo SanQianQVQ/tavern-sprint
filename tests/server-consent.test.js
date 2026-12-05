@@ -316,3 +316,33 @@ test('failed runtime attachment releases owned resources and can retry after the
     const retried=response();await handlers.get('POST /consent/deployment')({user:admin,body:{version:TERMS_VERSION,accepted:true}},retried);
     assert.equal(retried.body.activation.state,'active');assert.equal(handlers.has('GET /compression'),true);
 });
+
+for (const recovery of ['restart', 'offline-prepare']) test(`consent blocked by a published runner lease recovers via ${recovery} without another acknowledgment`, async t => {
+    const f=await fixture(t),plugin=await installable(f);
+    const cli=spawnSync(process.execPath,[path.join(plugin,'tools/prepare-startup.js'),f.root],{encoding:'utf8'});
+    assert.equal(cli.status,0,cli.stderr);
+    await fs.copyFile(new URL('./fixtures/update-lock-0.1.16.js',import.meta.url),path.join(plugin,'server/published-lock.js'));
+    const published=await import(new URL(`file://${plugin}/server/published-lock.js`));
+    const oldLease=published.acquireUpdateLock(f.root);oldLease.record('runtime.json');f.cleanup(()=>oldLease.release());
+    const copied=await import(new URL(`file://${plugin}/server/index.js`));f.cleanup(()=>copied.exit());
+    const admin={...f.user('a'),profile:{admin:true}},first=await routes(f.root,copied.init);
+    const rejected=response();await first.handlers.get('POST /consent/deployment')({user:admin,body:{version:TERMS_VERSION,accepted:true}},rejected);
+    assert.equal(rejected.body.activation.state,'failed');assert.match(rejected.body.activation.reason,/UPDATE_LOCK_BUSY/);
+    const personal=response();await first.handlers.get('POST /consent')({user:admin,body:{version:TERMS_VERSION,accepted:true}},personal);
+    assert.equal(personal.body.accepted,true);
+    const receipt=await fs.readFile(path.join(f.root,'.tavern-sprint-consent.json'),'utf8');
+    const account=await fs.readFile(path.join(f.root,'a/tavern-sprint-consent.json'),'utf8');
+    assert.equal(first.handlers.has('GET /compression'),false);
+    await copied.exit();oldLease.release();
+    if (recovery === 'offline-prepare') {
+        const prepared=spawnSync(process.execPath,[path.join(plugin,'tools/prepare-startup.js'),'.'],{cwd:f.root,encoding:'utf8'});
+        assert.equal(prepared.status,0,prepared.stderr);assert.equal(JSON.parse(prepared.stdout).prepared,true);
+    }
+    const {acquireUpdateLock}=await import('../server/update-lock.js');
+    const newLease=acquireUpdateLock(f.root);newLease.record('runtime.json');f.cleanup(()=>newLease.release());
+    const restarted=await routes(f.root,copied.init),state=response();await restarted.handlers.get('GET /consent')({user:admin},state);
+    assert.equal(state.body.activation.state,'active');assert.equal(state.body.accepted,true);
+    assert.equal(JSON.parse(await fs.readFile(path.join(f.root,'.tavern-sprint-consent.json'))).acceptedAt,JSON.parse(receipt).acceptedAt);
+    assert.equal(await fs.readFile(path.join(f.root,'a/tavern-sprint-consent.json'),'utf8'),account);
+    assert.throws(()=>acquireUpdateLock(f.root),{code:'UPDATE_LOCK_BUSY'});
+});
