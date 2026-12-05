@@ -767,5 +767,6 @@
   "待处理": "Pendiente",
   "缩略图": "Miniaturas",
   "缩略图本地缓存": "Caché local de miniaturas",
-  "按账号缓存已加载的角色、Persona 和背景缩略图；可设置期限、手动清理，本站换图后自动失效。": "Guarda por cuenta las miniaturas cargadas de personajes, personas y fondos. Permite ajustar la duración y borrarlas; los cambios de imagen en este sitio invalidan la caché."
+  "按账号缓存已加载的角色、Persona 和背景缩略图；可设置期限、手动清理，本站换图后自动失效。": "Guarda por cuenta las miniaturas cargadas de personajes, personas y fondos. Permite ajustar la duración y borrarlas; los cambios de imagen en este sitio invalidan la caché.",
+  "预热失败": "Falló la precarga"
 }
