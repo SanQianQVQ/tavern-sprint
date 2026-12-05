@@ -103,6 +103,9 @@ test('narrow-panel tab rules wrap navigation instead of hiding pages in horizont
         const header = [...document.styleSheets[0].cssRules].find(rule => rule.selectorText === selector);
         assert.equal(header.style.getPropertyValue('flex-wrap'), 'wrap');
     }
+    const title = [...document.styleSheets[0].cssRules].find(rule => rule.selectorText === '#tavern-sprint-settings .inline-drawer-header>b').style;
+    assert.equal(title.getPropertyValue('min-width'), '0');
+    assert.equal(title.getPropertyValue('overflow-wrap'), 'anywhere');
     const narrow = [...document.styleSheets[0].cssRules].find(rule => rule.conditionText === 'tavern-sprint (max-width:759px)');
     const rules = [...narrow.cssRules];
     const tabs = rules.find(rule => rule.selectorText === '#tavern-sprint-settings .ts-tabs').style;
