@@ -765,5 +765,9 @@
   "本阶段 {0} 秒 · 累计 {1} 秒": "Esta etapa: {0} s · Total: {1} s",
   "本次显示 {0} 条 · 历史共 {1} 条": "Esta visualização: {0} mensagens · Histórico completo: {1}",
   "待处理": "Pendente",
-  "预热失败": "Falha no pré-carregamento"
+  "预热失败": "Falha no pré-carregamento",
+  "加载成功 · 本次用时 {0} 秒": "Carregamento concluído · Tempo: {0} s",
+  "界面设置": "Configurações da interface",
+  "运行详情已更新": "Detalhes de execução atualizados",
+  "运行详情刷新失败，请重试": "Não foi possível atualizar os detalhes de execução. Tente novamente."
 }

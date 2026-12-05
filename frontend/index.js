@@ -68,10 +68,6 @@ panel.innerHTML = `<div class="inline-drawer"><div class="inline-drawer-toggle i
     <div class="ts-overview"><b>TavernSprint</b><span class="ts-status" role="status"></span><button type="button" class="menu_button ts-refresh-status" title="重新检测服务器连接">检测连接</button></div>
     <div class="ts-versions"><span class="ts-version-pair"><span>前端版本</span><bdi class="ts-frontend-version"></bdi></span><span class="ts-version-pair"><span>服务端版本</span><bdi class="ts-server-version"></bdi></span></div>
     <p class="ts-connection-help ts-note" hidden></p><p class="ts-restart" hidden></p>
-    <div class="ts-preferences"><div class="ts-language-row"><label for="ts-language">插件语言</label><select id="ts-language" class="text_pole"></select></div><div class="ts-language-row"><label for="ts-theme">界面主题</label><select id="ts-theme" class="text_pole"></select></div></div>
-    <p class="ts-note ts-language-help" role="status"></p><p class="ts-note ts-theme-help" role="status"></p>
-    <div class="ts-chat-progress-preference"><label for="ts-chat-progress-style">角色切换进度</label><select id="ts-chat-progress-style" class="text_pole"></select></div>
-    <p class="ts-note">启用聊天历史分批加载后生效。即时切换，仅保存在当前浏览器。</p><p class="ts-note ts-chat-progress-feedback" role="status"></p>
     <div class="ts-tabs" role="tablist" aria-label="TavernSprint 设置分区">
       <button type="button" id="ts-tab-performance" role="tab" aria-selected="true" aria-controls="ts-panel-performance" tabindex="0"><i class="fa-solid fa-gauge-high" aria-hidden="true"></i> 性能优化</button>
       <button type="button" id="ts-tab-cache" role="tab" aria-selected="false" aria-controls="ts-panel-cache" tabindex="-1"><i class="fa-solid fa-hard-drive" aria-hidden="true"></i> 缓存管理</button>
@@ -86,7 +82,13 @@ panel.innerHTML = `<div class="inline-drawer"><div class="inline-drawer-toggle i
       <p class="ts-note">默认 gzip 6、Brotli 4。高等级会增加服务器 CPU 开销。由管理员统一设置，保存后用于新请求；首次安装压缩入口需重启服务器。CDN 可能独立重新压缩，关闭源站压缩不会关闭 CDN 压缩。</p>
     </section></div></section>
     <section id="ts-panel-cache" role="tabpanel" aria-labelledby="ts-tab-cache" hidden><section class="ts-flat-region"><h3 class="ts-flat-title ts-flat-only">缓存资源</h3><div class="ts-cache-inventory" id="ts-cache-resources"></div></section><section class="ts-flat-region ts-cache-settings-region"><h3 class="ts-flat-title ts-flat-only">缓存功能开关</h3><div class="ts-cache-features"></div></section><section class="ts-cdn ts-flat-region" id="ts-cache-cdn"><h3 class="ts-flat-title ts-flat-only">CDN 与公共资源</h3><div class="ts-cdn-content"></div></section></section>
-    <section id="ts-panel-maintenance" role="tabpanel" aria-labelledby="ts-tab-maintenance" hidden><section class="ts-updates">
+    <section id="ts-panel-maintenance" role="tabpanel" aria-labelledby="ts-tab-maintenance" hidden><section class="ts-interface-settings"><h3>界面设置</h3>
+      <div class="ts-layout-preference"><div><label for="ts-layout">界面布局</label><p class="ts-note">即时切换，仅保存在当前浏览器；不提交功能设置。</p></div><select id="ts-layout" class="text_pole"></select></div><p class="ts-layout-feedback ts-note" role="status"></p>
+    <div class="ts-preferences"><div class="ts-language-row"><label for="ts-language">插件语言</label><select id="ts-language" class="text_pole"></select></div><div class="ts-language-row"><label for="ts-theme">界面主题</label><select id="ts-theme" class="text_pole"></select></div></div>
+    <p class="ts-note ts-language-help" role="status"></p><p class="ts-note ts-theme-help" role="status"></p>
+    <div class="ts-chat-progress-preference"><label for="ts-chat-progress-style">角色切换进度</label><select id="ts-chat-progress-style" class="text_pole"></select></div>
+    <p class="ts-note">启用聊天历史分批加载后生效。即时切换，仅保存在当前浏览器。</p><p class="ts-note ts-chat-progress-feedback" role="status"></p>
+    </section><section class="ts-updates">
       <div class="ts-page-head"><h3 tabindex="-1">版本与更新</h3><button type="button" class="menu_button ts-check-update">检查更新</button></div>
       <div class="ts-update-summary"><div data-component="frontend"><strong class="ts-component-name">${iconMarkup('frontend')}<span>前端</span></strong><bdi class="ts-maintenance-frontend-version"></bdi><span class="ts-maintenance-frontend-state" role="status"></span></div><div data-component="server"><strong class="ts-component-name">${iconMarkup('server')}<span>服务端</span></strong><bdi class="ts-maintenance-server-version"></bdi><span class="ts-maintenance-server-state" role="status"></span></div></div>
       <p class="ts-update-status" role="status" aria-live="polite">尚未检查远端</p>
@@ -96,7 +98,7 @@ panel.innerHTML = `<div class="inline-drawer"><div class="inline-drawer-toggle i
       <label class="checkbox_label"><input type="checkbox" class="ts-update-check-enabled">自动检测更新</label>
       <label class="checkbox_label"><input type="checkbox" class="ts-update-auto-enabled">自动下载更新</label>
       </div><p class="ts-note">不会自动刷新页面或重启酒馆；关闭检测时也会关闭自动下载。</p></section>
-      <div class="ts-layout-preference"><div><label for="ts-layout">界面布局</label><p class="ts-note">即时切换，仅保存在当前浏览器；不提交功能设置。</p></div><select id="ts-layout" class="text_pole"></select></div><p class="ts-layout-feedback ts-note" role="status"></p>
+
     </section></section>
     <section id="ts-panel-runtime" role="tabpanel" aria-labelledby="ts-tab-runtime" hidden></section>
     <section id="ts-panel-about" role="tabpanel" aria-labelledby="ts-tab-about" hidden>
