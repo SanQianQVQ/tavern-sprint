@@ -35,3 +35,18 @@ test('chat reset runs before helper frame loading while script discovery keeps n
  try{events.emit('ready');await runtime.scan();events.emit('chat');assert.equal(runtime.snapshot().observation.loads.length,1);}
  finally{runtime.dispose();assert.equal(events.listenerCount('chat'),1);dom.window.close();}
 });
+
+test('worker evidence tolerates cross-context clock skew without inferring a cache hit',()=>{
+ const dom=new JSDOM('<body></body>',{url:'https://st.test/'});let callback,query;
+ dom.window.PerformanceObserver=class{constructor(fn){callback=fn;}observe(){}disconnect(){}};
+ dom.window.MessageChannel=class{constructor(){this.port1={close(){}};this.port2={close(){},reply:value=>this.port1.onmessage({data:value})};}};
+ Object.defineProperty(dom.window.navigator,'serviceWorker',{value:{controller:{scriptURL:'https://st.test/api/plugins/tavern-sprint/asset-worker.js',postMessage(message,ports){query=message;const workerStart=dom.window.performance.timeOrigin+start-3;ports[0].reply({load:workerStart>=message.after&&workerStart<=message.before?{url,source:'cache-storage',transferBytes:0}:null});}}}});
+ const tracker=observeMvuLoads({globals:dom.window,accepts:value=>value===url,warmedAt:()=>1,onChange(){}});
+ const start=dom.window.performance.now()+10;
+ try{
+  callback({getEntries:()=>[{name:url,initiatorType:'script',startTime:start,responseEnd:start+10,duration:10,workerStart:1}]});
+  assert.equal(tracker.snapshot().loads[0].source,'cache-storage');
+  assert.equal(tracker.snapshot().loads[0].transferBytes,0);
+  assert.ok(query.before-query.after<=210,'keep correlation bounded');
+ }finally{tracker.dispose();dom.window.close();}
+});

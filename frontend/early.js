@@ -71,7 +71,7 @@ export function startPreloading(document, fetchImpl = globalThis.fetch, { global
     });
     installExtensionInitApi({ globals, planPromise: rawPlan });
     const assetRuntime = rawPlan.then(async current => {
-        if (!ASSET_CACHE_FEATURES.some(name => current.providers[name] === 'tavern')) return null;
+        if (current.providers.mvuPreload !== 'tavern' && !ASSET_CACHE_FEATURES.some(name => current.providers[name] === 'tavern')) return null;
         // Bound the entire optional connection, including a stalled module import or
         // browser registration. Native startup and plan consumers never wait here.
         const abort = new AbortController();
@@ -154,6 +154,7 @@ export function startPreloading(document, fetchImpl = globalThis.fetch, { global
             && current.capabilities?.activeApiStatus?.supported === true;
         return current;
     });
+
     const preload = rawPlan.then(async current => {
         const preloadExtensions = current.providers.extensionPreload === 'tavern' && current.capabilities.extensionPreload.supported;
         const discoverExtensions = preloadExtensions || ['silencePreload','littleWhiteBoxPreload'].some(name => current.providers[name] === 'tavern');
