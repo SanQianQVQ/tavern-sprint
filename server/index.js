@@ -347,9 +347,9 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
         let extensions = [], styles = [];
         if (phase !== 'core' && current.capabilities.extensionPreload.supported && (providers.extensionPreload === 'tavern' || ['assetCache','silencePreload','littleWhiteBoxPreload','externalAssetCache'].some(name=>providers[name]==='tavern'))) {
             const settings = await readUserJson(user,'settings.json',{});
-            const {entries,allowed,styles:entryStyles=[]} = await extensionEntries(root,user,settings,current.baseline);
+            const {entries,allowed,styles:entryStyles=[],managementEntries=[]} = await extensionEntries(root,user,settings,current.baseline);
             styles = await buildStyleGraph({root,user,entries:entryStyles,allowed,analysis});
-            extensions = await buildGraph({root,user,entries,allowed,analysis,extensionOnly:true});
+            extensions = await buildGraph({root,user,entries:[...entries,...managementEntries],allowed,analysis,extensionOnly:true});
         }
         const coreSet = new Set(core);
         return {...current, core, styles, extensions:extensions.filter(url => !coreSet.has(url))};

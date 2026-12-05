@@ -1005,3 +1005,95 @@ test('suspended page remains native after worker restart even after account acce
  const restarted=createAssetWorker({origin:'https://st.test',cacheStorage:f.caches,clients:{async get(){return {url:'https://st.test/'};}},fetchImpl:async input=>String(input?.url||input).includes('/plan')?Response.json(f.plan):new Response('native')});
  assert.equal(await (await restarted.handle({clientId:'one',request:new Request('https://st.test/scripts/extensions/demo/audio.m4a')})).text(),'native');
 });
+
+async function corePreparationFixture({clientGet,planRead,readResource}={}){
+ const f=fixture(),calls=[];
+ f.plan.assets=[{url:'/scripts/a.js',revision:'v1',bytes:3,kind:'script'}];
+ const worker=createAssetWorker({origin:'https://st.test',cacheStorage:f.caches,clients:{get:clientGet||async function(){return {url:'https://st.test/'};}},fetchImpl:async(input,options)=>{
+  const url=String(input?.url||input);calls.push({url,options});
+  if(url.endsWith('/static-assets/plan'))return planRead?planRead(f.plan):Response.json(f.plan);
+  if(url.includes('/static-assets/read?'))return readResource?readResource(url):new Response('abc');
+  throw Error('Preparation must retain authenticated versioned reads');
+ }});
+ async function prepare(urls=['/scripts/a.js']){let result;await worker.message({source:{id:'one'},data:{type:'tavern-sprint-assets-prepare',urls},ports:[{postMessage:value=>result=value}]});return result;}
+ const bodyKeys=async()=>(await(await f.caches.open('tavern-sprint-assets-v1-user-a')).keys()).filter(key=>new URL(key.url).pathname.endsWith('/body'));
+ return {...f,worker,calls,prepare,bodyKeys};
+}
+test('core preparation fills a native-first cache miss once and reuses the fixed version thereafter',async()=>{
+ const f=await corePreparationFixture();assert.equal((await f.prepare()).ok,true);assert.equal((await f.bodyKeys()).length,1);
+ assert.equal((await f.prepare()).ok,true);
+ const reads=f.calls.filter(call=>call.url.includes('/static-assets/read?'));assert.equal(reads.length,1);
+ assert.equal(new URL(reads[0].url).searchParams.get('revision'),'v1');assert.equal(reads[0].options.credentials,'same-origin');
+});
+test('disposing preparation before client validation or binding finishes prevents later background reads',async()=>{
+ for(const phase of ['client','binding']){
+  let release,enter;const entered=new Promise(resolve=>{enter=resolve;}),gate=new Promise(resolve=>{release=resolve;});let first=true;
+  const f=await corePreparationFixture({clientGet:async()=>{if(phase==='client'&&first){first=false;enter();await gate;}return {url:'https://st.test/'};},planRead:async plan=>{if(phase==='binding'){enter();await gate;}return Response.json(plan);}});
+  const pending=f.prepare();await entered;
+  await f.worker.message({source:{id:'one'},data:{type:'tavern-sprint-assets-dispose'},ports:[{postMessage(){}}]});release();await pending;
+  assert.equal(f.calls.some(call=>call.url.includes('/static-assets/read?')),false);assert.equal((await f.bodyKeys()).length,0);
+ }
+});
+test('disposal or consent suspension during preparation pins wait prevents the body commit',async()=>{
+ for(const stop of ['tavern-sprint-assets-dispose','tavern-sprint-consent-suspend']){
+  let release,enter,armed=false;const entered=new Promise(resolve=>{enter=resolve;}),gate=new Promise(resolve=>{release=resolve;});
+  const f=await corePreparationFixture({readResource:()=>{armed=true;return new Response('abc');},clientGet:async()=>{if(armed){armed=false;enter();await gate;}return {url:'https://st.test/'};}});
+  const cache=await f.caches.open('tavern-sprint-assets-v1-user-a');
+  for(let index=0;index<8;index++)await cache.put(`https://st.test/__tavern_sprint_assets__/body?source=%2Fscripts%2Fold${index}.js&revision=old&bytes=33554432`,new Response('old'));
+  const pending=f.prepare();await entered;const stopping=f.worker.message({source:{id:'one'},data:{type:stop},ports:[{postMessage(){}}]});
+  await new Promise(resolve=>setImmediate(resolve));release();await pending;await stopping;
+  assert.equal((await f.bodyKeys()).some(key=>new URL(key.url).searchParams.get('source')==='/scripts/a.js'),false);
+ }
+});
+
+test('a later core preparation does not cancel an existing optional-resource preparation',async()=>{
+ let release,enter;const entered=new Promise(resolve=>{enter=resolve;});
+ const f=await corePreparationFixture({readResource:url=>{if(new URL(url).searchParams.get('url')==='/scripts/a.js'){enter();return new Promise(resolve=>{release=()=>resolve(new Response('abc'));});}return new Response('abc');}});
+ f.plan.assets.push({url:'/scripts/b.js',revision:'v1',bytes:3,kind:'script'});
+ const first=f.prepare();await entered;await f.prepare(['/scripts/b.js']);release();await first;
+ assert.equal((await f.bodyKeys()).length,2);
+});
+
+async function queuedPreparationFixture(){
+ const pending=[],entered=[];
+ const f=await corePreparationFixture({readResource:url=>{
+  const source=new URL(url).searchParams.get('url');entered.push(source);
+  if(source.startsWith('/scripts/block'))return new Promise(resolve=>pending.push(()=>resolve(new Response('abc'))));
+  return new Response('abc');
+ }});
+ f.plan.assets.push(...Array.from({length:4},(_,index)=>({url:`/scripts/block${index}.js`,revision:'v1',bytes:3,kind:'script'})));
+ const foreground=(url,id='foreground')=>f.worker.handle({clientId:id,request:new Request('https://st.test'+url)});
+ const blockers=Array.from({length:4},(_,index)=>foreground(`/scripts/block${index}.js`));
+ while(pending.length<4)await new Promise(resolve=>setImmediate(resolve));
+ return {...f,entered,foreground,release:async()=>{for(const resolve of pending)resolve();await Promise.all(blockers);}};
+}
+test('cancelled preparation does not start a new versioned request when a full read queue releases',async()=>{
+ for(const type of ['tavern-sprint-assets-dispose','tavern-sprint-consent-suspend']){
+  const f=await queuedPreparationFixture(),prepared=f.prepare();
+  await new Promise(resolve=>setImmediate(resolve));
+  await f.worker.message({source:{id:'one'},data:{type},ports:[{postMessage(){}}]});
+  await f.release();await prepared;
+  assert.equal(f.entered.includes('/scripts/a.js'),false);
+ }
+});
+test('background preparation skips network-only paths including a policy changed while queued',async()=>{
+ for(const when of ['binding','before','queued']){
+  const f=when==='queued'?await queuedPreparationFixture():await corePreparationFixture();
+  if(when==='binding')await(await f.caches.open('tavern-sprint-assets-v1-clients')).put('https://st.test/__tavern_sprint_assets__/client/one',Response.json({...f.plan,networkOnly:['/scripts/a.js']}));
+  const setPolicy=()=>manage(f.worker,'setPolicy',{target:{level:'item',id:JSON.stringify(['asset','/scripts/a.js'])},patch:{behavior:'network-only'}});
+  if(when==='before')assert.equal((await setPolicy()).ok,true);
+  const prepared=f.prepare();
+  if(when==='queued'){await new Promise(resolve=>setImmediate(resolve));assert.equal((await setPolicy()).ok,true);await f.release();}
+  await prepared;
+  assert.equal(f.calls.some(call=>call.url.includes('/static-assets/read?')&&new URL(call.url).searchParams.get('url')==='/scripts/a.js'),false,when);
+ }
+});
+test('cancelling one queued preparation preserves a foreground reader sharing the same version',async()=>{
+ const f=await queuedPreparationFixture(),prepared=f.prepare();await new Promise(resolve=>setImmediate(resolve));
+ const foreground=f.foreground('/scripts/a.js','another-page');await new Promise(resolve=>setImmediate(resolve));
+ await f.worker.message({source:{id:'one'},data:{type:'tavern-sprint-assets-dispose'},ports:[{postMessage(){}}]});
+ await f.release();await prepared;
+ assert.equal(await(await foreground).text(),'abc');
+ assert.equal(f.entered.filter(source=>source==='/scripts/a.js').length,1);
+ assert.equal((await f.bodyKeys()).some(key=>new URL(key.url).searchParams.get('source')==='/scripts/a.js'),true);
+});
