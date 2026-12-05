@@ -1,3 +1,4 @@
+import * as workbench from '../frontend/workbench.js';
 import { createI18n, LANGUAGES } from '../frontend/i18n.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -41,11 +42,11 @@ async function mount({ frontendVersion = null, serverVersion, language = 'zh-CN'
         }
     } } : {};
     if (legacyNative) { w.__native.saveSettings = () => w.__nativeSave(); w.__nativeSave = w.__native.tavernSprintSaveSettingsConfirmed.bind(null, new AbortController().signal); delete w.__native.tavernSprintSaveSettingsConfirmed; }
-    w.__testDeps={installResourceProvenance:options=>installResourceProvenance({...options,globals:w}),getI18n:()=>localization,LANGUAGES,createCachePanel,createCdnPanel,createCacheManager:()=>({summary:async()=>({categories:[],entries:0,bytes:0}),dispose(){}}),createDiagnostics: options => createDiagnostics({...options,globals:w}),cacheCapability:(name,capability)=>cacheCapability(name,capability,w),createConnectionMonitor,...features,...config,...runtime,...updates,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,settingsOwnershipTarget,installRuntime: options => runtime.installRuntime({...options,globals:w,document:w.document})};
+    w.__testDeps={...workbench,installTheme:options=>workbench.installTheme({...options,globals:w}),installResourceProvenance:options=>installResourceProvenance({...options,globals:w}),getI18n:()=>localization,LANGUAGES,createCachePanel,createCdnPanel,createCacheManager:()=>({summary:async()=>({categories:[],entries:0,bytes:0}),dispose(){}}),createDiagnostics: options => createDiagnostics({...options,globals:w}),cacheCapability:(name,capability)=>cacheCapability(name,capability,w),createConnectionMonitor,...features,...config,...runtime,...updates,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,settingsOwnershipTarget,installRuntime: options => runtime.installRuntime({...options,globals:w,document:w.document})};
     w.__registry={findExtension:()=>null,getExtensionManifest:()=>frontendVersion ? {version:frontendVersion} : null,extensionTypes:{'third-party/tavern-sprint':'local'}};
     let source=await fs.readFile(new URL('../frontend/index.js',import.meta.url),'utf8');
     source=source.replace(/^import .+;\n/gm,'').replace("await import('/scripts/extensions.js')",'globalThis.__registry').replace("await import('/script.js')", 'globalThis.__native').replaceAll('import.meta.url', '"http://localhost/scripts/extensions/third-party/tavern-sprint/frontend/index.js"');
-    await w.eval(`(async()=>{const {installResourceProvenance,getI18n,LANGUAGES,createCachePanel,createCdnPanel,createCacheManager,createDiagnostics,statusTone,cacheCapability,createConnectionMonitor,ASSET_CACHE_FEATURES,FEATURES,defaultProviders,normalizeProviders,providerOptions,featureStatus,extensionUpdateTarget,createUpdateClient,waitForUpdateReadiness,detectCapabilities,installRuntime,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,settingsOwnershipTarget}=globalThis.__testDeps;\n${source}\nawait languageInitialization;\n})()`);
+    await w.eval(`(async()=>{const {compactStatus,createSectionNavigation,installTheme,installResourceProvenance,getI18n,LANGUAGES,createCachePanel,createCdnPanel,createCacheManager,createDiagnostics,statusTone,cacheCapability,createConnectionMonitor,ASSET_CACHE_FEATURES,FEATURES,defaultProviders,normalizeProviders,providerOptions,featureStatus,extensionUpdateTarget,createUpdateClient,waitForUpdateReadiness,detectCapabilities,installRuntime,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,settingsOwnershipTarget}=globalThis.__testDeps;\n${source}\nawait languageInitialization;\n})()`);
     return {w,calls,listeners,context,toasts,localization,runIdle:()=>idle.shift()?.(),dispose:()=>dom.window.close()};
 }
 const flush = () => new Promise(resolve=>setImmediate(resolve));
@@ -351,6 +352,7 @@ test('grouped settings expose actual state and keep pending saved changes distin
 
 test('update switches are separate and persist through a confirmed native save', async t => {
     const env=await mount(); t.after(env.dispose);
+    env.w.document.querySelector('#ts-tab-maintenance').click(); await flush();
     const check=env.w.document.querySelector('.ts-update-check-enabled');
     const automatic=env.w.document.querySelector('.ts-update-auto-enabled');
     assert.equal(check.checked,true); assert.equal(automatic.checked,false);
@@ -365,6 +367,7 @@ test('update switches are separate and persist through a confirmed native save',
 
 test('update policy rejection keeps choices and cannot emit a successful settings toast', async t => {
     const env=await mount({requestResponse:url=>url.endsWith('/updates/policy')?Response.json({error:'管理员策略写入被拒绝'},{status:403}):undefined});t.after(env.dispose);
+    env.w.document.querySelector('#ts-tab-maintenance').click(); await flush();
     const check=env.w.document.querySelector('.ts-update-check-enabled');
     check.checked=false;check.dispatchEvent(new env.w.Event('change',{bubbles:true}));
     env.w.document.querySelector('.ts-save').click();await flush();
@@ -377,7 +380,9 @@ test('update policy rejection keeps choices and cannot emit a successful setting
 test('saving waits for initial update policy and a late status cannot overwrite acknowledged choices', async t => {
     const statuses=[];let releaseSave,nativeStarted=false;
     const env=await mount({requestResponse:url=>url.endsWith('/updates/status')?new Promise(resolve=>statuses.push(resolve)):undefined,nativeSave:()=>{nativeStarted=true;return new Promise(resolve=>{releaseSave=resolve;});}});t.after(env.dispose);
-    const section=env.w.document.querySelector('.ts-updates');section.open=true;section.dispatchEvent(new env.w.Event('toggle'));await flush();
+    env.w.document.querySelector('#ts-tab-maintenance').click();await flush();
+    assert.equal(env.w.document.querySelector('.ts-save').disabled,true);
+    env.w.document.querySelector('#ts-tab-performance').click();
     env.w.document.querySelector('.ts-save').click();await flush();
     assert.equal(nativeStarted,false);
     assert.equal(statuses.length,2);
@@ -400,7 +405,7 @@ test('non-admin users can update their local frontend without staging the server
         if(url.endsWith('/frontend/check'))return Response.json({originVerified:true,remoteUrl:official,currentBranchName:'main',currentCommitHash:(updated?'b':'a').repeat(40),isUpToDate:updated});
         if(url.endsWith('/frontend/update')){updated=true;return Response.json({originVerified:true,remoteUrl:official,shortCommitHash:'bbbbbbb',updated:true,isUpToDate:false});}
     }});t.after(env.dispose);
-    const section=env.w.document.querySelector('.ts-updates');section.open=true;section.dispatchEvent(new env.w.Event('toggle'));await flush();
+    env.w.document.querySelector('#ts-tab-maintenance').click();await flush();
     env.w.document.querySelector('.ts-install-update').click();await flush();
     assert.equal(updated,true);
     assert.equal(env.calls.filter(call=>call.url.endsWith('/updates/stage')).length,0);
@@ -410,7 +415,7 @@ test('non-admin users can update their local frontend without staging the server
 test('frontend-only mode disables controlled update actions before and after saving', async t => {
     const env = await mount({ early: false, requestResponse: url => url === '/api/plugins/tavern-sprint/config' ? Response.json({}, { status: 404 }) : undefined });
     t.after(env.dispose);
-    const buttons = [...env.w.document.querySelectorAll('.ts-update-actions button')];
+    const buttons = [...env.w.document.querySelectorAll('.ts-check-update,.ts-install-update,.ts-stage-update')];
     assert.ok(buttons.every(button => button.disabled));
     env.w.document.querySelector('.ts-save').click(); await flush();
     assert.ok(buttons.every(button => button.disabled));
@@ -423,10 +428,10 @@ test('missing Git disables update actions and skips background frontend requests
     env.listeners.get('ready')();await flush();env.runIdle();await flush();
     assert.equal(env.calls.filter(call=>call.url.includes('/updates/frontend/')).length,0);
     assert.equal(env.toasts.filter(toast=>toast.type==='error').length,0);
-    assert.ok([...env.w.document.querySelectorAll('.ts-update-actions button')].every(button=>button.disabled));
+    assert.ok([...env.w.document.querySelectorAll('.ts-check-update,.ts-install-update,.ts-stage-update')].every(button=>button.disabled));
     assert.match(env.w.document.querySelector('.ts-update-status').textContent,/安装 Git/);
     env.w.document.querySelector('.ts-save').click();await flush();
-    assert.ok([...env.w.document.querySelectorAll('.ts-update-actions button')].every(button=>button.disabled));
+    assert.ok([...env.w.document.querySelectorAll('.ts-check-update,.ts-install-update,.ts-stage-update')].every(button=>button.disabled));
 });
 
 test('server nongit availability does not disable a separately valid frontend in the UI',async t=>{
@@ -434,7 +439,7 @@ test('server nongit availability does not disable a separately valid frontend in
         if(url.endsWith('/updates/status'))return Response.json({policy:{checkEnabled:true,autoUpdate:false},isAdmin:true,server:{currentVersion:'0.1.2'},capabilities:{canCheck:false,canStage:false,reason:'服务器插件不是 Git 安装',frontend:{canCheck:true,canUpdate:true,reason:''}}});
         if(url.endsWith('/frontend/check'))return Response.json({originVerified:true,remoteUrl:'https://github.com/SanQianQVQ/tavern-sprint.git',currentBranchName:'main',currentCommitHash:'a'.repeat(40),isUpToDate:true});
     }});t.after(env.dispose);
-    const section=env.w.document.querySelector('.ts-updates');section.open=true;section.dispatchEvent(new env.w.Event('toggle'));await flush();
+    env.w.document.querySelector('#ts-tab-maintenance').click();await flush();
     assert.equal(env.w.document.querySelector('.ts-check-update').disabled,false);assert.equal(env.w.document.querySelector('.ts-install-update').disabled,false);assert.equal(env.w.document.querySelector('.ts-stage-update').disabled,true);
     env.w.document.querySelector('.ts-check-update').click();await flush();
     assert.equal(env.calls.filter(call=>call.url.endsWith('/frontend/check')).length,1);assert.equal(env.calls.filter(call=>call.url.endsWith('/updates/check')).length,0);
@@ -447,7 +452,7 @@ test('a missing Git error discovered during manual checking refreshes availabili
         if(url.endsWith('/frontend/check')||url.endsWith('/updates/check')){missing=true;return Response.json({error:reason,code:'GIT_UNAVAILABLE'},{status:503});}
     }});t.after(env.dispose);
     env.w.document.querySelector('.ts-check-update').click();await flush();
-    assert.ok([...env.w.document.querySelectorAll('.ts-update-actions button')].every(button=>button.disabled));
+    assert.ok([...env.w.document.querySelectorAll('.ts-check-update,.ts-install-update,.ts-stage-update')].every(button=>button.disabled));
     assert.match(env.w.document.querySelector('.ts-update-status').textContent,/安装 Git/);
     assert.equal(env.toasts.filter(toast=>toast.type==='error').length,0);
 });
@@ -566,7 +571,7 @@ test('runtime details have a fourth tab and a separate raw JSON view', async () 
     const doc = env.w.document;
     assert.equal(doc.querySelector('#ts-tab-cache').textContent.trim(),'缓存管理');
     assert.ok(doc.querySelector('#ts-tab-runtime'));
-    doc.querySelector('.ts-diagnostics').click(); await flush();
+    doc.querySelector('#ts-tab-runtime').click(); await flush();
     assert.equal(doc.querySelector('#ts-panel-runtime').hidden,false);
     assert.ok(doc.querySelector('.ts-diagnostic-overview dl'));
     assert.equal(doc.querySelector('.ts-diagnostic-json').hidden,true);
@@ -580,18 +585,23 @@ test('draft changes do not replace the current runtime state', async () => {
     const select = env.w.document.querySelector('#ts-readCoalescing');
     select.value = 'native'; select.dispatchEvent(new env.w.Event('change',{bubbles:true}));
     assert.match(select.parentElement.querySelector('.ts-feature-draft').textContent,/尚未保存/);
-    assert.doesNotMatch(select.parentElement.querySelector('.ts-feature-status').textContent,/尚未保存/);
+    assert.doesNotMatch(select.parentElement.querySelector('.ts-feature-detail-status').textContent,/尚未保存/);
+    assert.equal(env.w.tavernSprint.snapshot().providers.readCoalescing,'tavern');
     env.dispose();
 });
 
-test('cache inventory precedes one collapsed cache-feature disclosure',async t=>{
+test('cache resources, feature switches and CDN are peer views with resources selected first',async t=>{
     const env=await mount();t.after(env.dispose);const doc=env.w.document;
-    const area=doc.querySelector('#ts-panel-cache'),disclosure=area.querySelector('details.ts-cache-switches');
-    assert.ok(disclosure);assert.equal(disclosure.open,false);assert.equal(disclosure.querySelector('summary').textContent,'缓存功能开关');
-    assert.ok(disclosure.querySelector('.ts-cache-features'));
-    const inventory=area.querySelector('.ts-cache-inventory');assert.ok(inventory.compareDocumentPosition(disclosure)&env.w.Node.DOCUMENT_POSITION_FOLLOWING);
-    assert.ok(disclosure.compareDocumentPosition(area.querySelector('.ts-cdn'))&env.w.Node.DOCUMENT_POSITION_FOLLOWING);
-    doc.querySelector('#ts-tab-cache').click();await flush();assert.ok(inventory.querySelector('.ts-cache-inventory-summary'));
+    const area=doc.querySelector('#ts-panel-cache');
+    assert.equal(area.querySelector('.ts-cache-switches').hidden,true);
+    assert.equal(area.querySelector('.ts-cdn').hidden,true);
+    assert.ok(area.querySelector('.ts-cache-features'));
+    assert.equal(area.querySelectorAll(':scope>.ts-group-nav button').length,3);
+    doc.querySelector('#ts-tab-cache').click();await flush();
+    assert.ok(area.querySelector('.ts-cache-inventory-summary'));
+    doc.querySelector('#ts-cache-switches-tab').click();
+    assert.equal(area.querySelector('.ts-cache-switches').hidden,false);
+    assert.equal(doc.querySelector('.ts-actions').hidden,false);
 });
 
 test('predictive MVU stays available without helper and preserves unrelated drafts', async t => {
@@ -619,18 +629,18 @@ test('experiments are grouped and remain off for existing users', async () => {
             const select = env.w.document.querySelector(`select[data-feature="${name}"]`);
             assert.ok(select, name);
             assert.equal(select.value, 'native', name);
-            assert.equal(select.closest('details').querySelector('summary').textContent, '实验性功能（默认关闭）');
+            assert.equal(select.closest('.ts-feature-group').dataset.group, '实验性功能（默认关闭）');
         }
     } finally { env.dispose(); }
 });
 
 test('diagnostic feature statuses switch locale while raw JSON retains source values',async t=>{
     const env=await mount({language:'en'});t.after(env.dispose);
-    const doc=env.w.document;doc.querySelector('.ts-diagnostics').click();await flush();
+    const doc=env.w.document;doc.querySelector('#ts-tab-runtime').click();await flush();
     const json=doc.querySelector('.ts-diagnostic-json').textContent;
     assert.ok(JSON.parse(json).features.every(item=>!Object.hasOwn(item,'renderStatus')));
     await env.localization.setLanguage('fr');
-    const section=[...doc.querySelectorAll('.ts-diagnostic-section')].find(node=>node.querySelector('h4').textContent===env.localization.t('功能接管'));
+    const section=doc.querySelector('.ts-diagnostic-features');
     assert.ok(section);assert.doesNotMatch(section.textContent,/Not handled|Enabled on|Ready/);
     assert.equal(doc.querySelector('.ts-diagnostic-json').textContent,json);
     assert.equal(doc.querySelector('#ts-tab-runtime').getAttribute('aria-selected'),'true');
@@ -666,7 +676,7 @@ test('About shows real versions, attribution and official links without starting
     assert.ok(about); doc.querySelector('#ts-tab-about').click();
     assert.equal(about.hidden,false);
     assert.equal(doc.querySelector('.ts-actions').hidden,true);
-    assert.equal(doc.querySelector('.ts-feedback').hidden,true);
+    assert.equal(doc.querySelector('.ts-feedback').closest('.ts-actions').hidden,true);
     assert.equal(about.querySelector('.ts-about-author').textContent,'Sanqian');
     assert.equal(about.querySelector('.ts-about-frontend-version').textContent,'0.1.8-test');
     assert.equal(about.querySelector('.ts-about-server-version').textContent,'0.1.7-test');
@@ -683,8 +693,8 @@ test('About shows real versions, attribution and official links without starting
     assert.equal(env.calls.length,0);
     about.querySelector('.ts-about-updates').click(); await flush();
     assert.equal(doc.querySelector('#ts-tab-maintenance').getAttribute('aria-selected'),'true');
-    assert.equal(doc.querySelector('.ts-updates').open,true);
-    assert.equal(doc.activeElement,doc.querySelector('.ts-updates summary'));
+    assert.equal(doc.querySelector('#ts-panel-maintenance').hidden,false);
+    assert.equal(doc.activeElement,doc.querySelector('.ts-page-head h3'));
     assert.equal(doc.querySelector('.ts-actions').hidden,false);
     assert.equal(env.calls.some(call=>call.options?.method==='POST'),false);
 });
@@ -713,6 +723,48 @@ test('About clears the server version after a failed connection check', async t 
     assert.equal(doc.querySelector('.ts-about-server-version').textContent,'未连接');
 });
 
+test('compact workbench keeps every feature, peer groups, theme and concise observed states',async t=>{
+    const env=await mount({frontendVersion:'0.1.11',serverVersion:'0.1.11'});t.after(env.dispose);const doc=env.w.document;
+    assert.equal(doc.querySelector('#tavern-sprint-settings').dataset.theme,'host');
+    assert.equal(doc.querySelectorAll('select[data-feature]').length,Object.keys(features.FEATURES).length);
+    assert.ok(doc.querySelector('#ts-panel-performance .ts-group-nav'));
+    const row=doc.querySelector('#ts-characterCatalog').parentElement;
+    assert.equal(row.querySelector('.ts-feature-status').textContent,'未启用');
+    assert.equal(row.querySelector('.ts-feature-description').hidden,true);
+    row.querySelector('.ts-feature-info').click();assert.equal(row.querySelector('.ts-feature-description').hidden,false);
+    assert.equal(doc.querySelector('.ts-frontend-version').textContent,'0.1.11');
+    doc.querySelector('#ts-tab-runtime').click();assert.equal(doc.querySelector('.ts-actions').hidden,true);
+});
+test('saving current settings page retains other page drafts without committing them',async t=>{
+    const env=await mount();t.after(env.dispose);const doc=env.w.document;
+    const original=features.defaultProviders();
+    doc.querySelector('#ts-saveQueue').value='tavern';
+    doc.querySelector('.ts-update-check-enabled').checked=false;
+    doc.querySelector('.ts-update-check-enabled').dispatchEvent(new env.w.Event('change',{bubbles:true}));
+    doc.querySelector('.ts-save').click();await flush();
+    assert.equal(env.context.extensionSettings.tavernSprint.providers.saveQueue,'tavern');
+    assert.equal(env.context.extensionSettings.tavernSprint.updates.checkEnabled,true);
+    assert.equal(doc.querySelector('.ts-update-check-enabled').checked,false);
+    doc.querySelector('#ts-saveQueue').value='native';
+    doc.querySelector('#ts-tab-maintenance').click();await flush();
+    doc.querySelector('.ts-save').click();await flush();
+    assert.equal(env.context.extensionSettings.tavernSprint.providers.saveQueue,'tavern');
+    assert.equal(doc.querySelector('#ts-saveQueue').value,'native');
+    assert.equal(env.context.extensionSettings.tavernSprint.updates.checkEnabled,false);
+});
+test('save feedback stays with its page when navigation continues during a save',async()=>{
+    let finish;const pending=new Promise(resolve=>finish=resolve);
+    const env=await mount({nativeSave:()=>pending});const d=env.w.document;
+    d.querySelector('.ts-save').click();await flush();
+    assert.equal(d.querySelector('.ts-feedback').dataset.tone,'processing');
+    d.querySelector('#ts-tab-maintenance').click();await flush();
+    assert.equal(d.querySelector('.ts-feedback').textContent,'');
+    finish();await flush();await flush();
+    assert.equal(d.querySelector('.ts-feedback').textContent,'');
+    d.querySelector('#ts-tab-performance').click();
+    assert.match(d.querySelector('.ts-feedback').textContent,/配置已保存/);
+    assert.equal(d.querySelector('.ts-feedback').dataset.tone,'warning');env.dispose();
+});
 
 test('MVU refresh choice persists with Save, retains drafts, and applies only on a new launch', async t => {
     const env=await mount({providers:{mvuPreload:'tavern'},appReady:true});t.after(env.dispose);
@@ -722,9 +774,11 @@ test('MVU refresh choice persists with Save, retains drafts, and applies only on
     assert.equal(doc.querySelector('#ts-mvu-refresh-status').textContent,'尚未保存');
     await env.listeners.get('settled')();assert.equal(control().value,'reload');
     assert.equal(env.w[Symbol.for('tavern-sprint.runtime')].snapshot().mvu.refreshMode,'auto');
+    doc.querySelector('#ts-tab-cache').click();
+    doc.querySelector('#ts-cache-switches-tab').click();
     doc.querySelector('.ts-save').click();await flush();
     assert.equal(env.context.extensionSettings.tavernSprint.mvuRefreshMode,'reload');
-    assert.equal(doc.querySelector('#ts-mvu-refresh-status').textContent,'已保存 · 待刷新');
+    assert.equal(doc.querySelector('#ts-mvu-refresh-status').textContent,'待刷新');
     const saved=env.calls.find(call=>call.url==='/api/settings/save');
     assert.equal(JSON.parse(saved.options.body).extension_settings.tavernSprint.mvuRefreshMode,'reload');
     const next=await mount({providers:{mvuPreload:'tavern'},appReady:true,extensionSettings:structuredClone(env.context.extensionSettings)});t.after(next.dispose);
@@ -738,4 +792,23 @@ test('MVU refresh choice persists with Save, retains drafts, and applies only on
         assert.equal(row.querySelector('select').value,'reload');
         if(!locale.startsWith('zh'))assert.doesNotMatch(row.textContent,/[\u3400-\u9fff]/,locale);
     }
+});
+
+test('MVU mode is owned by the cache page and its draft survives other saves and locales',async t=>{
+    const env=await mount();t.after(env.dispose);const doc=env.w.document;
+    const changeMode=value=>{const control=doc.querySelector('#ts-mvu-refresh-mode');control.value=value;control.dispatchEvent(new env.w.Event('change',{bubbles:true}));};
+    changeMode('reload');doc.querySelector('.ts-save').click();await flush();
+    assert.equal(env.context.extensionSettings.tavernSprint.mvuRefreshMode,'auto');
+    doc.querySelector('#ts-tab-maintenance').click();await flush();
+    const check=doc.querySelector('.ts-update-check-enabled');check.checked=false;check.dispatchEvent(new env.w.Event('change',{bubbles:true}));doc.querySelector('.ts-save').click();await flush();
+    assert.equal(env.context.extensionSettings.tavernSprint.mvuRefreshMode,'auto');
+    for(const locale of ['ar','en','zh-CN']){await env.localization.setLanguage(locale);assert.equal(doc.querySelector('#ts-mvu-refresh-mode').value,'reload');}
+    doc.querySelector('#ts-tab-cache').click();doc.querySelector('#ts-cache-switches-tab').click();doc.querySelector('#ts-group-6-tab').click();
+    assert.equal(doc.querySelector('#ts-mvu-refresh-mode').parentElement.querySelector('.ts-feature-description').hidden,true);
+    doc.querySelector('#ts-mvu-refresh-mode').parentElement.querySelector('.ts-feature-info').click();
+    assert.equal(doc.querySelector('#ts-mvu-refresh-help').closest('[hidden]')?.className,undefined);
+    doc.querySelector('.ts-save').click();await flush();
+    assert.equal(env.context.extensionSettings.tavernSprint.mvuRefreshMode,'reload');
+    assert.equal(doc.querySelector('#ts-mvu-refresh-status').textContent,'待刷新');
+    assert.equal(doc.querySelector('#ts-mvu-refresh-status').dataset.tone,'warning');
 });

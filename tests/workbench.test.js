@@ -1,0 +1,45 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
+import { createI18n } from '../frontend/i18n.js';
+import { compactStatus, createSectionNavigation, installTheme } from '../frontend/workbench.js';
+const t = value => value;
+test('short states preserve observed distinctions and do not call ready features running', () => {
+    assert.deepEqual(compactStatus({state:'inactive',label:'TavernSprint 未接管'},t),{label:'未启用',tone:'off'});
+    assert.deepEqual(compactStatus({state:'active',label:'本页已启用'},t),{label:'运行中',tone:'running'});
+    assert.deepEqual(compactStatus({state:'ready',label:'已就绪'},t),{label:'已就绪',tone:'running'});
+    assert.deepEqual(compactStatus({state:'reload'},t),{label:'待刷新',tone:'warning'});
+    assert.equal(compactStatus({state:'checking'},t).tone,'processing');
+    assert.equal(compactStatus({state:'unavailable'},t).tone,'error');
+    assert.equal(compactStatus({state:'external',label:'柏宝库运行中'},t).label,'柏宝库运行中');
+});
+test('peer navigation keeps input nodes and drafts; RTL arrows and selection callback are scoped', async () => {
+    const dom=new JSDOM('<section><div id="a"><input></div><div id="b"></div></section>',{url:'https://example.test'});
+    const document=dom.window.document, container=document.querySelector('section');
+    const i18n=createI18n({globals:dom.window,loadLocale:async()=>({})});await i18n.setLanguage('ar');
+    const input=document.querySelector('input');input.value='draft';const calls=[];
+    const nav=createSectionNavigation({container,panes:[{id:'a',label:'A',element:document.querySelector('#a')},{id:'b',label:'B',element:document.querySelector('#b')}],i18n,onSelect:id=>calls.push(id)});
+    nav.select('b');assert.equal(input.value,'draft');assert.equal(document.querySelector('#a').hidden,true);
+    nav.buttons[1].dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));
+    assert.equal(nav.selected,'a');assert.equal(input,document.querySelector('input'));assert.deepEqual(calls,['a','b','a']);
+    nav.dispose();dom.window.close();
+});
+test('theme is independently browser-local and host is the default; denied storage is reported',()=>{
+    const dom=new JSDOM('<section><select></select><p></p></section>',{url:'https://example.test'});const panel=dom.window.document.querySelector('section');
+    const i18n=createI18n({globals:dom.window,loadLocale:async()=>({})});
+    const theme=installTheme({panel,select:panel.querySelector('select'),feedback:panel.querySelector('p'),i18n,globals:dom.window});
+    assert.equal(panel.dataset.theme,'host');panel.querySelector('select').value='orange';panel.querySelector('select').dispatchEvent(new dom.window.Event('change'));
+    assert.equal(panel.dataset.theme,'orange');assert.equal(dom.window.localStorage.getItem('tavernSprint.theme'),'orange');assert.equal(dom.window.localStorage.getItem('tavernSprint.language'),null);
+    theme.dispose();dom.window.close();
+});
+test('blocked storage keeps host default and reports an unsaved theme without breaking controls',()=>{
+    const dom=new JSDOM('<section><select></select><p></p></section>',{url:'https://example.test'});
+    const panel=dom.window.document.querySelector('section');
+    Object.defineProperty(dom.window,'localStorage',{get(){throw new Error('Storage blocked');}});
+    const i18n=createI18n({globals:dom.window,loadLocale:async()=>({})});
+    const theme=installTheme({panel,select:panel.querySelector('select'),feedback:panel.querySelector('p'),i18n,globals:dom.window});
+    assert.equal(panel.dataset.theme,'host');
+    panel.querySelector('select').value='orange';panel.querySelector('select').dispatchEvent(new dom.window.Event('change'));
+    assert.equal(panel.dataset.theme,'orange');assert.equal(panel.querySelector('p').dataset.tone,'warning');
+    assert.ok(panel.querySelector('p').textContent);theme.dispose();dom.window.close();
+});
