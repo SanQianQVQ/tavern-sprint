@@ -210,3 +210,18 @@ test('optional chat batching modules load only when enabled and failure leaves o
   }
  }
 });
+
+for (const mode of ['enabled', 'native', 'unsupported']) test(`helper HTML preprocessing flag is independently published: ${mode}`, async t => {
+ const dom = new JSDOM('', { url: 'http://localhost/' });
+ t.after(() => dom.window.close());
+ dom.window.DOMTokenList.prototype.supports = () => true;
+ const globals = { __tavernSprintHelperHtml: true };
+ let respond;
+ const running = early.startPreloading(dom.window.document, () => new Promise(resolve => { respond = resolve; }), { globals });
+ assert.equal(globals.__tavernSprintHelperHtml, false);
+ respond(Response.json({ core: [], providers: { helperHtml: mode === 'native' ? 'native' : 'tavern' }, capabilities: { helperHtml: { supported: mode !== 'unsupported' } } }));
+ await running.plan;
+ assert.equal(globals.__tavernSprintHelperHtml, mode === 'enabled');
+ assert.equal(globals.__tavernSprintChatRenderBatch, false);
+ await running.preload;
+});

@@ -90,3 +90,16 @@ test('chat scheduler read errors remain errors rather than fabricated zero progr
     const diagnostics=createDiagnostics({container,globals:{__tavernSprintChatRenderBatch:true,__tavernSprintChatRenderScheduler:{snapshot(){throw Error('unreadable scheduler');}}},read:()=>({runtime:{}})});t.after(()=>diagnostics.dispose());diagnostics.refresh();
     assert.match(container.textContent,/unreadable scheduler/);assert.doesNotMatch(container.textContent,/0\/0/);assert.equal(container.querySelector('[data-tone="error"]').textContent,'unreadable scheduler');
 });
+
+test('helper HTML diagnostics expose real counts and keep disabled state grey', t => {
+    const dom=new JSDOM('<section></section>');t.after(()=>dom.window.close());
+    const container=dom.window.document.querySelector('section');
+    const globals={__tavernSprintHelperHtml:true,__tavernSprintHelperHtmlState:{active:true,processed:7,fastReturns:3}};
+    const diagnostics=createDiagnostics({container,globals,read:()=>({runtime:{}})});t.after(()=>diagnostics.dispose());
+    diagnostics.refresh();
+    const section=()=>[...container.querySelectorAll('.ts-diagnostic-section')].find(node=>node.querySelector('h4').textContent==='酒馆助手 HTML 预处理优化');
+    assert.ok(section());assert.deepEqual([...section().querySelectorAll('dd')].map(node=>node.textContent),['运行中','7','3']);
+    globals.__tavernSprintHelperHtml=false;diagnostics.refresh();
+    assert.equal(section().querySelector('dd').dataset.tone,'off');
+    assert.equal(section().querySelector('dd').textContent,'本页未启用');
+});

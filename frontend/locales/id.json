@@ -667,5 +667,9 @@
   "选择资源查看详情": "Pilih sumber daya untuk melihat detail",
   "正文大小": "Ukuran konten",
   "单项操作会作用于整个资源 URL，包括其所有来源。": "Tindakan item berlaku untuk seluruh URL sumber daya, termasuk semua sumbernya.",
-  "删除缓存：{0}？源文件不会被删除。": "Hapus data cache: {0}? File sumber tidak akan dihapus."
+  "删除缓存：{0}？源文件不会被删除。": "Hapus data cache: {0}? File sumber tidak akan dihapus.",
+  "酒馆助手 HTML 预处理优化": "Prapemrosesan HTML TavernHelper",
+  "减少酒馆助手处理 HTML 高度样式时的重复扫描，保留原有转换和脚本执行。仅适配已识别的助手构建；保存并刷新后生效。": "Mengurangi pemindaian berulang pada gaya tinggi HTML di TavernHelper sambil mempertahankan konversi dan eksekusi skrip. Memerlukan build asisten yang dikenali; simpan dan muat ulang untuk menerapkan.",
+  "HTML 预处理次数": "Panggilan prapemrosesan HTML",
+  "无需转换的快速返回次数": "Pengembalian cepat tanpa konversi"
 }
