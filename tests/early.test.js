@@ -235,3 +235,104 @@ test('missing or outdated consent makes early bootstrap native before any preloa
  const plan=await running.plan;await running.preload;
  assert.equal(plan.providers.corePreload,'native');assert.equal(globals.__tavernSprintHelperHtml,false);assert.equal(imports,0);assert.equal(document.querySelectorAll('link').length,0);
 });
+
+const turn = () => new Promise(resolve => setImmediate(resolve));
+function handoffDocument(t) {
+ const dom = new JSDOM('', { url:'https://st.test/' }); t.after(() => dom.window.close());
+ dom.window.DOMTokenList.prototype.supports = () => true;
+ const appended = [], append = dom.window.document.head.append.bind(dom.window.document.head);
+ dom.window.document.head.append = link => { appended.push(link.getAttribute('href')); append(link); queueMicrotask(() => link.dispatchEvent(new dom.window.Event('load'))); };
+ return { document:dom.window.document, appended };
+}
+test('core and extension preloads wait for cache handoff without holding native plan consumers', async t => {
+ const { document, appended } = handoffDocument(t); let connect;
+ const ready = new Promise(resolve => { connect = resolve; });
+ const globals = {};
+ const running = early.startPreloading(document, async url => acceptedResponse(url.endsWith('/core')
+  ? { core:['/core.js'], providers:{assetCache:'tavern',extensionPreload:'tavern'}, capabilities:{extensionPreload:{supported:true}} }
+  : { extensions:['/extension.js'], styles:['/extension.css'] }),
+ { globals, importModule:async () => ({ installAssetCache:() => ({ ready, prepare() {} }) }) });
+ try {
+  await running.plan; await turn(); assert.deepEqual(appended, []);
+ } finally { connect(true); }
+ assert.equal((await running.preload).requested, 3);
+ assert.deepEqual(appended, ['/core.js','/extension.js','/extension.css']);
+});
+test('failed optional cache import or handshake preserves native preloading', async t => {
+ for (const failure of ['import','ready']) {
+  const { document, appended } = handoffDocument(t);
+  const running = early.startPreloading(document, async () => acceptedResponse({core:['/core.js'],providers:{assetCache:'tavern'},capabilities:{}}),
+   { globals:{console:{warn(){}}}, importModule:async () => { if(failure==='import')throw Error('offline'); return {installAssetCache:() => ({ready:Promise.resolve(false),prepare(){}})}; } });
+  assert.equal((await running.preload).requested,1); assert.deepEqual(appended,['/core.js']);
+ }
+});
+test('cache startup deadline releases native preloads even if its module never arrives', async t => {
+ const { document, appended } = handoffDocument(t); const timers = new Map(); let imported, installed=false;
+ const globals = { console:{warn(){}}, setTimeout(fn,ms){timers.set(ms,fn);return fn;}, clearTimeout(fn){for(const [ms,value] of timers)if(value===fn)timers.delete(ms);} };
+ const running = early.startPreloading(document, async () => acceptedResponse({core:['/core.js'],providers:{assetCache:'tavern'},capabilities:{}}),
+  { globals, importModule:() => new Promise(resolve => { imported = resolve; }) });
+ await running.plan; await turn();
+ try { assert.deepEqual(appended,[]); assert.equal(timers.size,1); [...timers.values()][0](); }
+ finally { imported({installAssetCache(){installed=true;return {ready:Promise.resolve(true),prepare(){}};}}); }
+ assert.equal((await running.preload).requested,1); assert.equal(installed,false);
+});
+test('disabled asset caches do not import or wait before preloading', async t => {
+ const { document, appended } = handoffDocument(t); let imports=0;
+ const running = early.startPreloading(document, async () => acceptedResponse({core:['/core.js'],providers:{assetCache:'native'},capabilities:{}}),
+  {globals:{},importModule:async()=>{imports++;await new Promise(()=>{});}});
+ assert.equal((await running.preload).requested,1); assert.equal(imports,0); assert.deepEqual(appended,['/core.js']);
+});
+
+test('consent revoked during cache handoff does not start queued module or style preloads', async t => {
+ const { document, appended } = handoffDocument(t); let connect;
+ const ready = new Promise(resolve => { connect = resolve; }), globals = {};
+ const running = early.startPreloading(document, async url => acceptedResponse(url.endsWith('/core')
+  ? {core:['/core.js'],providers:{assetCache:'tavern',extensionPreload:'tavern'},capabilities:{extensionPreload:{supported:true}}}
+  : {extensions:['/extension.js'],styles:['/extension.css']}),
+ {globals,importModule:async()=>({installAssetCache:()=>({ready,prepare(){}})})});
+ await running.plan;globals.__tavernSprintConsentAccepted=false;connect(false);
+ assert.equal((await running.preload).requested,0);assert.deepEqual(appended,[]);
+});
+
+test('consent revoked while loading the cache module cannot register a late worker', async t => {
+ const { document, appended } = handoffDocument(t), globals = {}; let imported, installed=false;
+ const running = early.startPreloading(document, async () => acceptedResponse({core:['/core.js'],providers:{assetCache:'tavern'},capabilities:{}}),
+  {globals,importModule:()=>new Promise(resolve=>{imported=resolve;})});
+ await running.plan; globals.__tavernSprintConsentAccepted=false;
+ imported({installAssetCache(){installed=true;return {ready:Promise.resolve(true),prepare(){}};}});
+ await running.preload; assert.equal(installed,false);assert.deepEqual(appended,[]);
+});
+
+async function realHandoff(t, { controller = true, stall } = {}) {
+ const { MessageChannel } = await import('node:worker_threads');
+ const { installAssetCache } = await import('../frontend/asset-cache.js');
+ const { document, appended } = handoffDocument(t), timers=new Map(), service=new EventTarget(), calls=[];
+ const worker={scriptURL:'https://st.test/api/plugins/tavern-sprint/asset-worker.js',postMessage(message,ports){calls.push(message.type);if(stall!=='status')ports?.[0].postMessage({ok:true,enabled:true});}};
+ service.controller=controller?worker:null;service.getRegistrations=async()=>[];
+ service.register=async()=>stall==='register'?new Promise(()=>{}):{active:worker};
+ const globals={location:{href:'https://st.test/'},isSecureContext:true,navigator:{serviceWorker:service},caches:{},MessageChannel,
+  CustomEvent:class{},dispatchEvent(){},addEventListener(){},removeEventListener(){},
+  setTimeout(fn,ms){timers.set(fn,ms);return fn;},clearTimeout(fn){timers.delete(fn);}};
+ const running=early.startPreloading(document,async()=>acceptedResponse({core:['/core.js'],providers:{assetCache:'tavern'},capabilities:{assetCache:{supported:true}}}),
+  {globals,importModule:async()=>({installAssetCache})});
+ t.after(()=>globals.__tavernSprintAssetCache?.dispose());
+ await running.plan;await turn();await turn();
+ return {running,globals,appended,calls,service,worker,timers};
+}
+test('real early/client handoff admits both existing controllers and newly claimed pages',async t=>{
+ for(const controller of [true,false]){
+  const f=await realHandoff(t,{controller});
+  if(!controller){assert.deepEqual(f.appended,[]);assert.equal(f.calls.includes('tavern-sprint-assets-status'),false);f.service.controller=f.worker;f.service.dispatchEvent(new Event('controllerchange'));}
+  assert.equal((await f.running.preload).requested,1);
+  assert.equal(f.calls.filter(type=>type==='tavern-sprint-assets-status').length,1);assert.deepEqual(f.appended,['/core.js']);
+  f.globals.__tavernSprintAssetCache.dispose();assert.equal(f.timers.size,0);
+ }
+});
+test('real startup deadline cancels stalled registration or status and resumes native preloads',async t=>{
+ for(const stall of ['register','status']){
+  const f=await realHandoff(t,{stall});assert.deepEqual(f.appended,[]);
+  const deadline=[...f.timers].find(([,ms])=>ms===15000)?.[0];assert.equal(typeof deadline,'function');deadline();
+  assert.equal((await f.running.preload).requested,1);assert.equal(await f.globals.__tavernSprintAssetCache.ready,false);
+  assert.deepEqual(f.appended,['/core.js']);assert.equal(f.timers.size,0);
+ }
+});
