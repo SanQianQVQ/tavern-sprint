@@ -137,7 +137,7 @@ function sameRevision(a,b){return a?.revision===b?.revision;}
 
 /** Requests retain their original URL; cache storage is partitioned by authenticated user. */
 export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorage=globalThis.caches,clients=globalThis.clients,registration=globalThis.registration,now=Date.now,timing=globalThis}={}) {
-    const bindings=new Map(),opening=new Map(),reading=new Map(),inventories=new Map(),externalAttempts=new Map(),metrics={hits:0,misses:0,bytes:0};
+    const bindings=new Map(),opening=new Map(),reading=new Map(),inventories=new Map(),externalAttempts=new Map(),preparations=new Map(),metrics={hits:0,misses:0,bytes:0};
     // A bounded, in-memory journal for actual MVU requests. Never infer a hit
     // from outer ServiceWorker timing; inspect this worker's own fetch timing.
     const mvuLoads = [], mvuActive = new Map();
@@ -696,7 +696,7 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
                 evictions.push(old);bytes-=size;count--;if(externalRecord(old)?.opaque)opaqueCount--;
             }
             if(bytes+incoming>MAX_BYTES||count>=2048||(opaque&&opaqueCount>=MAX_OPAQUE_ENTRIES))return false;
-            if(generation!==epoch)return false;
+            if(generation!==epoch||attempt?.invalidated)return false;
             // Cache.put is atomic for this representation. Do not discard the old
             // usable version before the replacement has actually been accepted.
             await cache.put(target,response);currentGeneration(generation);data.bytes+=incoming-(entries.get(target)||0);entries.set(target,incoming);state.inventory++;
@@ -710,10 +710,11 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
             metrics.bytes=data.bytes;return true;
         });storageWrites=write;return write;
     }
-    async function body(plan,item,{force=false,confirm=false,generation=epoch,expectedMutation}={}) {
-        const url=key(plan,item);let stored,bodyGeneration;
+    async function body(plan,item,{force=false,confirm=false,generation=epoch,expectedMutation,attempt}={}) {
+        const url=key(plan,item);let stored,bodyGeneration,cacheState;
+        const canPrepare=()=>cacheState&&!(plan.networkOnly||[]).includes(item.url)&&policyFor(cacheState,descriptor(item.url)).behavior!=='network-only';
         try {
-            const {cache,state}=await inventory(plan,generation);bodyGeneration=state.generation;
+            const {cache,state}=await inventory(plan,generation);bodyGeneration=state.generation;cacheState=state;
             if(expectedMutation!==undefined&&bodyGeneration!==expectedMutation)throw new Error('缓存已被其他操作修改，该批更新已停止');
             const policy=policyFor(state,descriptor(item.url));
             const pinned=codeKind(item)&&!(plan.networkOnly||[]).includes(item.url);
@@ -721,27 +722,41 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
             if(!force&&(pinned||(policy.behavior!=='network-only'&&fresh)))stored=await cache.match(url);
         }catch(error){metrics.storageFailures=(metrics.storageFailures||0)+1;if(confirm)throw error;}
         currentGeneration(generation);
+        if(attempt&&(attempt.invalidated||!canPrepare()))return null;
         if(stored){metrics.hits++;return stored;}
         metrics.misses++;
         const jobKey=plan.namespace+'\0'+url+'\0'+bodyGeneration;
-        const download=async()=>{
+        const download=async job=>{
             await acquireRead(generation,item);
             try {
+                // A queued warmup is optional; recheck its owners and current
+                // policy at the actual network boundary. Foreground readers that
+                // joined the same revision still retain their original contract.
+                if(job.invalidated||(!job.foreground&&!canPrepare())){
+                    if(reading.get(jobKey)===job)reading.delete(jobKey);
+                    return null;
+                }
                 const search=new URLSearchParams({url:item.url,revision:item.revision,namespace:plan.namespace});
                 const response=await fetchImpl(`${origin}${API}/static-assets/read?${search}`,{cache:'no-store',credentials:'same-origin'});
                 if(response.status!==200)throw Object.assign(new Error('Static resource read failed'),{status:response.status});
                 const bytes=await boundedBody(response,Math.min(MAX_FILE,item.bytes));
                 if(bytes.length!==item.bytes)throw new Error('Static resource length changed');
                 const result=normalizedResponse(bytes,response,item);let retained=false;
-                try{retained=await put(plan,item,result.clone(),generation,bodyGeneration);}catch(error){metrics.storageFailures=(metrics.storageFailures||0)+1;if(confirm)throw error;}
+                try{retained=await put(plan,item,result.clone(),generation,bodyGeneration,job);}catch(error){metrics.storageFailures=(metrics.storageFailures||0)+1;if(confirm)throw error;}
                 if(generation!==epoch)throw new Error('Asset cache identity changed');
                 if(confirm&&!retained)throw new Error('资源已读取但未保存：容量不足、策略禁止缓存或操作期间缓存已变化');
                 return result;
             }finally{releaseRead();}
         };
-        if(force)return download();
-        if(!reading.has(jobKey)){const job=download().finally(()=>reading.delete(jobKey));reading.set(jobKey,job);}
-        return (await reading.get(jobKey)).clone();
+        let job=!force&&reading.get(jobKey);
+        if(job){if(attempt)job.attempts.add(attempt);else job.foreground=true;}
+        else {
+            job={foreground:!attempt,attempts:new Set(attempt?[attempt]:[]),get invalidated(){return !this.foreground&&[...this.attempts].every(owner=>owner.invalidated);}};
+            if(!force)reading.set(jobKey,job);
+            job.promise=download(job).finally(()=>{if(reading.get(jobKey)===job)reading.delete(jobKey);});
+        }
+        const response=await job.promise;
+        return response?.clone()||null;
     }
     async function invalidate({purge=false,clientId}={}) {
         pendingSources.clear();
@@ -1146,10 +1161,16 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
     }
     async function message(event) {
         const generation=epoch;
-        const id=event.source?.id,port=event.ports?.[0];if(!id||!await validClient(id))return;
+        const id=event.source?.id,port=event.ports?.[0];if(!id)return;
+        const {type,urls=[]}=event.data||{};
+        // Register cancellable ownership before client validation or binding can
+        // yield. A concurrent dispose/suspend must see even a not-yet-started job.
+        const preparation=type==='tavern-sprint-assets-prepare'?{invalidated:false}:null;
+        if(preparation){if(!preparations.has(id))preparations.set(id,new Set());preparations.get(id).add(preparation);}
         try {
+            if(!await validClient(id))return;
             currentGeneration(generation);
-            const {type,urls=[]}=event.data||{};
+            if(preparation?.invalidated){port?.postMessage({ok:true});return;}
             if (type === 'tavern-sprint-mvu-load') {
                 const {url,after,before} = event.data;
                 const matches = Number.isFinite(after) && Number.isFinite(before) ? mvuLoads.filter(({record}) => record.clientId === id && record.url === url && record.startedAt >= after && record.startedAt <= before) : [];
@@ -1161,6 +1182,7 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
             if(type==='tavern-sprint-assets-manage'){const result=await management(id,event.data,generation,value=>{if(generation===epoch)port?.postMessage({type:'tavern-sprint-assets-progress',...value});});currentGeneration(generation);port?.postMessage({ok:true,managementVersion:1,...result});return;}
             if(type==='tavern-sprint-assets-clear'){const result=await management(id,{action:'remove',target:{level:'default'}},generation);currentGeneration(generation);port?.postMessage({ok:true,...result});return;}
             if(type==='tavern-sprint-assets-dispose' || type==='tavern-sprint-consent-suspend'){
+                for(const preparation of preparations.get(id)||[])preparation.invalidated=true;
                 if(type==='tavern-sprint-consent-suspend') missingPages.add(id);
                 for (const owner of backgroundOwners.values()) if (owner.clientId === id) { owner.attempt.invalidated=true;owner.controller?.abort(); }
                 for (const [key,value] of compatibilityRequests) if (value.clientId === id) compatibilityRequests.delete(key);
@@ -1179,13 +1201,14 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
             if(generation!==epoch)throw new Error('Asset cache identity changed');
             if(type==='tavern-sprint-assets-prepare' && plan?.enabled) {
                 const requested=new Set(urls.slice(0,2048)),queue=plan.assets.filter(item=>requested.has(item.url));
-                const worker=async()=>{while(queue.length){try{await body(plan,queue.shift(),{generation});}catch{}}};
+                const worker=async()=>{while(queue.length&&!preparation.invalidated){try{await body(plan,queue.shift(),{generation,attempt:preparation});}catch{}}};
                 await Promise.all([worker(),worker()]);
             }
             const data=plan?await inventory(plan,generation):null;
             currentGeneration(generation);
             port?.postMessage({ok:true,sourceTracking:Boolean(plan?.external || plan?.characterResources),enabled:plan?.enabled,...metrics,bytes:data?[...data.entries.values()].reduce((sum,bytes)=>sum+bytes,0):0});
         }catch(error){port?.postMessage({ok:false,error:generation!==epoch?'用户身份已变化，请刷新页面后重试':error.message});}
+        finally{if(preparation){const pending=preparations.get(id);pending?.delete(preparation);if(!pending?.size)preparations.delete(id);}}
     }
     return {handle,message,refresh,invalidate,metrics};
 }
