@@ -5,7 +5,7 @@ export const FEATURES = {
     markdownSpanScan: { label: 'Markdown 行内 HTML 还原优化', description: '减少长 Markdown 中行内 HTML 占位符的重复扫描，保留原有格式化、净化与扩展回调。实验性功能；保存并刷新后生效。', server: true, experimental: true, providers: ['tavern', 'native'], default: 'native' },
     chatDepth: { label: '聊天格式化计算优化', description: '减少历史消息深度的重复扫描，保留原有格式化、净化与扩展事件。实验性功能；保存并刷新后生效。', server: true, experimental: true, providers: ['tavern', 'native'], default: 'native' },
     activeApiStatus: { label: '仅检查当前 API', description: '只检查当前使用的 LLM API 和来源；切换后取消旧检查，防止旧响应覆盖当前状态与模型列表。不影响生成、语音或图像请求。保存并刷新后生效。', server: true, providers: ['tavern', 'native'], default: 'native' },
-    mvuPreload: { label: 'MVU 框架资源预热', description: '开启后空闲预热全部常用 MVU 来源及脚本中的精确版本，每个地址独立处理。可能增加流量，不执行框架；切卡后显示实际加载与缓存证据。', server: false, providers: ['tavern', 'native'], default: 'native' },
+    mvuPreload: { label: 'MVU 框架资源预热', description: '空闲预热 MVU 并保存到插件缓存，切卡时复用、到期更新，不修改角色卡。仅装前端时使用 HTTP 预热。', server: false, providers: ['tavern', 'native'], default: 'native' },
     worldCache: { label: '世界书本地缓存', description: '把用过的世界书保存在当前浏览器；生成和编辑前批量确认版本，未改正文不再重复下载。', server: true, providers: ['tavern', 'native'], default: 'native' },
     presetCache: { label: '预设本地缓存', description: '按需模式下复用已确认版本的预设正文，减少刷新后的重复下载；只缓存实际使用的内容。', server: true, providers: ['tavern', 'native'], default: 'native' },
     assetCache: { label: '通用扩展资源缓存', description: '缓存扩展的 JavaScript、CSS 和媒体资源；先核实版本清单，同一页面保持代码版本一致。', server: true, providers: ['tavern', 'native'], default: 'native' },
