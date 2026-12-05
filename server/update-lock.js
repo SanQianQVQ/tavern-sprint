@@ -5,6 +5,9 @@ import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
+const runtimeLeases = globalThis[Symbol.for('TavernSprint.runtimeUpdateLeases')] ??= new Map();
+
+export function hasRuntimeUpdateLease(root) { return runtimeLeases.has(fs.realpathSync(root)); }
 
 function tryKernelLock(fd) {
     if (process.platform !== 'linux') {
@@ -37,6 +40,7 @@ export function checkUpdateLockSupport(root) {
 // different files under the same name. The kernel releases ownership on exit,
 // including SIGKILL, independently of PID and container namespaces.
 export function acquireUpdateLock(root) {
+    root = fs.realpathSync(root);
     const directory = path.join(root, '.tavern-sprint-updates');
     const fd = fs.openSync(path.join(directory, 'process.lock'), 'a+', 0o600);
     try {
@@ -64,8 +68,9 @@ export function acquireUpdateLock(root) {
         try { if (JSON.parse(fs.readFileSync(file, 'utf8')).token === token) fs.unlinkSync(file); }
         catch (error) { if (error.code !== 'ENOENT') throw error; }
         owned.delete(name);
+        if (name === 'runtime.json' && runtimeLeases.get(root) === lease) runtimeLeases.delete(root);
     }
-    return {
+    const lease = {
         record(name) {
             if (released) throw new Error('Update lease already released');
             owned.add(name);
@@ -73,14 +78,17 @@ export function acquireUpdateLock(root) {
             try {
                 fs.writeFileSync(temporary, JSON.stringify({version:2,pid:process.pid,token}), {flag:'wx',mode:0o600});
                 fs.renameSync(temporary, file);
+                if (name === 'runtime.json') runtimeLeases.set(root, lease);
             } finally { fs.rmSync(temporary, {force:true}); }
         },
         clear,
         release() {
             if (released) return;
             released = true;
+            if (runtimeLeases.get(root) === lease) runtimeLeases.delete(root);
             try { for (const name of owned) clear(name); }
             finally { fs.closeSync(fd); }
         },
     };
+    return lease;
 }

@@ -7,7 +7,7 @@ if (!root || process.argv.length !== 3) {
     process.exitCode = 1;
 } else {
     const outcomes = await prepareStartup(root);
-    if (outcomes.consentRequired) console.error('Deployment confirmation is required. Start SillyTavern and open TavernSprint as an administrator to review and confirm in the web page. No optimization adapters were installed.');
+    if (outcomes.consentRequired && outcomes.prepared) console.error('Optimization adapters are prepared but remain inactive until consent. Start SillyTavern and open TavernSprint as an administrator to review and confirm in the web page.');
     console.log(JSON.stringify(outcomes, null, 2));
-    if (!outcomes.consentRequired && !outcomes.prepared) process.exitCode = 1;
+    if (!outcomes.prepared) process.exitCode = 1;
 }

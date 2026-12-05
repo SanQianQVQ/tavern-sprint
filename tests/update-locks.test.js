@@ -260,3 +260,18 @@ export async function applyPendingUpdate(root) {
     await assert.rejects(fs.access(path.join(f.root, 'unexpected-apply')), {code:'ENOENT'});
     assert.deepEqual(JSON.parse(await fs.readFile(path.join(f.directory,'runtime.json'))), {pid:process.pid});
 });
+
+test('runtime lease ownership is shared across copied runner and plugin modules, not inferred from PID records', async t => {
+    const f=await fixture(t);
+    const pluginLock=await import('../server/update-lock.js');
+    const copiedLock=await import(new URL(`file://${f.directory}/runner/server/update-lock.js`));
+    await fs.writeFile(path.join(f.directory,'runtime.json'),JSON.stringify({version:2,pid:process.pid,token:'unowned'}));
+    assert.equal(pluginLock.hasRuntimeUpdateLease(f.root),false);
+    const lease=copiedLock.acquireUpdateLock(f.root);
+    try {
+        lease.record('runtime.json');
+        assert.equal(pluginLock.hasRuntimeUpdateLease(f.root),true);
+        assert.throws(()=>pluginLock.acquireUpdateLock(f.root),{code:'UPDATE_LOCK_BUSY'});
+    } finally {lease.release();}
+    assert.equal(pluginLock.hasRuntimeUpdateLease(f.root),false);
+});
