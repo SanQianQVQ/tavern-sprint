@@ -21,9 +21,12 @@ export function providerOptions(key, capability, thirdParty) {
 export function mvuStatus(mvu, t = sourceText) {
     if (!mvu || mvu.phase === 'disposed') return { state:'inactive', label:t('本页未启用') };
     if (mvu.phase === 'waiting') return { state:'pending', label:t('等待扩展就绪') };
+    if (mvu.failed || mvu.skipped) {
+        if (mvu.phase === 'complete' && mvu.failed > 0 && !(mvu.completed > 0)) return { state:'error', label:t('预热失败') };
+        return { state:'warning', label:t('部分预热未完成') };
+    }
     if (mvu.phase === 'idle') return { state:'pending', label:t('等待空闲预热') };
-    if (mvu.phase === 'running') return { state:'active', label:t('正在预热 MVU') };
-    if (mvu.failed || mvu.skipped) return { state:'unavailable', label:t('部分预热未完成') };
+    if (mvu.phase === 'running') return { state:'processing', label:t('正在预热 MVU') };
     return { state:'active', label:t('预热完成（不代表加速命中）') };
 }
 
@@ -110,6 +113,7 @@ export function featureStatus({ name, draft, saved, boot, capability = {}, runti
 }
 
 export function statusTone(state) {
+    if (state === 'warning') return 'warning';
     if (['active','online','external','ready'].includes(state)) return 'running';
     if (['unsaved','restart','reload','pending','checking','processing'].includes(state)) return 'processing';
     if (['unavailable','offline','error','auth','missing'].includes(state)) return 'error';

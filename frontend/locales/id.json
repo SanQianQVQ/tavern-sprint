@@ -767,5 +767,6 @@
   "待处理": "Menunggu",
   "缩略图": "Gambar mini",
   "缩略图本地缓存": "Cache gambar mini lokal",
-  "按账号缓存已加载的角色、Persona 和背景缩略图；可设置期限、手动清理，本站换图后自动失效。": "Simpan gambar mini karakter, persona, dan latar yang dimuat per akun. Atur masa simpan atau hapus secara manual; perubahan gambar di situs ini membatalkan cache."
+  "按账号缓存已加载的角色、Persona 和背景缩略图；可设置期限、手动清理，本站换图后自动失效。": "Simpan gambar mini karakter, persona, dan latar yang dimuat per akun. Atur masa simpan atau hapus secara manual; perubahan gambar di situs ini membatalkan cache.",
+  "预热失败": "Pemuatan awal gagal"
 }

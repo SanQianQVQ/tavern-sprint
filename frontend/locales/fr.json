@@ -767,5 +767,6 @@
   "待处理": "En attente",
   "缩略图": "Miniatures",
   "缩略图本地缓存": "Cache local des miniatures",
-  "按账号缓存已加载的角色、Persona 和背景缩略图；可设置期限、手动清理，本站换图后自动失效。": "Met en cache les miniatures chargées des personnages, personas et arrière-plans par compte. Durée configurable, suppression manuelle et invalidation lors des changements d’image sur ce site."
+  "按账号缓存已加载的角色、Persona 和背景缩略图；可设置期限、手动清理，本站换图后自动失效。": "Met en cache les miniatures chargées des personnages, personas et arrière-plans par compte. Durée configurable, suppression manuelle et invalidation lors des changements d’image sur ce site.",
+  "预热失败": "Échec du préchargement"
 }

@@ -84,3 +84,29 @@ test('real worker timeout reaches the preload queue with streamed bytes before t
  try {await runtime.scan();assert.equal(runtime.snapshot().receivedBytes,16*1024*1024);assert.equal(runtime.snapshot().failed,2);assert.equal(runtime.snapshot().skipped,7);assert.equal(f.fetches,2);}
  finally {runtime.dispose();cache.dispose();}
 });
+
+test('mixed-source prewarm keeps successful large scripts usable through the real worker and cache client', async () => {
+ const f=fixture(), body='/*'+ 'x'.repeat(500*1024-4) +'*/';
+ f.fetchOverride=async request=>request.url.includes('@master')
+  ? new Response('unavailable',{status:503})
+  : cors(body,{},request.url);
+ const native={scriptURL:'https://st.test/api/plugins/tavern-sprint/asset-worker.js',postMessage:(data,ports)=>void f.dispatch({source:{id:'page'},data,ports})};
+ const globals={location:{href:'https://st.test/'},isSecureContext:true,navigator:{serviceWorker:{controller:native,getRegistrations:async()=>[],register:async()=>({active:native}),addEventListener(){},removeEventListener(){}}},
+  caches:{},MessageChannel,CustomEvent:class{},dispatchEvent(){},addEventListener(){},removeEventListener(){},fetch:()=>assert.fail('page fetch'),
+  setTimeout,clearTimeout,requestIdleCallback:fn=>setTimeout(fn,0),cancelIdleCallback:clearTimeout};
+ const cache=installAssetCache({globals});
+ let runtime;
+ try {
+  assert.equal(await cache.ready,true,cache.snapshot().reason);
+  runtime=installMvuPreload({globals,context:{}});
+  await runtime.scan();
+  const state=runtime.snapshot();
+  assert.equal(state.phase,'complete');assert.equal(state.completed,5);assert.equal(state.failed,4);assert.equal(state.skipped,0);
+  assert.equal(state.bytes,5*500*1024);assert.equal(f.fetches,9);
+  assert.ok(state.resources.filter(item=>item.status==='completed').every(item=>item.storage==='CacheStorage' && item.bytes===500*1024));
+  assert.ok(state.resources.filter(item=>item.status==='failed').every(item=>item.error));
+  assert.equal(cache.snapshot().active,true);
+  assert.equal((await f.load()).text,body);assert.equal(f.fetches,9,'helper import reuses the successful source despite failed mirrors');
+  await runtime.scan();assert.equal(f.fetches,9,'completed sources are not downloaded again');
+ } finally {runtime?.dispose();cache.dispose();}
+});
