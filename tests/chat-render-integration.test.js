@@ -29,3 +29,39 @@ test('service single-card capability recognizes the installed chat batching adap
     await fs.writeFile(file, source.replace('TavernSprint chat render:', 'TavernSprint chat render: externally modified'));
     assert.equal(await probe(fs, path, root, normalizeChatRenderPatch), false);
 });
+
+test('known v0.1.21 adapter upgrades, normalizes, removes and reinstalls without trusting disk patch records', async t => {
+    const { stripCharacterBackgroundConsumer } = await import('../server/character-background-patch.js');
+    const { chatRenderPatchStatus, removeChatRenderPatch } = await import('../server/chat-render-patch.js');
+    const native = JSON.parse(gunzipSync(await fs.readFile(new URL('./fixtures/chat-render-native.json.gz', import.meta.url))));
+    // Frozen source-controlled v0.1.21 definitions, independent of the current adapter.
+    const previous = JSON.parse(gunzipSync(await fs.readFile(new URL('./fixtures/chat-render-v0.1.21-patches.json.gz', import.meta.url))));
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'chat-progress-upgrade-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    for (const patch of previous) {
+        let source = native[patch.file];
+        for (const change of patch.records) source = source.replace(change.original, () => change.replacement);
+        await fs.mkdir(path.dirname(path.join(root, patch.file)), { recursive: true });
+        await fs.writeFile(path.join(root, patch.file), source);
+        assert.equal(normalizeChatRenderPatch(source, patch.file), native[patch.file]);
+        assert.equal(stripCharacterBackgroundConsumer(source, patch.file), stripCharacterBackgroundConsumer(native[patch.file], patch.file));
+    }
+    await fs.writeFile(path.join(root, '.tavern-sprint-chat-render-patch.json'), JSON.stringify({ patches: [{ file: 'arbitrary', records: [] }] }));
+    assert.equal((await chatRenderPatchStatus(root)).supported, false, 'old adapter lacks detailed progress boundaries');
+    assert.equal((await installChatRenderPatch(root)).supported, true);
+    assert.equal((await chatRenderPatchStatus(root)).supported, true);
+    const upgraded = await fs.readFile(path.join(root, 'public/script.js'), 'utf8');
+    assert.equal((await installChatRenderPatch(root)).supported, true);
+    assert.equal(await fs.readFile(path.join(root, 'public/script.js'), 'utf8'), upgraded);
+    for (const patch of previous) {
+        const source = await fs.readFile(path.join(root, patch.file), 'utf8');
+        assert.equal(normalizeChatRenderPatch(source, patch.file), native[patch.file]);
+        assert.equal(stripCharacterBackgroundConsumer(source, patch.file), stripCharacterBackgroundConsumer(native[patch.file], patch.file));
+    }
+    await removeChatRenderPatch(root);
+    for (const patch of previous) assert.equal(await fs.readFile(path.join(root, patch.file), 'utf8'), native[patch.file]);
+    assert.equal((await installChatRenderPatch(root)).supported, true);
+    await fs.writeFile(path.join(root, 'public/script.js'), upgraded.replace('TavernSprint chat render:', 'TavernSprint chat render: external modification'));
+    assert.equal((await installChatRenderPatch(root)).supported, false);
+    await assert.rejects(removeChatRenderPatch(root), /modified/);
+});

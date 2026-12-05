@@ -418,10 +418,11 @@ test('actual recent-group composite navigation reacquires the same stage gate fo
     const completions = []; run.env.eventSource.emit = async type => { if (type === 'changed') completions.push(run.control.snapshot().loading); };
     const pending = run.api.openRecentGroupChat('A', 'A-older'); await tick();
     run.requests[0].gate.resolve(historyResponse('current')); await tick(); await run.advance(); await run.advance(); await run.advance(); await tick();
-    assert.equal(run.requests[1].body.id, 'A-older'); assert.equal(run.control.snapshot().loading, true); assert.equal(run.control.snapshot().completed, 0);
+    assert.equal(run.requests[1].body.id, 'A-older'); assert.equal(run.control.snapshot().stage, 'reading'); assert.equal(run.control.snapshot().loading, true); assert.equal(run.control.snapshot().completed, 0);
     assert.deepEqual(completions, [false]); run.requests[1].gate.resolve(historyResponse('older')); await tick(); await run.advance();
     await run.api.deleteLastMessage(); assert.equal(run.env.chat.length, 3); await run.advance(); await run.advance(); await pending;
     assert.deepEqual(completions, [false, false]); assert.equal(run.control.snapshot().loading, false); assert.equal(run.dom.length, 3);
+    assert.deepEqual(run.control.snapshot().stages.map(stage => stage.id), ['character', 'reading', 'extras', 'building', 'writing']);
 });
 
 test('permanent-assistant select-then-new-chat reacquires the stage gate without a new navigation token', async t => {
@@ -436,4 +437,162 @@ test('permanent-assistant select-then-new-chat reacquires the stage gate without
     assert.equal(run.control.snapshot().navigation, 1); assert.deepEqual(completions, [false]);
     run.requests[1].gate.resolve(historyResponse('new')); await tick(); await run.advance(); await run.advance(); await run.advance(); await pending;
     assert.deepEqual(completions, [false, false]); assert.equal(run.control.snapshot().loading, false);
+});
+
+test('finally cleanup without an explicit ready signal does not claim successful rendering',()=>{
+    const control=scheduler();const token=control.begin();token.beginBuild(20);token.progress(10,20);token.finish();
+    assert.equal(control.snapshot().loading,false);assert.equal(control.snapshot().phase,'idle');
+});
+test('synchronous redraw errors release loading without a ready state',()=>{
+    const control=scheduler();const token=control.begin();token.beginBuild(20);
+    const redraw=control.beginSynchronousRender();control.endSynchronousRender(redraw,Error('format failed'));
+    assert.equal(control.snapshot().loading,false);assert.notEqual(control.snapshot().phase,'ready');
+});
+
+test('detailed stages use transition-only clocks and immutable actual completion durations', () => {
+    let time = 10, reads = 0;
+    const control = scheduler({ globals: { performance: { now() { reads++; return time; } } } });
+    const token = control.begin();
+    assert.equal(control.snapshot().stage, 'character');
+    assert.equal(control.snapshot().startedAt, 10);
+    time = 30; token.stage('reading');
+    const reading = control.snapshot();
+    time = 80; token.stage('extras');
+    time = 100; token.beginBuild(2, 80);
+    const clockReads = reads;
+    token.progress(1, 2); token.progress(2, 2);
+    assert.equal(reads, clockReads, 'no clock reads inside the message loop');
+    assert.deepEqual(reading.stages, [{ id: 'character', elapsedMs: 20 }]);
+    assert.ok(Object.isFrozen(reading.stages));
+    assert.equal(control.snapshot().historyTotal, 80);
+    time = 150; token.stage('writing');
+    time = 160; token.ready();
+    const completed = control.snapshot();
+    assert.equal(completed.stageStartedAt, 150);
+    assert.deepEqual(completed.stages, [
+        { id: 'character', elapsedMs: 20 }, { id: 'reading', elapsedMs: 50 },
+        { id: 'extras', elapsedMs: 20 }, { id: 'building', elapsedMs: 50 }, { id: 'writing', elapsedMs: 10 },
+    ]);
+    token.ready(); token.finish();
+    assert.deepEqual(control.snapshot().stages, completed.stages);
+    assert.equal(reads, clockReads + 2, 'duplicate ready/finish adds no timing work');
+    const next = control.begin();
+    assert.throws(() => token.stage('extras'), error => token.isCancelled(error));
+    assert.deepEqual(control.snapshot().stages, []);
+    next.finish();
+    assert.deepEqual(control.snapshot().stages, [], 'aborted stage is never recorded as complete');
+});
+
+test('actual history pipeline reports fetch and JSON reading, extras, truncated build and atomic writing', async t => {
+    const { root, source } = await patched(t), welcome = await fs.readFile(path.join(root, 'public/scripts/welcome-screen.js'), 'utf8');
+    const run = navigationHarness(source, welcome), json = deferred(), extras = deferred(), boundaryStages = [];
+    run.env.power_user.chat_truncation = 2;
+    run.env.loadItemizedPrompts = () => { boundaryStages.push(run.control.snapshot().stage); return extras.promise; };
+    const append = run.env.chatElement.append;
+    run.env.chatElement.append = nodes => { if (Array.isArray(nodes)) boundaryStages.push(run.control.snapshot().stage); append(nodes); };
+    run.env.applyStylePins = () => boundaryStages.push(run.control.snapshot().stage);
+    const pending = run.api.selectCharacterById(0); await tick();
+    assert.equal(run.control.snapshot().stage, 'reading');
+    run.requests[0].gate.resolve({ ok: true, json: () => json.promise }); await tick();
+    assert.equal(run.control.snapshot().stage, 'reading');
+    json.resolve(await historyResponse('A').json()); await tick();
+    assert.equal(run.control.snapshot().stage, 'extras'); extras.resolve(); await tick();
+    assert.equal(run.control.snapshot().stage, 'building');
+    assert.equal(run.control.snapshot().total, 2); assert.equal(run.control.snapshot().historyTotal, 3);
+    await run.advance(); await run.advance(); await pending;
+    assert.deepEqual(boundaryStages, ['extras', 'writing', 'writing']);
+    assert.deepEqual(run.control.snapshot().stages.map(stage => stage.id), ['character', 'reading', 'extras', 'building', 'writing']);
+    assert.equal(run.control.snapshot().phase, 'ready');
+});
+
+test('reopened native loads accumulate each actual stage without counting ready idle time', () => {
+    let time = 10;
+    const control = scheduler({ globals: { performance: { now: () => time } } });
+    const token = control.begin();
+    time = 20; token.beginBuild(1);
+    time = 30; token.stage('writing');
+    time = 40; token.ready();
+    time = 100; token.beginLoad();
+    assert.equal(control.snapshot().startedAt, 10);
+    assert.equal(control.snapshot().stageStartedAt, 100);
+    time = 110; token.stage('reading');
+    time = 120; token.beginBuild(1);
+    time = 130; token.stage('writing');
+    time = 140; token.ready();
+    assert.deepEqual(control.snapshot().stages, [
+        { id: 'character', elapsedMs: 20 }, { id: 'building', elapsedMs: 20 },
+        { id: 'writing', elapsedMs: 20 }, { id: 'reading', elapsedMs: 10 },
+    ]);
+    assert.equal(control.snapshot().navigation, 1);
+});
+
+test('disabled or unauthorized history loading adds no progress work to the native route', async t => {
+    const { source } = await patched(t);
+    for (const enabled of [false, undefined]) {
+        let reads = 0;
+        const states = [], control = scheduler({ globals: { performance: { now() { reads++; return 1; } } }, onStateChange: state => states.push(state) });
+        const run = chatEnvironment(source, control);
+        run.env.globalThis.__tavernSprintChatRenderBatch = enabled;
+        const pending = run.api.getChat(); await tick();
+        run.requests[0].gate.resolve(response('native')); await pending;
+        assert.deepEqual(run.renders, [{ character: 'A', messages: ['native'] }]);
+        assert.equal(reads, 0); assert.deepEqual(states, []);
+    }
+});
+
+test('empty native history finishes only the actual building and writing work', async t => {
+    const { source } = await patched(t), { control, advance } = yieldingScheduler(), run = renderEnvironment(source, control);
+    run.env.chat = [];
+    const token = control.begin(), pending = run.api.tavernSprintRenderChat({}, token);
+    await advance(); await pending;
+    assert.equal(control.snapshot().historyTotal, 0);
+    assert.deepEqual(control.snapshot().stages.map(stage => stage.id), ['character', 'building', 'writing']);
+    assert.equal(control.snapshot().phase, 'ready');
+});
+
+test('empty-chat initialization and slow native save are excluded from history reading time', async t => {
+    const { source } = await patched(t), save = deferred();
+    let time = 10;
+    const control = scheduler({ globals: { performance: { now: () => time } } }), run = chatEnvironment(source, control);
+    run.env.getFirstMessage = () => ({ mes: 'greeting' });
+    run.env.saveChatConditional = () => save.promise;
+    const pending = run.api.getChat(); await tick();
+    time = 30; run.requests[0].gate.resolve({ ok: true, json: async () => [] }); await tick();
+    assert.equal(control.snapshot().stage, 'character', 'native initialization/save is no longer reading');
+    assert.equal(control.snapshot().stages.find(stage => stage.id === 'reading').elapsedMs, 20);
+    time = 1030; save.resolve(); await pending;
+    assert.equal(control.snapshot().stages.find(stage => stage.id === 'reading').elapsedMs, 20);
+    assert.equal(control.snapshot().stages.find(stage => stage.id === 'character').elapsedMs, 1000);
+});
+
+test('group JSON parsing closes reading before native group metadata initialization', async t => {
+    const { root } = await patched(t), source = await fs.readFile(path.join(root, 'public/scripts/group-chats.js'), 'utf8');
+    const json = deferred();
+    let time = 10;
+    const control = scheduler({ globals: { performance: { now: () => time } } }), token = control.begin();
+    const env = { fetch: async () => ({ ok: true, json: () => json.promise }), getRequestHeaders: () => ({}) };
+    const load = new Function('env', `with(env){${extract(source, 'async function loadGroupChat(')};return loadGroupChat;}`)(env);
+    const pending = load('group', token); await tick();
+    assert.equal(control.snapshot().stage, 'reading');
+    time = 30; json.resolve([]); assert.deepEqual(await pending, []);
+    assert.equal(control.snapshot().stage, 'character');
+    assert.equal(control.snapshot().stages.find(stage => stage.id === 'reading').elapsedMs, 20);
+    token.finish();
+});
+
+test('JSONL import closes reading after parsing before native clear and prompt save', async t => {
+    const { root } = await patched(t), source = await fs.readFile(path.join(root, 'public/scripts/chats.js'), 'utf8');
+    const file = deferred(), clear = deferred();
+    let time = 10;
+    const control = scheduler({ globals: { performance: { now: () => time } } });
+    const start = source.indexOf('        const importFile = async ('), end = source.indexOf('\n};', start) + '\n};'.length;
+    const env = { globalThis: { __tavernSprintChatRenderBatch: true, __tavernSprintChatRenderScheduler: control }, fileInput: { files: [{}] }, getFileText: () => file.promise,
+        clearChat: () => clear.promise, chat: [], updateChatMetadata() {}, printMessages: async () => {},
+        system_message_types: { ASSISTANT_NOTE: 'assistant' }, getSystemMessageByType: () => ({ mes: 'note' }), console, toastr: { error: () => assert.fail('valid JSONL import') } };
+    const importFile = new Function('env', `with(env){${source.slice(start, end)};return importFile;}`)(env);
+    const pending = importFile(); time = 30; file.resolve('{"chat_metadata":{}}\n{"mes":"hello"}'); await tick();
+    assert.equal(control.snapshot().stage, 'character');
+    assert.equal(control.snapshot().stages.find(stage => stage.id === 'reading').elapsedMs, 20);
+    time = 1030; clear.resolve(); await pending;
+    assert.equal(control.snapshot().stages.find(stage => stage.id === 'reading').elapsedMs, 20);
 });

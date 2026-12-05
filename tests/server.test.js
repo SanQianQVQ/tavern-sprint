@@ -50,7 +50,7 @@ test('worker route serves valid classic code behind the same private user bounda
     assert.equal(typeof authenticated.body, 'string');
     assert.doesNotThrow(() => new vm.Script(authenticated.body));
     assert.match(authenticated.body, /createAssetWorker/);
-    for (const asset of ['chat-render-scheduler.js', 'chat-render-status.js', 'i18n.js', ...['en','zh-CN','zh-TW','hi','es','ar','fr','bn','pt','id','ur','ru'].map(code => `locales/${code}.json`)]) {
+    for (const asset of ['chat-render-scheduler.js', 'chat-render-status.js', 'chat-progress-preference.js', 'chat-render-status.css', 'i18n.js', ...['en','zh-CN','zh-TW','hi','es','ar','fr','bn','pt','id','ur','ru'].map(code => `locales/${code}.json`)]) {
         const resource = response();
         const handler = handlers.get(`/assets/frontend/${asset}`);
         assert.equal(typeof handler, 'function', asset);

@@ -4,7 +4,22 @@ export function createChatRenderScheduler({ globals = globalThis, document = glo
     let sequence = 0;
     let disposed = false;
     let nativeCleanup = 0;
-    let state = { loading: false, completed: 0, total: 0, navigation: 0, phase: 'idle' };
+    let state = { loading: false, completed: 0, total: 0, navigation: 0, phase: 'idle',
+        stage: null, startedAt: null, stageStartedAt: null, stages: Object.freeze([]), historyTotal: null };
+    const now = () => (globals.performance || globalThis.performance).now();
+    function completedStage(at) {
+        if (!state.loading || !state.stage) return state.stages;
+        const elapsedMs = at - state.stageStartedAt;
+        const previous = state.stages.find(stage => stage.id === state.stage);
+        const finished = Object.freeze({ id: state.stage, elapsedMs: (previous?.elapsedMs || 0) + elapsedMs });
+        return Object.freeze(previous
+            ? state.stages.map(stage => stage === previous ? finished : stage)
+            : [...state.stages, finished]);
+    }
+    function transition(stage) {
+        const at = now();
+        return { stage, stageStartedAt: at, stages: completedStage(at) };
+    }
     const cancelled = new Error('Chat navigation superseded');
     const snapshot = () => ({ ...state, disposed });
     function publish(update) {
@@ -40,14 +55,19 @@ export function createChatRenderScheduler({ globals = globalThis, document = glo
                 token.revision++;
                 token.phase = 'loading';
                 token.overrideError = null;
-                publish({ loading: true, completed: 0, total: 0, phase: 'loading' });
+                publish({ ...transition('character'), loading: true, completed: 0, total: 0, historyTotal: null, phase: 'loading' });
             },
-            beginBuild(total) {
+            stage(id) {
+                token.check();
+                if (!state.loading || state.stage === id) return;
+                publish(transition(id));
+            },
+            beginBuild(total, historyTotal = total) {
                 token.check();
                 token.revision++;
                 token.phase = 'building';
                 token.overrideError = null;
-                publish({ loading: true, completed: 0, total, phase: 'building' });
+                publish({ ...transition('building'), loading: true, completed: 0, total, historyTotal, phase: 'building' });
             },
             progress(completed, total) {
                 token.check();
@@ -55,14 +75,22 @@ export function createChatRenderScheduler({ globals = globalThis, document = glo
                 publish({ completed, total });
             },
             ready() {
-                if (!token.current()) return;
+                if (!token.current() || !state.loading) return;
+                const stages = completedStage(now());
                 token.phase = 'ready';
-                publish({ loading: false, phase: 'ready' });
+                publish({ loading: false, phase: 'ready', stages });
             },
-            finish() { if (token.current() && state.loading) token.ready(); },
+            finish() {
+                if (token.current() && state.loading) {
+                    token.phase = 'idle';
+                    publish({ loading: false, phase: 'idle' });
+                }
+            },
         };
         active = token;
-        publish({ loading: true, completed: 0, total: 0, navigation: ++sequence, phase: 'loading' });
+        const startedAt = now();
+        publish({ loading: true, completed: 0, total: 0, navigation: ++sequence, phase: 'loading',
+            stage: 'character', startedAt, stageStartedAt: startedAt, stages: Object.freeze([]), historyTotal: null });
         return token;
     }
     function cancel() {
@@ -78,7 +106,8 @@ export function createChatRenderScheduler({ globals = globalThis, document = glo
     function endSynchronousRender(token, error = null) {
         if (!token?.current()) return;
         token.overrideError = error;
-        token.ready();
+        if (error) { token.phase = 'idle'; publish({ loading: false, phase: 'idle' }); }
+        else token.ready();
     }
     // The async entry guards also cover keyboard, slash-command and direct API paths.
     // Capture prevents UI handlers from changing generation state before those guards run.

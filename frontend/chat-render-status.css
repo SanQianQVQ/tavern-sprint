@@ -1,0 +1,65 @@
+[data-tavern-sprint-chat-status] {
+    --ts-progress-ink: var(--SmartThemeBodyColor, #dcdcd2);
+    --ts-progress-surface: var(--SmartThemeChatTintColor, #171717);
+    --ts-progress-accent: var(--SmartThemeQuoteColor, #d4c397);
+    color: var(--ts-progress-ink);
+    font-family: var(--mainFontFamily, sans-serif);
+    font-size: max(13px, calc(var(--mainFontSize, 15px) * .9));
+    line-height: 1.5;
+    text-shadow: none;
+    box-sizing: border-box;
+}
+[data-tavern-sprint-chat-status] * { box-sizing: border-box; }
+[data-tavern-sprint-chat-status] [hidden] { display: none; }
+[data-tavern-sprint-chat-status][data-mode="inline"] {
+    position: relative;
+    flex: none;
+    padding: 10px 14px;
+    background: color-mix(in srgb, var(--ts-progress-surface), var(--ts-progress-accent) 9%);
+    border-top: 1px solid color-mix(in srgb, var(--ts-progress-accent) 25%, transparent);
+}
+[data-tavern-sprint-chat-status][data-mode="overlay"] {
+    position: absolute;
+    z-index: 31;
+    display: grid;
+    place-items: center;
+    padding: 24px;
+    background: var(--ts-progress-surface);
+    backdrop-filter: blur(var(--SmartThemeBlurStrength, 12px));
+    overflow: auto;
+}
+[data-mode="overlay"] > .ts-chat-progress-content { width: min(100%, 380px); }
+.ts-chat-progress-heading { display: none; }
+[data-mode="overlay"] .ts-chat-progress-heading { display: block; font-size: 1.35em; font-weight: 600; margin-bottom: 18px; }
+.ts-chat-progress-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ts-chat-progress-message { min-width: 0; overflow-wrap: anywhere; }
+.ts-chat-progress-count { margin-inline-start: auto; white-space: nowrap; font: .95em ui-monospace, SFMono-Regular, Consolas, monospace; font-variant-numeric: tabular-nums; }
+.ts-chat-progress-icon { flex: none; width: 12px; height: 12px; border: 1.5px solid color-mix(in srgb, currentColor 30%, transparent); border-top-color: var(--ts-progress-accent); border-radius: 50%; animation: ts-chat-progress-spin 1s linear infinite; }
+.ts-chat-progress-track { margin-top: 10px; height: 3px; border-radius: 3px; overflow: hidden; background: color-mix(in srgb, currentColor 20%, transparent); }
+[data-mode="overlay"] .ts-chat-progress-track { height: 5px; margin-top: 15px; }
+.ts-chat-progress-track > div { height: 100%; background: var(--ts-progress-accent); }
+[data-tavern-sprint-chat-status]:not([data-phase="building"]) .ts-chat-progress-track > div { width: 30%; animation: ts-chat-progress-slide 1.6s ease-in-out infinite; }
+[data-tavern-sprint-chat-status][data-mode="toast"] { --ts-progress-accent: currentColor; color: inherit; font-size: inherit; }
+[data-mode="toast"] .ts-chat-progress-icon { display: none; }
+.ts-chat-progress-close { flex: none; border: 0; padding: 0 3px; background: transparent; color: inherit; font: inherit; font-size: 20px; line-height: 1; cursor: pointer; }
+.ts-chat-progress-close:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+@keyframes ts-chat-progress-spin { to { transform: rotate(360deg); } }
+@keyframes ts-chat-progress-slide { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+@media (prefers-reduced-motion: reduce) {
+    [data-tavern-sprint-chat-status] * { animation: none !important; }
+}
+
+.ts-chat-progress-time, .ts-chat-progress-window { margin-top: 6px; font-size: .92em; opacity: .8; }
+.ts-chat-progress-details { margin-top: 8px; }
+.ts-chat-progress-details summary { cursor: pointer; width: fit-content; font-size: .95em; }
+.ts-chat-progress-details summary:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.ts-chat-progress-details ol { list-style: none; margin: 12px 0 0; padding: 8px 0 0; border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent); }
+.ts-chat-progress-details li { display: flex; gap: 9px; align-items: baseline; padding: 5px 0; font-size: .92em; }
+.ts-chat-progress-details li > span:first-child { flex: none; }
+.ts-chat-progress-details li > bdi { margin-inline-start: auto; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+.ts-chat-progress-details [data-status="pending"] { opacity: .55; }
+.ts-chat-progress-details [data-status="current"] { font-weight: 600; }
+[data-mode="inline"] .ts-chat-progress-details ol { position: absolute; bottom: 100%; inset-inline: 0; margin: 0; padding: 10px 14px; background: var(--ts-progress-surface); max-height: min(260px, 40vh); overflow: auto; }
+[data-mode="toast"] .ts-chat-progress-row { gap: 6px; }
+[data-mode="toast"] .ts-chat-progress-count { font-size: .85em; }
+[data-mode="toast"] .ts-chat-progress-details ol { max-height: 40vh; overflow: auto; }
