@@ -122,7 +122,7 @@ export function createChatRenderStatus({ globals = globalThis, document = global
     }
     function show() {
         showTimer = undefined;
-        if (disposed || !state?.loading || dismissed) return;
+        if (disposed || !state?.loading || dismissed || mode === 'off') return;
         const composer = document.querySelector('#send_form');
         const chatElement = document.querySelector('#chat');
         if (!composer || !chatElement) return;
@@ -158,8 +158,12 @@ export function createChatRenderStatus({ globals = globalThis, document = global
     }
     function changeMode(event) {
         if (!Object.hasOwn(CHAT_PROGRESS_STYLES, event.detail)) return;
-        mode = event.detail; clockTimer?.(); clockTimer = undefined; remove(); removeSuccess(); dismissed = false;
-        if (state?.loading && shown) show();
+        mode = event.detail; clearTimers(); remove(); removeSuccess(); dismissed = false;
+        if (state?.loading && mode !== 'off') {
+            const delay = Math.max(0, 250 - (globals.performance.now() - started));
+            if (shown || delay === 0) show();
+            else showTimer = schedule(show, delay);
+        }
     }
     globals.addEventListener(CHAT_PROGRESS_EVENT, changeMode);
     const unsubscribe = i18n.subscribe(paint);
@@ -176,7 +180,7 @@ export function createChatRenderStatus({ globals = globalThis, document = global
                 clearTimers(); removeSuccess(); dismissed = false; expanded = false; started = globals.performance.now();
                 if (reuse) {
                     refs.details.open = false; refs.list.replaceChildren(); refs.rows.clear(); paint(); tickClock();
-                } else { remove(); shown = false; showTimer = schedule(show, 250); }
+                } else { remove(); shown = false; if (mode !== 'off') showTimer = schedule(show, 250); }
             } else if (!next.loading) {
                 clearTimers(); remove();
                 if (completed) successToast = globals.toastr?.success(i18n.t('加载成功 · 本次用时 {0} 秒', elapsed), undefined, {

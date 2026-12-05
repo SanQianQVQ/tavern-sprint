@@ -772,5 +772,6 @@
   "加载成功 · 本次用时 {0} 秒": "Carregamento concluído · Tempo: {0} s",
   "界面设置": "Configurações da interface",
   "运行详情已更新": "Detalhes de execução atualizados",
-  "运行详情刷新失败，请重试": "Não foi possível atualizar os detalhes de execução. Tente novamente."
+  "运行详情刷新失败，请重试": "Não foi possível atualizar os detalhes de execução. Tente novamente.",
+  "关闭进度显示": "Ocultar progresso de carregamento"
 }

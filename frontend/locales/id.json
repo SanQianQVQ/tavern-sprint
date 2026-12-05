@@ -772,5 +772,6 @@
   "加载成功 · 本次用时 {0} 秒": "Berhasil dimuat · Waktu muat: {0} dtk",
   "界面设置": "Pengaturan antarmuka",
   "运行详情已更新": "Detail runtime diperbarui",
-  "运行详情刷新失败，请重试": "Tidak dapat memperbarui detail runtime. Coba lagi."
+  "运行详情刷新失败，请重试": "Tidak dapat memperbarui detail runtime. Coba lagi.",
+  "关闭进度显示": "Sembunyikan progres pemuatan"
 }
