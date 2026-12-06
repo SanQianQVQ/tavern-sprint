@@ -1,3 +1,4 @@
+import { mountDebugRoutes } from './debug-logs.js';
 import { acquireUpdateLock, hasRuntimeUpdateLease } from './update-lock.js';
 import { ensureUpdateDirectory } from './update-common.js';
 import { prepareStartup } from './prepare-startup.js';
@@ -60,7 +61,7 @@ const PLUGIN_VERSION = '0.1.25';
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const assetNames = ['frontend/i18n.js', ...['en','zh-CN','zh-TW','hi','es','ar','fr','bn','pt','id','ur','ru'].map(locale => `frontend/locales/${locale}.json`), 'frontend/workbench.js','frontend/cache-panel.js','frontend/cdn-panel.js','frontend/diagnostics.js','frontend/cache-manager.js','frontend/cache-policy.js','frontend/mvu-preload.js','shared/cdn.js','frontend/cache-capabilities.js','frontend/asset-cache.js','frontend/resource-provenance.js','frontend/private-data.js','frontend/private-store.js','frontend/early.js','frontend/startup-parallel.js','frontend/runtime.js','frontend/transport.js','frontend/config.js','frontend/startup.js','frontend/character-catalog.js','frontend/character-background.js','frontend/character-search.js','frontend/entity-catalog.js','frontend/preset-catalog.js','frontend/quick-reply-catalog.js','frontend/baibai-sortable-cleanup.js','shared/features.js'];
 function badRequest(message) { return Object.assign(new Error(message), {status:400}); }
-assetNames.push('frontend/index.js', 'frontend/consent-entry.js', 'frontend/consent-bootstrap.js', 'frontend/consent.js', 'frontend/consent-ui.js', 'shared/terms.js', 'frontend/chat-render-scheduler.js', 'frontend/chat-render-status.js', 'frontend/chat-progress-preference.js', 'frontend/chat-render-status.css', 'frontend/mvu-observation.js', 'frontend/active-api-status.js', 'frontend/startup-read-ahead.js', 'frontend/background-gallery.js', 'frontend/extension-init-tasks.js');
+assetNames.push('shared/debug-data.js', 'frontend/debug-log.js', 'frontend/debug-context.js', 'frontend/debug-export.js', 'frontend/debug-panel.js', 'frontend/vendor/fflate.js', 'frontend/index.js', 'frontend/consent-entry.js', 'frontend/consent-bootstrap.js', 'frontend/consent.js', 'frontend/consent-ui.js', 'shared/terms.js', 'frontend/chat-render-scheduler.js', 'frontend/chat-render-status.js', 'frontend/chat-progress-preference.js', 'frontend/chat-render-status.css', 'frontend/mvu-observation.js', 'frontend/active-api-status.js', 'frontend/startup-read-ahead.js', 'frontend/background-gallery.js', 'frontend/extension-init-tasks.js');
 function validateConfig(input) {
     if (!input || typeof input !== 'object' || Array.isArray(input) || !input.providers || typeof input.providers !== 'object' || Array.isArray(input.providers)) throw badRequest('providers must be an object');
     const result = defaultProviders();
@@ -405,6 +406,7 @@ export async function init(router) {
         if (!req.user?.directories?.root || !req.user?.directories?.extensions) return res.sendStatus(401);
         next();
     });
+    mountDebugRoutes(router, {version:PLUGIN_VERSION,activation:()=>activation});
     const route = handler => async (req,res) => {
         try { await handler(req,res); }
         catch (error) { if(res.destroyed)return; if(res.headersSent) {res.destroy(error);return;} res.status(error.status || 500).json({error:error.status === 400 ? error.message : 'TavernSprint request failed', ...(error.code?{code:error.code}:{})}); }

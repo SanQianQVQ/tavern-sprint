@@ -319,6 +319,19 @@
 #tavern-sprint-settings .ts-chat-progress-preference { display:flex; align-items:center; gap:.7rem; flex-wrap:wrap; margin-top:.8rem; font-size:.85em; }
 #tavern-sprint-settings .ts-chat-progress-preference select { flex:1; min-width:12rem; }
 
+#tavern-sprint-settings .ts-diagnostic-export-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; justify-content:flex-end; }
+#tavern-sprint-settings .ts-debug-controls { margin:0 0 16px; border-bottom:1px solid var(--ts-line); padding-bottom:12px; }
+#tavern-sprint-settings .ts-debug-controls summary { cursor:pointer; font-size:13px; color:var(--ts-muted); padding:8px 0; }
+#tavern-sprint-settings .ts-debug-controls .checkbox_label { display:flex; align-items:flex-start; gap:8px; margin:10px 0; font-size:14px; }
+#tavern-sprint-settings .ts-debug-controls input { flex-shrink:0; margin-top:3px; }
+#tavern-sprint-settings .ts-debug-controls .ts-note { font-size:13px; overflow-wrap:anywhere; }
+#tavern-sprint-settings .ts-debug-feedback:empty,#tavern-sprint-settings .ts-debug-recording:empty { display:none; }
+@container tavern-sprint (max-width:600px) {
+    #tavern-sprint-settings .ts-diagnostic-head { flex-wrap:wrap; }
+    #tavern-sprint-settings .ts-diagnostic-export-actions { margin-inline-start:auto; }
+    #tavern-sprint-settings .ts-debug-export { max-width:100%; white-space:normal; }
+}
+
 #tavern-sprint-settings .ts-interface-settings { margin-bottom:24px; padding-bottom:20px; border-bottom:1px solid var(--ts-line); }
 #tavern-sprint-settings .ts-interface-settings h3 { margin:0 0 16px; }
 #tavern-sprint-settings .ts-interface-settings .ts-layout-preference { border-top:0; padding-top:0; margin-top:0; }
