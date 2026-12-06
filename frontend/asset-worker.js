@@ -137,13 +137,13 @@ async function boundedBody(response, limit, { sizeOnly = false, onBytes } = {}) 
                 const { done, value } = await reader.read();
                 if (done) break;
                 length += value.length;onBytes?.(length);
-                if (length > limit) {
-                    // A teed clone must not wait for its sibling stream to be consumed.
-                    void reader.cancel().catch(() => {});
-                    throw new Error('Static resource exceeds cache budget');
-                }
+                if (length > limit) throw new Error('Static resource exceeds cache budget');
                 if (!sizeOnly) chunks.push(value);
             }
+        } catch (error) {
+            // A teed clone must not wait for its sibling stream to be consumed.
+            void reader.cancel().catch(() => {});
+            throw error;
         } finally { reader.releaseLock(); }
     }
     if (sizeOnly) return length;
@@ -1233,6 +1233,7 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
     // The URL presented to author scripts and SillyTavern is never rewritten.
     const thumbnailWrites = new Map(), thumbnailAttempts = new Map(), thumbnailCounters = new Map();
     const thumbnailStartedAt = now();
+    let thumbnailBufferedBytes = 0;
     function thumbnailSnapshot(plan) {
         if (!thumbnailCounters.has(plan.namespace)) thumbnailCounters.set(plan.namespace,{startedAt:thumbnailStartedAt,hits:0,savedBytes:0,networkRequests:0,bypasses:0,refreshes:0,refreshFailures:0});
         return {...thumbnailCounters.get(plan.namespace)};
@@ -1321,19 +1322,23 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
         catch(error) { if(thumbnailAttempts.get(attemptKey)===attempt)thumbnailAttempts.delete(attemptKey);throw error; }
         metrics.misses++;
         const retain = async () => {
-            let stored=false;
+            let stored=false, buffered=0, budgetExceeded=false;
             try {
                 if (response.status !== 200 || response.redirected || !matchesExternalType(response,'image') || response.headers.has('content-range')) return;
-                if (activeExternalWrites >= MAX_EXTERNAL_WRITES) return;
-                activeExternalWrites++;
-                try {
-                    const bytes = await boundedBody(response.clone(),MAX_FILE);
-                    if (generation !== epoch || attempt.invalidated || missingPages.has(event.clientId) || thumbnailWrites.has(mutationKey)) return;
-                    const item = {url:thumbnail.url,revision:'thumbnail-v1:' + thumbnail.stamp,bytes:bytes.length};
-                    stored=await put(plan,item,normalizedResponse(bytes,response),generation,mutation,attempt);
-                } finally { activeExternalWrites--; }
-            } catch { metrics.storageFailures=(metrics.storageFailures || 0)+1; }
+                // Many small images fit where four large external bundles may not.
+                // Bound their combined pending bodies, not the number of images;
+                // storage remains serialized without delaying the visible response.
+                const bytes = await boundedBody(response.clone(),MAX_FILE,{onBytes:length=>{
+                    const additional=length-buffered;
+                    if(thumbnailBufferedBytes+additional>MAX_FILE){budgetExceeded=true;throw new Error('Thumbnail buffer budget exceeded');}
+                    thumbnailBufferedBytes+=additional;buffered=length;
+                }});
+                if (generation !== epoch || attempt.invalidated || missingPages.has(event.clientId) || thumbnailWrites.has(mutationKey)) return;
+                const item = {url:thumbnail.url,revision:'thumbnail-v1:' + thumbnail.stamp,bytes:bytes.length};
+                stored=await put(plan,item,normalizedResponse(bytes,response),generation,mutation,attempt);
+            } catch { if(!budgetExceeded)metrics.storageFailures=(metrics.storageFailures || 0)+1; }
             finally {
+                thumbnailBufferedBytes-=buffered;
                 if(background && generation===epoch)thumbnailCount(plan,stored?'refreshes':'refreshFailures');
                 if(thumbnailAttempts.get(attemptKey)===attempt)thumbnailAttempts.delete(attemptKey);
             }

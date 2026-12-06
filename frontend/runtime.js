@@ -2,9 +2,9 @@ import { FEATURES } from '../shared/features.js';
 import { createTransport } from './transport.js';
 import { installBaibaiSortableCleanup } from './baibai-sortable-cleanup.js';
 import { installMvuPreload } from './mvu-preload.js';
+import { AVATAR_TEMPLATES, installAvatarHints } from './avatar-hints.js';
 
 const INSTANCE = Symbol.for('tavern-sprint.runtime');
-const AVATAR_TEMPLATES = ['#character_template img', '#user_avatar_template img', '#inline_avatar_template img'];
 const yes = () => ({ supported: true, reason: '' });
 const no = reason => ({ supported: false, reason });
 
@@ -83,27 +83,6 @@ export function detectCapabilities(document, globals = globalThis, registry = {}
     return capabilities;
 }
 
-function installAvatarHints(document, metrics) {
-    for (const image of document.querySelectorAll(AVATAR_TEMPLATES.join(','))) {
-        image.setAttribute('data-tavern-sprint-avatar', JSON.stringify([image.getAttribute('loading'), image.getAttribute('decoding')]));
-        image.setAttribute('loading', 'lazy');
-        image.setAttribute('decoding', 'async');
-        metrics.avatarTemplates = (metrics.avatarTemplates || 0) + 1;
-    }
-    return () => {
-        // Clones carry the restoration information without retaining references to removed lists.
-        for (const image of document.querySelectorAll('[data-tavern-sprint-avatar]')) {
-            const previous = JSON.parse(image.getAttribute('data-tavern-sprint-avatar'));
-            for (const [index, attribute, ours] of [[0, 'loading', 'lazy'], [1, 'decoding', 'async']]) {
-                if (image.getAttribute(attribute) !== ours) continue;
-                if (previous[index] === null) image.removeAttribute(attribute);
-                else image.setAttribute(attribute, previous[index]);
-            }
-            image.removeAttribute('data-tavern-sprint-avatar');
-        }
-    };
-}
-
 function installChatRendering(document) {
     const style = document.createElement('style');
     style.id = 'tavern-sprint-chat-rendering';
@@ -139,11 +118,14 @@ export function installRuntime({ providers = {}, capabilities = {}, metrics = {}
     const mvu = enabled.mvuPreload ? installMvuPreload({ globals, refreshMode: mvuRefreshMode }) : null;
     cleanups.push(() => mvu?.dispose());
     if (enabled.presetMemoryCleanup) cleanups.push(installBaibaiSortableCleanup({ document, globals, metrics }));
-    if (enabled.lazyAvatars) cleanups.push(installAvatarHints(document, metrics));
+    let avatarHints = globals[Symbol.for('tavern-sprint.avatar-hints')];
+    if (enabled.lazyAvatars) avatarHints = installAvatarHints({ document, globals, metrics });
+    else if (providers.lazyAvatars !== 'tavern' || !current.lazyAvatars.pending) avatarHints?.dispose();
     if (enabled.chatRendering) cleanups.push(installChatRendering(document));
     const originalFetch = globals.fetch;
     const configurationLifetime = new AbortController();
     const clearEntityReaders = event => {
+        if (event?.type !== 'pagehide' || !event.persisted) avatarHints?.dispose({ restore:event?.type !== 'pagehide' });
         globals.__tavernSprintConsentAccepted = false;
         delete globals.__tavernSprintConsent;
         if (!event?.persisted) {
@@ -179,9 +161,10 @@ export function installRuntime({ providers = {}, capabilities = {}, metrics = {}
         configurationSignal: configurationLifetime.signal,
         confirmSettingsSave: transport.confirmSettingsSave,
         snapshot: () => ({ active, providers: { ...effective }, capabilities: structuredClone(current), metrics: { ...metrics }, mvu:mvu?.snapshot() ?? null, ...transport.snapshot() }),
-        dispose() {
+        dispose({ preserveAvatarHints = false } = {}) {
             if (disposed) return disposed;
             active = false;
+            if (!preserveAvatarHints) avatarHints?.dispose();
             globals[Symbol.for('tavern-sprint.startup-templates')]?.dispose();
             globals[Symbol.for('tavern-sprint.startup-read-ahead')]?.dispose();
             configurationLifetime.abort(new DOMException('配置运行环境已关闭，请刷新后重试', 'AbortError'));
