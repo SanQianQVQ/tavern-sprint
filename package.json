@@ -1,6 +1,6 @@
 {
   "name": "tavern-sprint",
-  "version": "0.1.26",
+  "version": "0.1.27",
   "description": "酒馆性能优化 · TavernSprint",
   "type": "module",
   "main": "server/index.js",
