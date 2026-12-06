@@ -286,11 +286,11 @@ function ownersFor(name) {
 const groups = [
     {id:'ts-group-1',title:'内容按需读取',description:'角色、预设与快速回复',icon:'read',names:['characterCatalog','presetLazy','quickReplyLazy','chatIndex','worldNames']},
     {id:'ts-group-2',title:'启动与请求',description:'模块预加载与请求调度',icon:'start',names:['activeApiStatus','corePreload','extensionPreload','startupParallel','parallelBackgrounds','readCoalescing','saveQueue']},
-    {id:'ts-group-3',title:'界面与内存',description:'头像、消息与资源回收',icon:'ui',names:['lazyAvatars','chatRendering','presetMemoryCleanup']},
+    {id:'ts-group-3',title:'界面与内存',description:'头像、消息与资源回收',icon:'ui',names:['lazyAvatars','thumbnailCache','chatRendering','presetMemoryCleanup']},
     {id:'ts-group-4',title:'完整兼容读取',description:'保留完整内容与原生行为',icon:'compat',names:['settingsStreaming','characterStreaming','quickReplyRead']},
     {id:'ts-group-0',title:'实验性功能',description:'默认关闭 · 按需试用',icon:'lab',names:Object.keys(FEATURES).filter(name=>FEATURES[name].experimental)},
     {id:'ts-group-5',title:'私人正文缓存',description:'世界书与预设',icon:'lock',area:'cache',names:['worldCache','presetCache']},
-    {id:'ts-group-6',title:'扩展资源缓存',description:'静态资源与 MVU 预热',icon:'ui',area:'cache',names:[...ASSET_CACHE_FEATURES.filter(name=>!FEATURES[name].experimental),'mvuPreload']},
+    {id:'ts-group-6',title:'扩展资源缓存',description:'静态资源与 MVU 预热',icon:'ui',area:'cache',names:[...ASSET_CACHE_FEATURES.filter(name=>name!=='thumbnailCache'&&!FEATURES[name].experimental),'mvuPreload']},
 ];
 let diagnosticFeatures = [];
 function updateStatuses() {

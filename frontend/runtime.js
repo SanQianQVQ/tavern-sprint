@@ -162,9 +162,11 @@ export function installRuntime({ providers = {}, capabilities = {}, metrics = {}
         globals.__tavernSprintQuickReplyLifecycle?.dispose();
         globals.__tavernSprintCharacterSearch?.dispose();
     };
-    const transport = createTransport({ fetch: (...args) => originalFetch.apply(globals, args), origin: globals.location.origin, enabled, metrics, onIdentityChanged: clearEntityReaders });
+    enabled.thumbnailCache = providers.thumbnailCache === 'tavern' && capabilities.thumbnailCache?.supported === true;
+    effective.thumbnailCache = enabled.thumbnailCache ? 'tavern' : 'native';
+    const transport = createTransport({ fetch: (...args) => originalFetch.apply(globals, args), origin: globals.location.origin, enabled, metrics, onIdentityChanged: clearEntityReaders, FormDataClass:globals.FormData, onThumbnailSaved:thumbnail=>globals.__tavernSprintAssetCache?.refreshThumbnail(thumbnail) });
     const entityReaders = ['presetLazy', 'quickReplyLazy', 'characterCatalog', 'quickReplyRead', 'settingsStreaming'].some(key => providers[key] === 'tavern');
-    const networkEnabled = enabled.readCoalescing || enabled.saveQueue || enabled.parallelBackgrounds || mvuRequested || entityReaders || configurationWrites;
+    const networkEnabled = enabled.readCoalescing || enabled.saveQueue || enabled.parallelBackgrounds || mvuRequested || enabled.thumbnailCache || entityReaders || configurationWrites;
     if (networkEnabled) globals.fetch = transport.fetch;
     if (entityReaders || configurationWrites || mvuRequested) {
         globals.addEventListener('pagehide', clearEntityReaders);

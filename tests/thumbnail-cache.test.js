@@ -92,3 +92,30 @@ test('thumbnail storage read failure falls back to native loading rather than br
  const f=fixture();await f.request();await f.drain();const cache=await f.caches.open('tavern-sprint-assets-v1-one'),match=cache.match;cache.match=async key=>{if(String(key.url||key).includes('/body?'))throw new Error('storage unavailable');return match(key);};
  f.image='network';assert.equal(await (await f.request()).text(),'network');
 });
+
+test('thumbnail summary reports actual hits and reused body bytes, isolated by account run',async()=>{
+ const f=fixture();await f.request();await f.drain();await f.request();await f.request();
+ const c=(await f.manage('summary')).categories.find(c=>c.id==='thumbnails');
+ assert.equal(c.stats.hits,2);assert.equal(c.stats.savedBytes,10);assert.equal(c.stats.networkRequests,1);
+ f.restart();assert.equal((await f.manage('summary')).categories.find(c=>c.id==='thumbnails').stats.hits,0);
+});
+test('disabled thumbnail cache has no inventory category',async()=>{
+ const f=fixture();f.plan.thumbnails=false;const summary=await f.manage('summary');assert.equal(summary.categories.some(c=>c.id==='thumbnails'),false);
+});
+test('successful saved-image notification actively refreshes one thumbnail before its next use',async()=>{
+ const f=fixture();await f.request();await f.drain();f.image='saved';
+ let result;await f.worker.message({source:{id:'page'},data:{type:'tavern-sprint-thumbnail-refresh',thumbnail:{type:'avatar',file:'alice.png'}},ports:[{postMessage:value=>result=value}]});
+ assert.equal(result.ok,true);assert.equal(f.downloads,2);assert.equal(await (await f.request()).text(),'saved');assert.equal(f.downloads,2);
+ const stats=(await f.manage('summary')).categories.find(c=>c.id==='thumbnails').stats;assert.equal(stats.refreshes,1);assert.equal(stats.hits,1);
+});
+test('failed proactive reads are counted and leave native retry available',async()=>{
+ const f=fixture();f.status=503;
+ let result;await f.worker.message({source:{id:'page'},data:{type:'tavern-sprint-thumbnail-refresh',thumbnail:{type:'avatar',file:'alice.png'}},ports:[{postMessage:value=>result=value}]});
+ assert.equal(result.thumbnails.refreshes,0);assert.equal(result.thumbnails.refreshFailures,1);
+ f.status=200;f.image='recovered';assert.equal(await (await f.request()).text(),'recovered');await f.drain();assert.equal(f.downloads,2);
+});
+test('disabled optimization rejects proactive refresh and does not download',async()=>{
+ const f=fixture();f.plan.thumbnails=false;let result;
+ await f.worker.message({source:{id:'page'},data:{type:'tavern-sprint-thumbnail-refresh',thumbnail:{type:'avatar',file:'alice.png'}},ports:[{postMessage:value=>result=value}]});
+ assert.equal(result.ok,false);assert.equal(f.downloads,0);
+});

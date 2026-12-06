@@ -18,7 +18,10 @@ export function createCachePanel({ container, manager, toastr, signal, i18n = ge
     const sizeText = value => value.unknownSizeEntries > 0 ? t`已知 ${bytes(value.knownBytes)} + ${value.unknownSizeEntries} 项大小不可读` : bytes(value.bytes);
     let epoch = 0, visible = false, reading, unsubscribeLanguage;
     const reloadCategories = new Map(), categoryViews = new Map(), drafts = new Map(), browserStates = new Map();
-    let activeCategory, defaultPolicyOpen=false;
+    let activeCategory, defaultPolicyOpen=false, thumbnailStats;
+    const thumbnailStatus=()=>{if(!visible)return;thumbnailStats=document.defaultView.__tavernSprintAssetCache?.snapshot?.().thumbnails || thumbnailStats;i18n.refresh();};
+    document.defaultView.addEventListener('tavern-sprint:thumbnail-cache-status',thumbnailStatus);
+    signal?.addEventListener('abort',()=>document.defaultView.removeEventListener('tavern-sprint:thumbnail-cache-status',thumbnailStatus),{once:true});
     container.innerHTML = `<div class="ts-cache-inventory-toolbar"><span class="ts-cache-inventory-summary" role="status"></span><button type="button" class="menu_button ts-cache-reload">刷新目录</button></div><p class="ts-note">显示可读取正文的大小；不透明响应的大小不可读，不计为零。浏览器存储开销另计。CDN 标记仅用于整理，不代表缓存命中或公开共享。</p><div class="ts-cache-default"></div><div class="ts-cache-category-tabs" role="group"></div><div class="ts-cache-categories"></div><p class="ts-cache-inventory-status ts-note" role="status" aria-live="polite"></p>`;
     i18n.translateTree(container);
     const status = container.querySelector('.ts-cache-inventory-status');
@@ -209,6 +212,12 @@ export function createCachePanel({ container, manager, toastr, signal, i18n = ge
         });
         policyButton.setAttribute('aria-expanded',String(!categoryPolicy.hidden));summary.append(policyButton);
         browser.append(summary);
+        if(category.id==='thumbnails') {
+            thumbnailStats=category.stats;
+            browser.append(element('p','ts-thumbnail-stats',()=>thumbnailStats ? t`缓存命中 ${thumbnailStats.hits} 次 · 节省下载约 ${bytes(thumbnailStats.savedBytes)} · 联网读取 ${thumbnailStats.networkRequests} 次` : t('尚未统计')),
+                element('p','ts-thumbnail-updates ts-note',()=>thumbnailStats ? t`保存后更新 ${thumbnailStats.refreshes} 次 · 更新未完成 ${thumbnailStats.refreshFailures} 次 · 原生读取 ${thumbnailStats.bypasses} 次` : ''),
+                element('p','ts-note','命中表示该次缩略图未回源。节省下载按复用图片正文估算，不含响应头；缓存服务重启后统计清零。'));
+        }
         const actions=element('div','ts-cache-item-actions ts-cache-category-actions');
         const feedback=element('p','ts-cache-operation-status ts-note');feedback.setAttribute('role','status');
         const rows=element('div','ts-cache-items');const navigation=element('div','ts-cache-pagination');

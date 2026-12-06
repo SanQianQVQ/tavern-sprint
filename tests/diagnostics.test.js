@@ -227,3 +227,25 @@ test('MVU narrow-layout rule outranks both generic diagnostic and resource grids
     assert.ok(mobile);
     assert.match(mobile,/#tavern-sprint-settings \.ts-mvu-resources \.ts-mvu-warmup-list\s*\{[^}]*grid-template-columns:minmax\(0,1fr\)/);
 });
+
+test('thumbnail diagnostics show actual counters only for the active optimization',()=>{
+ const dom=new JSDOM('<section></section>');let enabled=false;
+ dom.window.__tavernSprintAssetCache={snapshot:()=>({active:true,thumbnails:{hits:3,savedBytes:2048,networkRequests:1,refreshes:1,refreshFailures:0,bypasses:0}})};
+ const panel=createDiagnostics({container:dom.window.document.querySelector('section'),globals:dom.window,read:()=>({runtime:{active:true,providers:{thumbnailCache:enabled?'tavern':'native'}}})});
+ panel.refresh();assert.doesNotMatch(dom.window.document.body.textContent,/节省下载/);enabled=true;panel.refresh();assert.match(dom.window.document.body.textContent,/节省下载/);assert.match(dom.window.document.body.textContent,/2.0 KiB/);panel.dispose();dom.window.close();
+});
+
+test('live thumbnail counters preserve MVU retry controls and refresh feedback',async t=>{
+    const dom=new JSDOM('<section></section>');t.after(()=>dom.window.close());const w=dom.window,container=w.document.querySelector('section');let reads=0,retries=0,toasts=0;
+    const stats={hits:1,savedBytes:512,networkRequests:1,refreshes:0,refreshFailures:0,bypasses:0};
+    w.__tavernSprintAssetCache={snapshot:()=>({active:true,thumbnails:stats}),refreshStats:async()=>{reads++;}};
+    w.toastr={success:()=>{toasts++;return {remove(){}};}};
+    const resource={url:'https://example.test/mvu.js',status:'failed',bytes:0,error:'HTTP 503',canRetry:true};
+    const panel=createDiagnostics({container,globals:w,read:()=>({runtime:{active:true,providers:{thumbnailCache:'tavern'},mvu:{phase:'complete',failed:1,resources:[resource]}}}),retryMvu:()=>{retries++;resource.status='queued';return true;}});t.after(()=>panel.dispose());
+    panel.refresh();await new Promise(resolve=>setImmediate(resolve));assert.equal(reads,1);
+    stats.hits=2;w.dispatchEvent(new w.Event('tavern-sprint:thumbnail-cache-status'));
+    assert.equal(reads,1);assert.equal(container.querySelector('.ts-mvu-retry').disabled,false);assert.ok(container.querySelector('.ts-debug-export'));
+    const snapshot=JSON.parse(container.querySelector('.ts-diagnostic-json').textContent);assert.equal(snapshot.snapshots['缩略图本地缓存'].hits,2);
+    container.querySelector('.ts-mvu-retry').click();assert.equal(retries,1);
+    container.querySelector('.ts-diagnostic-refresh').click();assert.equal(toasts,1);
+});

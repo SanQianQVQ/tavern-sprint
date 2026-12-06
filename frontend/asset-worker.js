@@ -488,7 +488,8 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
             storageWrites = read;
             const { data, rows } = await read;
             if (action === 'summary') return { entries: rows.length, ...sizeSummary(rows), policies: data.state.policies,
-                categories: ['extensions', 'static', 'external', 'thumbnails'].map(id => ({ id, available: true,
+                categories: ['extensions', 'static', 'external', ...(current.thumbnails ? ['thumbnails'] : [])].map(id => ({ id, available: true,
+                    stats: id === 'thumbnails' ? thumbnailSnapshot(plan) : undefined,
                     capabilities: id === 'thumbnails' ? {refresh:{allowed:false,reason:'此资源随原始页面请求更新；立即失效后重新加载对应内容。'}} : undefined, sourceTracking: id === 'external', ...sizeSummary(rows.filter(row => row.categoryId === id)),
                     entries: rows.filter(row => row.categoryId === id).length, pinnedBytes: rows.filter(row => row.categoryId === id).reduce((sum, row) => sum + row.pinnedBytes, 0),
                     policy: data.state.policies[targetKey({ level: 'category', id })] || {}, effectivePolicy: policyFor(data.state, { categoryId: id }) })) };
@@ -1230,7 +1231,33 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
     }
     // Native user thumbnails share the existing account inventory and storage budget.
     // The URL presented to author scripts and SillyTavern is never rewritten.
-    const thumbnailWrites = new Map(), thumbnailAttempts = new Map();
+    const thumbnailWrites = new Map(), thumbnailAttempts = new Map(), thumbnailCounters = new Map();
+    const thumbnailStartedAt = now();
+    function thumbnailSnapshot(plan) {
+        if (!thumbnailCounters.has(plan.namespace)) thumbnailCounters.set(plan.namespace,{startedAt:thumbnailStartedAt,hits:0,savedBytes:0,networkRequests:0,bypasses:0,refreshes:0,refreshFailures:0});
+        return {...thumbnailCounters.get(plan.namespace)};
+    }
+    function thumbnailCount(plan, field, amount=1) {
+        thumbnailSnapshot(plan);thumbnailCounters.get(plan.namespace)[field]+=amount;
+    }
+    async function notifyThumbnailStats(id,plan,generation) {
+        const client=await validClient(id);
+        if(generation===epoch && !missingPages.has(id))client?.postMessage({type:'tavern-sprint-thumbnail-status',stats:thumbnailSnapshot(plan)});
+    }
+    async function refreshThumbnail(id,plan,input,generation) {
+        if (!plan?.enabled || !plan.thumbnails) throw new Error('缩略图缓存未启用');
+        if (!input || typeof input.file !== 'string' || input.file.length > 1024) throw new Error('无效的缩略图');
+        const url=new URL('/thumbnail',origin);url.search=new URLSearchParams({type:input.type,file:input.file});
+        const thumbnail=thumbnailAddress(url);if(!thumbnail)throw new Error('无效的缩略图');
+        const pending=[];
+        try {
+            const response=await thumbnailResource({clientId:id,request:new Request(url,{credentials:'same-origin',cache:'reload',priority:'low'}),waitUntil:job=>pending.push(job)},plan,thumbnail,generation,{background:true});
+            if(response.body)void response.body.cancel().catch(()=>{});
+            await Promise.all(pending);
+        } catch(error) { thumbnailCount(plan,'refreshFailures');throw error; }
+        finally { await notifyThumbnailStats(id,plan,generation); }
+        return thumbnailSnapshot(plan);
+    }
     const thumbnailWriteKey = (plan, type) => JSON.stringify([plan.namespace, type]);
     async function clearThumbnails(plan, type, generation) {
         const job = storageWrites.catch(() => {}).then(async () => {
@@ -1254,16 +1281,22 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
         try { await clear();return await fetchImpl(event.request); }
         finally { await clear();const remaining=thumbnailWrites.get(id)-1;if(remaining)thumbnailWrites.set(id,remaining);else thumbnailWrites.delete(id); }
     }
-    async function thumbnailResource(event, plan, thumbnail, generation) {
+    async function thumbnailResource(event, plan, thumbnail, generation, {background=false}={}) {
         const request = event.request, mutationKey = thumbnailWriteKey(plan,thumbnail.type);
         const bypass = !['default','reload','no-cache'].includes(request.cache) || request.headers.has('authorization')
             || request.headers.has('range') || request.credentials === 'omit' || request.integrity
             || /no-store/i.test(request.headers.get('cache-control') || '');
-        if (bypass || thumbnailWrites.has(mutationKey)) return fetchImpl(request);
+        if (bypass || thumbnailWrites.has(mutationKey)) {
+            if(background)return new Response(null,{status:204});
+            thumbnailCount(plan,'bypasses');return fetchImpl(request);
+        }
         let mutation;
         try {
             const data = await inventory(plan,generation), policy = policyFor(data.state,descriptor(thumbnail.url));
-            if (policy.behavior === 'network-only') return fetchImpl(request);
+            if (policy.behavior === 'network-only') {
+                if(background)return new Response(null,{status:204});
+                thumbnailCount(plan,'bypasses');return fetchImpl(request);
+            }
             mutation = data.state.generation;
             const force = request.cache !== 'default' || /no-cache|max-age\s*=\s*0/i.test(request.headers.get('cache-control') || '')
                 || /no-cache/i.test(request.headers.get('pragma') || '');
@@ -1272,21 +1305,23 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
                 if (!revision?.startsWith('thumbnail-v1:') || (thumbnail.stamp && revision !== 'thumbnail-v1:' + thumbnail.stamp)) continue;
                 if (data.state.storedAt[address] == null || now() - data.state.storedAt[address] >= policy.ttlMs) continue;
                 const cached = await data.cache.match(address);currentGeneration(generation);
-                if (cached && mutation === data.state.generation && !thumbnailWrites.has(mutationKey) && !missingPages.has(event.clientId)) { metrics.hits++;return cached; }
+                if (cached && mutation === data.state.generation && !thumbnailWrites.has(mutationKey) && !missingPages.has(event.clientId)) { metrics.hits++;thumbnailCount(plan,'hits');thumbnailCount(plan,'savedBytes',data.entries.get(address) || 0);return cached; }
             }
         } catch {
             metrics.storageFailures=(metrics.storageFailures || 0)+1;
-            return fetchImpl(new Request(request,{cache:'no-store'}));
+            if(background)throw new Error('缩略图缓存不可用');
+            thumbnailCount(plan,'bypasses');return fetchImpl(new Request(request,{cache:'no-store'}));
         }
         const attemptKey = JSON.stringify([plan.namespace,thumbnail.url]), attempt = {invalidated:false};
         const previous = thumbnailAttempts.get(attemptKey);if(previous)previous.invalidated=true;
         thumbnailAttempts.set(attemptKey,attempt);
         // Never refill from the browser's older HTTP copy after TTL, upload or clear.
         let response;
-        try { response = await fetchImpl(new Request(request,{cache:'no-store'})); }
+        try { thumbnailCount(plan,'networkRequests');response = await fetchImpl(new Request(request,{cache:'no-store'})); }
         catch(error) { if(thumbnailAttempts.get(attemptKey)===attempt)thumbnailAttempts.delete(attemptKey);throw error; }
         metrics.misses++;
         const retain = async () => {
+            let stored=false;
             try {
                 if (response.status !== 200 || response.redirected || !matchesExternalType(response,'image') || response.headers.has('content-range')) return;
                 if (activeExternalWrites >= MAX_EXTERNAL_WRITES) return;
@@ -1295,10 +1330,13 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
                     const bytes = await boundedBody(response.clone(),MAX_FILE);
                     if (generation !== epoch || attempt.invalidated || missingPages.has(event.clientId) || thumbnailWrites.has(mutationKey)) return;
                     const item = {url:thumbnail.url,revision:'thumbnail-v1:' + thumbnail.stamp,bytes:bytes.length};
-                    await put(plan,item,normalizedResponse(bytes,response),generation,mutation,attempt);
+                    stored=await put(plan,item,normalizedResponse(bytes,response),generation,mutation,attempt);
                 } finally { activeExternalWrites--; }
             } catch { metrics.storageFailures=(metrics.storageFailures || 0)+1; }
-            finally { if(thumbnailAttempts.get(attemptKey)===attempt)thumbnailAttempts.delete(attemptKey); }
+            finally {
+                if(background && generation===epoch)thumbnailCount(plan,stored?'refreshes':'refreshFailures');
+                if(thumbnailAttempts.get(attemptKey)===attempt)thumbnailAttempts.delete(attemptKey);
+            }
         };
         event.waitUntil?.(retain());
         // Keep browser/edge caches out of this account-private representation,
@@ -1334,7 +1372,7 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
         if(generation!==epoch||!plan?.enabled)return network(request);
         if(thumbnail) {
             if(!plan.thumbnails)return network(request);
-            return thumbnailResource(event,plan,thumbnail,generation);
+            return thumbnailResource(event,plan,thumbnail,generation).finally(()=>event.waitUntil?.(notifyThumbnailStats(event.clientId,plan,generation)));
         }
         if (!local && plan.mvu && mvuUrl(request.url) && request.destination === 'script' && !candidate.opaque) {
             if (request.cache !== 'default' || candidate.revalidate) {
@@ -1443,6 +1481,10 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
             if(type==='tavern-sprint-assets-sources'){await recordSources(id,event.data.entries,generation);currentGeneration(generation);port?.postMessage({ok:true});return;}
             const plan=await getBinding(id);
             if(generation!==epoch)throw new Error('Asset cache identity changed');
+            if (type === 'tavern-sprint-thumbnail-refresh') {
+                const stats=await refreshThumbnail(id,plan,event.data.thumbnail,generation);
+                port?.postMessage({ok:true,thumbnails:stats});return;
+            }
             if (type === 'tavern-sprint-mvu-prepare') {
                 const url = mvuUrl(event.data.url), byteBudget=event.data.byteBudget ?? 8*1024*1024;
                 if (!Number.isInteger(byteBudget) || byteBudget <= 0 || byteBudget > 16*1024*1024) throw new Error('无效的 MVU 预热预算');
@@ -1460,7 +1502,7 @@ export function createAssetWorker({origin,fetchImpl=globalThis.fetch,cacheStorag
             const data=plan?await inventory(plan,generation):null;
             currentGeneration(generation);
 
-            port?.postMessage({ok:true,mvuCacheVersion:1,sourceTracking:Boolean(plan?.external || plan?.characterResources || plan?.mvu),enabled:plan?.enabled,...metrics,bytes:data?[...data.entries.values()].reduce((sum,bytes)=>sum+bytes,0):0});
+            port?.postMessage({ok:true,mvuCacheVersion:1,sourceTracking:Boolean(plan?.external || plan?.characterResources || plan?.mvu),enabled:plan?.enabled,thumbnails:plan?.enabled && plan.thumbnails ? thumbnailSnapshot(plan) : undefined,...metrics,bytes:data?[...data.entries.values()].reduce((sum,bytes)=>sum+bytes,0):0});
         }catch(error){port?.postMessage({ok:false,...(['MVU_TIMEOUT','MVU_NETWORK'].includes(error.code)?{code:error.code}:{}),...(Number.isInteger(error.httpStatus)&&error.httpStatus>=100&&error.httpStatus<=599?{httpStatus:error.httpStatus}:{}),...(Number.isFinite(error.receivedBytes)?{receivedBytes:error.receivedBytes}:{}),error:generation!==epoch?'用户身份已变化，请刷新页面后重试':error.message});}
         finally {
             if (preparation?.controller && port) port.onmessage=null;
