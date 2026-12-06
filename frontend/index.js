@@ -403,10 +403,10 @@ globalThis.__tavernSprintEarly?.then(result => { preloadMetrics = result; update
 globalThis.addEventListener('tavern-sprint:chat-render-status', updateStatuses, { signal: managementLifetime.signal });
 renderControls();
 // Registry membership alone does not prove an extension actually activated.
-// Resolve pending ownership before ST starts loading avatars and characters.
+// Resolve pending ownership after native extension activation settles.
 context.eventSource?.once?.(context.eventTypes?.EXTENSION_SETTINGS_LOADED, async () => {
     replacingRuntime = true;
-    await runtime.dispose();
+    await runtime.dispose({ preserveAvatarHints:true });
     activationSettled = true;
     capabilities = readCapabilities(true);
     runtime = installRuntime({ providers: bootProviders, capabilities, registry, activationSettled: true, configurationWrites: true, mvuRefreshMode: bootMvuRefreshMode });

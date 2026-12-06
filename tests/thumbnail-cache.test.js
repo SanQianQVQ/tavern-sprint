@@ -119,3 +119,42 @@ test('disabled optimization rejects proactive refresh and does not download',asy
  await f.worker.message({source:{id:'page'},data:{type:'tavern-sprint-thumbnail-refresh',thumbnail:{type:'avatar',file:'alice.png'}},ports:[{postMessage:value=>result=value}]});
  assert.equal(result.ok,false);assert.equal(f.downloads,0);
 });
+
+test('a burst of distinct small thumbnails is retained instead of repeatedly downloaded',async()=>{
+ const f=fixture();
+ const paths=Array.from({length:400},(_,i)=>`/thumbnail?type=avatar&file=card-${i}.png`);
+ await Promise.all(paths.map(async path=>assert.equal(await (await f.request(path)).text(),'first')));
+ await f.drain();
+ const count=(await f.manage('summary')).categories.find(row=>row.id==='thumbnails').entries;
+ assert.equal(count,paths.length,'every downloaded small thumbnail fits in the cache budget');
+ await Promise.all(paths.map(async path=>assert.equal(await (await f.request(path)).text(),'first')));
+ await f.drain();assert.equal(f.downloads,paths.length,'the next display must not redownload skipped writes');
+});
+
+test('slow thumbnail storage does not hold visible responses or drop a small burst',{timeout:5000},async()=>{
+ const f=fixture(),cache=await f.caches.open('tavern-sprint-assets-v1-one'),put=cache.put;
+ let release;const blocked=new Promise(resolve=>release=resolve);
+ cache.put=async(key,value)=>{if(String(key.url||key).includes('/body?'))await blocked;return put(key,value);};
+ const paths=Array.from({length:40},(_,i)=>`/thumbnail?type=persona&file=visible-${i}.png`);
+ try {
+  await Promise.all(paths.map(async path=>assert.equal(await (await f.request(path)).text(),'first')));
+ } finally {release();}
+ await f.drain();
+ assert.equal((await f.manage('summary')).categories.find(row=>row.id==='thumbnails').entries,paths.length);
+});
+
+test('thumbnail buffering remains byte-bounded and releases capacity after storage',async()=>{
+ const f=fixture(),cache=await f.caches.open('tavern-sprint-assets-v1-one'),put=cache.put;
+ let release;const blocked=new Promise(resolve=>release=resolve);
+ cache.put=async(key,value)=>{if(String(key.url||key).includes('/body?'))await blocked;return put(key,value);};
+ f.image='x'.repeat(8*1024*1024);
+ const paths=Array.from({length:5},(_,i)=>`/thumbnail?type=bg&file=large-${i}.png`);
+ try {
+  const responses=await Promise.all(paths.map(path=>f.request(path)));
+  await Promise.all(responses.map(async response=>assert.equal((await response.arrayBuffer()).byteLength,8*1024*1024)));
+ } finally {release();}
+ await f.drain();
+ assert.equal((await f.manage('summary')).categories.find(row=>row.id==='thumbnails').entries,4);
+ f.image='small';await f.request('/thumbnail?type=avatar&file=next.png');await f.drain();
+ assert.equal((await f.manage('summary')).categories.find(row=>row.id==='thumbnails').entries,5);
+});

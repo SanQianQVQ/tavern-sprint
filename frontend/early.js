@@ -2,7 +2,8 @@ import { hasCurrentConsent, suspendConsentWorker } from './consent.js';
 import { ASSET_CACHE_FEATURES } from '../shared/features.js';
 import { installExtensionInitApi } from './extension-init-tasks.js';
 import { cacheCapability } from './cache-capabilities.js';
-// Preload only: extension execution and activation order remain owned by ST.
+import { installAvatarHints } from './avatar-hints.js';
+// Native extension execution and activation order remain owned by ST.
 async function preloadLinks(urls, document, concurrency, style = false) {
     if (!document.createElement('link').relList.supports(style ? 'preload' : 'modulepreload')) return { requested: 0, failed: 0 };
     const origin = new URL(document.baseURI).origin;
@@ -62,6 +63,11 @@ export function startPreloading(document, fetchImpl = globalThis.fetch, { global
         }
 
         globals.__tavernSprintConsentAccepted = hasCurrentConsent(current.consent);
+        // Catalog loading may defer all extensions until after native avatar clones.
+        if (globals.__tavernSprintConsentAccepted && current.providers.lazyAvatars === 'tavern'
+            && globals.__baiBaiToolkitExtensionInstalled?.__baiBaiToolkitCharacterListAvatarLazyLoad?.enabled !== true) {
+            installAvatarHints({ document, globals });
+        } else globals[Symbol.for('tavern-sprint.avatar-hints')]?.dispose();
         for (const name of ['worldCache','presetCache',...ASSET_CACHE_FEATURES]) {
             const capability = cacheCapability(name,current.capabilities?.[name],globals);
             if (capability) current.capabilities[name] = capability;
@@ -139,6 +145,8 @@ export function startPreloading(document, fetchImpl = globalThis.fetch, { global
                 current.capabilities.chatRenderBatch = { supported:false, reason:'本页聊天分批模块未能载入，使用酒馆原生加载；刷新后重试' };
             }
         }
+        // Core downloads stay independent; native clone consumers wait for parsed templates.
+        await globals[Symbol.for('tavern-sprint.avatar-hints')]?.ready;
         // Publish before resolving the plan observed by native consumers and the settings UI.
         globals.__tavernSprintHelperHtml = current.providers.helperHtml === 'tavern'
             && current.capabilities?.helperHtml?.supported === true;

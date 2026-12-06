@@ -76,7 +76,7 @@ export async function acceptConsent({ state, context, fetchImpl = globalThis.fet
 export async function stopConsentFeatures(globals = globalThis) {
     delete globals.__tavernSprintConsent;
     for (const name of ['ConsentAccepted','ActiveApiStatus','ChatDepth','MarkdownSpanScan','ChatRenderBatch','HelperEvents','HelperHtml']) globals[`__tavernSprint${name}`] = false;
-    const owners = [globals[Symbol.for('tavern-sprint.runtime')], globals[Symbol.for('tavern-sprint.startup-templates')], globals[Symbol.for('tavern-sprint.startup-read-ahead')],
+    const owners = [globals[Symbol.for('tavern-sprint.runtime')], globals[Symbol.for('tavern-sprint.avatar-hints')], globals[Symbol.for('tavern-sprint.startup-templates')], globals[Symbol.for('tavern-sprint.startup-read-ahead')],
         ...['PrivateData','AssetCache','ChatRenderScheduler','ChatRenderStatus','PresetCatalog','QuickReplies','QuickReplyLifecycle','CharacterSearch','CharacterBackground','BackgroundGallery'].map(name => globals[`__tavernSprint${name}`])];
     globals.tavernSprintInit?.disable?.();
     await Promise.all(owners.map(owner => owner?.dispose?.()));
