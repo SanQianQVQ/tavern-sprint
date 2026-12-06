@@ -1,10 +1,10 @@
 import { FEATURES } from './features.js';
 
 // Debug exports are a projection, not a scrubbed copy of user-controlled objects.
-const counters = new Set(('active available predictiveAvailable supported complete requiresRestart background pendingSaves inflightReads prefetchedReads identityChanging requested started completed failed skipped scheduled discovered receivedBytes bytes loaded inventoryCount done total sets loadedSets bodyBytes pinnedSets dirtySets persistentHits downloadedBodies versionChecks invalidations oversizedBypasses worldEnabled presetEnabled loading disposed processed fastReturns registered released activeListeners readsCoalesced savesQueued backgroundReadsReused avatarTemplates baibaiSortablesDestroyed transferBytes duration prewarmed frames').split(' '));
+const counters = new Set(('active available predictiveAvailable supported complete requiresRestart background pendingSaves inflightReads prefetchedReads identityChanging requested started completed failed skipped scheduled discovered receivedBytes bytes loaded inventoryCount done total sets loadedSets bodyBytes pinnedSets dirtySets persistentHits downloadedBodies versionChecks invalidations oversizedBypasses worldEnabled presetEnabled loading disposed processed fastReturns registered released activeListeners readsCoalesced savesQueued backgroundReadsReused avatarTemplates baibaiSortablesDestroyed transferBytes duration prewarmed frames hits savedBytes networkRequests bypasses refreshes refreshFailures').split(' '));
 const enums = new Set(('native tavern baibaoku baibaixiang waiting preparing interactive indexing complete error queued active completed failed skipped cancelled auto reload plugin http network http-cache cache-storage revalidated unknown ready running off').split(' '));
 const children = new Set(['metrics','mvu','observation','progress','core','extensions']);
-const snapshots = ['角色索引','快速回复','私人正文缓存','聊天历史分批加载','酒馆助手 HTML 预处理优化','酒馆助手事件回收'];
+const snapshots = ['角色索引','快速回复','私人正文缓存','聊天历史分批加载','酒馆助手 HTML 预处理优化','酒馆助手事件回收','缩略图本地缓存'];
 function countersOnly(value, depth = 0) {
     if (!value || typeof value !== 'object' || depth > 5) return {};
     const result = {};

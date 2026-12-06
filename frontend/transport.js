@@ -24,7 +24,7 @@ function signature(init, body = init.body) {
 }
 
 /** Only the explicitly recognized private POST contracts are intercepted. */
-export function createTransport({ fetch: originalFetch, origin, enabled = {}, metrics = {}, onIdentityChanged = () => {} }) {
+export function createTransport({ fetch: originalFetch, origin, enabled = {}, metrics = {}, onIdentityChanged = () => {}, onThumbnailSaved = () => {}, FormDataClass = globalThis.FormData }) {
     const reads = new Map();
     const prefetched = new Map();
     const saves = [];
@@ -133,9 +133,25 @@ export function createTransport({ fetch: originalFetch, origin, enabled = {}, me
         return identityRequest;
     }
 
+    function thumbnailSave(input,init) {
+        if(!enabled.thumbnailCache || !active || identityChanging || !FormDataClass || !(init?.body instanceof FormDataClass))return null;
+        const url=new URL(typeof input === 'string' || input instanceof URL ? input : input.url,origin);
+        if(url.origin!==origin || url.username || url.password || url.hash || (init.method || input.method || 'GET').toUpperCase()!=='POST')return null;
+        const path=url.pathname, form=init.body;
+        if(['/api/characters/edit','/api/characters/edit-avatar'].includes(path)) {
+            const image=form.get('avatar'),file=form.get('avatar_url');
+            if(!image || typeof image==='string' || !image.size || typeof file!=='string')return null;
+            return async () => ({type:'avatar',file});
+        }
+        if(path==='/api/avatars/upload')return async response=>({type:'persona',file:(await response.clone().json()).path});
+        if(path==='/api/backgrounds/upload')return async response=>({type:'bg',file:await response.clone().text()});
+        return null;
+    }
     function dispatch(input, init, prepare) {
+        let saved;
+        try { saved=thumbnailSave(input,init); } catch { /* Non-native input retains its original fetch behavior. */ }
         let path;
-        try { path = privatePath(input, init, origin); }
+        try { path = privatePath(input, init, origin) || (saved ? new URL(typeof input === 'string' || input instanceof URL ? input : input.url,origin).pathname : null); }
         catch { return originalFetch(input, init); }
         if (!path) return originalFetch(input, init);
         if (IDENTITY_CHANGES.has(path) && active) return changeIdentity(input, init);
@@ -145,6 +161,12 @@ export function createTransport({ fetch: originalFetch, origin, enabled = {}, me
         if (!active || identityChanging) return originalFetch(input, init);
         if (WORLD_WRITES.has(path)) reads.clear();
         if ((path.startsWith('/api/backgrounds/') || path.startsWith('/api/image-metadata/')) && !BACKGROUND_READS.has(path)) discardPrefetch();
+        if(saved)return Promise.resolve(originalFetch(input,init)).then(response=>{
+            if(response.ok && active && !identityChanging)void saved(response).then(thumbnail=>{
+                if(active && !identityChanging)return onThumbnailSaved(thumbnail);
+            }).catch(()=>{});
+            return response;
+        });
         const simple = (typeof input === 'string' || input instanceof URL) && !init?.signal;
         const worldRead = enabled.readCoalescing && simple && path === '/api/worldinfo/get';
         const backgroundRead = enabled.parallelBackgrounds && simple && BACKGROUND_READS.has(path);

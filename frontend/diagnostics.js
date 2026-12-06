@@ -1,5 +1,6 @@
 import { createDebugExport } from './debug-panel.js';
 import { getI18n } from './i18n.js';
+import { formatCacheBytes } from './cache-panel.js';
 import { iconMarkup } from './workbench.js';
 import { mvuStatus, statusTone } from './config.js';
 
@@ -108,7 +109,7 @@ export function createDiagnostics({ container, read, retryMvu, globals = globalT
             list.append(name,detail);
         }
     }
-    function refresh() {
+    function render() {
         const focusedMvu = document.activeElement?.closest('.ts-mvu-resource')?.dataset.url;
         const value = read(); const runtime = value.runtime || {};
         const snapshots = {};
@@ -124,7 +125,13 @@ export function createDiagnostics({ container, read, retryMvu, globals = globalT
         i18n.releaseTree(features);
         features.replaceChildren();
         section('当前页面', [['运行状态',runtime.active ? '运行中' : '已关闭',runtime.active ? 'running' : 'off'],['设置保存队列',runtime.pendingSaves],['读取请求进行中',runtime.inflightReads],['可复用预读取',runtime.prefetchedReads],['账号切换',runtime.identityChanging ? '处理中' : '无',runtime.identityChanging ? 'processing' : 'off']]);
-        section(null, (value.features || []).map(item => [item.label,item.renderStatus || item.status.label,item.tone]),features);
+        section(null, (value.features || []).filter(item=>item.id!=='thumbnailCache' || runtime.providers?.thumbnailCache==='tavern').map(item => [item.label,item.renderStatus || item.status.label,item.tone]),features);
+        if(runtime.providers?.thumbnailCache==='tavern') {
+            const stats=globals.__tavernSprintAssetCache?.snapshot?.().thumbnails;
+            const block=section('缩略图本地缓存',stats ? [['插件缓存命中',stats.hits],['节省下载（估算）',()=>t(formatCacheBytes(stats.savedBytes))],['联网读取',stats.networkRequests],['保存后更新',stats.refreshes],['更新未完成',stats.refreshFailures],['原生读取',stats.bypasses]] : [['运行状态','尚未统计']]);
+            if(stats)snapshots['缩略图本地缓存']=stats;
+            const note=document.createElement('p');note.className='ts-note';i18n.bindText(note,()=>t('命中表示该次缩略图未回源。节省下载按复用图片正文估算，不含响应头；缓存服务重启后统计清零。'));block.append(note);
+        }
         const metrics = runtime.metrics || {};
         section('本页累计计数', [['合并读取',metrics.readsCoalesced],['设置保存入队（非成功数）',metrics.savesQueued],['复用后台读取',metrics.backgroundReadsReused],['已设置懒加载提示的头像模板',metrics.avatarTemplates],['已回收预设排序实例',metrics.baibaiSortablesDestroyed]]);
         for (const [name, phase] of [['核心预加载',value.preload?.core],['扩展预加载',value.preload?.extensions],['启动并发预取',startup]]) {
@@ -182,6 +189,7 @@ export function createDiagnostics({ container, read, retryMvu, globals = globalT
         const phaseLabels = { preparing:'正在准备', interactive:'可交互', indexing:'正在建立索引', complete:'已完成', error:'失败' };
         const fields = { '角色索引':[['阶段','phase'],['已完成','complete']], '快速回复':[['集合','sets'],['已读取集合','loadedSets'],['正文大小（字节）','bodyBytes'],['固定集合','pinnedSets'],['待保存集合','dirtySets']], '私人正文缓存':[['本页持久缓存命中','persistentHits'],['下载正文','downloadedBodies'],['版本检查','versionChecks'],['失效记录','invalidations']] };
         for (const [name, snapshot] of Object.entries(snapshots)) {
+            if(name==='缩略图本地缓存')continue;
             if (!snapshot) continue;
             if (snapshot.error) { section(name, [['读取失败',snapshot.error,'error']]); continue; }
             if (name === '酒馆助手 HTML 预处理优化') {
@@ -210,6 +218,13 @@ export function createDiagnostics({ container, read, retryMvu, globals = globalT
             (row?.querySelector('button:not(:disabled)') || row)?.focus({preventScroll:true});
         }
     }
+    let statsRead;
+    function refresh() {
+        render();
+        if(lastSnapshot.runtime?.providers?.thumbnailCache==='tavern' && !statsRead && globals.__tavernSprintAssetCache?.snapshot?.().active) {
+            statsRead=Promise.resolve(globals.__tavernSprintAssetCache.refreshStats?.()).then(()=>{if(!disposed)render();}).catch(()=>{}).finally(()=>{statsRead=undefined;});
+        }
+    }
     function clearRefreshFeedback() {
         timers.clearTimeout(refreshTimer);
         refreshButton.classList.remove('ts-refresh-feedback');
@@ -230,8 +245,8 @@ export function createDiagnostics({ container, read, retryMvu, globals = globalT
         refreshTimer = timers.setTimeout(clearRefreshFeedback, 500);
     }
     refreshButton.addEventListener('click',manualRefresh);
-    const changed = () => { if (container.isConnected && !container.closest('[hidden]')) refresh(); };
-    const events = ['tavern-sprint:mvu-status','tavern-sprint:chat-render-status'];
+    const changed = () => { if (container.isConnected && !container.closest('[hidden]')) render(); };
+    const events = ['tavern-sprint:mvu-status','tavern-sprint:chat-render-status','tavern-sprint:thumbnail-cache-status'];
     for (const event of events) globals.addEventListener?.(event, changed);
     return { refresh, dispose() { disposed = true; debugExport.dispose(); timers.clearTimeout(copyTimer); clearRefreshFeedback(); refreshToast?.remove(); copyButton.removeEventListener('click',copyJson); refreshButton.removeEventListener('click',manualRefresh); for (const event of events) globals.removeEventListener?.(event, changed); i18n.releaseTree(container); } };
 }

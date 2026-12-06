@@ -1059,3 +1059,10 @@ test('runtime diagnostics manual retry reaches the current MVU runtime without r
     assert.equal(doc.querySelector('.ts-mvu-retry'),null);
     const rows=[...doc.querySelectorAll('.ts-mvu-resource')];assert.equal(rows.length,9);assert.ok(rows.every(row=>row.dataset.tone==='running'));
 });
+
+test('thumbnail optimization is enabled from performance, not cache feature settings',async()=>{
+ const f=await mount();try{
+  const select=f.w.document.querySelector('select[data-feature="thumbnailCache"]');
+  assert.ok(select.closest('.ts-features'));assert.equal(select.closest('.ts-cache-features'),null);
+ }finally{f.dispose();}
+});

@@ -92,7 +92,7 @@ export function createCacheManager({ globals = globalThis, getHeaders = () => ({
     }
     return {
         async summary({ signal } = {}) {
-            await identity(signal);
+            const config = await identity(signal);
             const errors = [], categories = []; let policies = {}, assetPolicies;
             try {
                 policies = await privateStore().policies(scope);
@@ -105,10 +105,10 @@ export function createCacheManager({ globals = globalThis, getHeaders = () => ({
                 errors.push({ storage: 'IndexedDB', message: error.message });
                 for (const id of ['worlds', 'presets']) categories.push({ id, bytes: null, entries: null, pinnedBytes: null, available: false, reason: error.message, storage: 'IndexedDB' });
             }
-            try { const inventory = await assets('summary', { signal }); assetPolicies = inventory.policies; categories.push(...inventory.categories.map(category => ({ ...category, storage: 'CacheStorage', reason: '' }))); }
+            try { const inventory = await assets('summary', { signal }); assetPolicies = inventory.policies; categories.push(...inventory.categories.filter(category=>category.id!=='thumbnails'||config.providers?.thumbnailCache==='tavern').map(category => ({ ...category, storage: 'CacheStorage', reason: '' }))); }
             catch (error) {
                 errors.push({ storage: 'CacheStorage', message: error.message });
-                for (const id of ['extensions', 'static', 'external', 'thumbnails']) categories.push({ id, bytes: null, entries: null, pinnedBytes: null, available: false, reason: error.message, storage: 'CacheStorage' });
+                for (const id of ['extensions', 'static', 'external', ...(config.providers?.thumbnailCache==='tavern'?['thumbnails']:[])]) categories.push({ id, bytes: null, entries: null, pinnedBytes: null, available: false, reason: error.message, storage: 'CacheStorage' });
             }
             check(signal);
             return { version: 1, sizeBasis: 'payload', bytes: errors.length || categories.some(item => item.bytes === null) ? null : categories.reduce((sum, item) => sum + item.bytes, 0),

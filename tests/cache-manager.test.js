@@ -52,3 +52,9 @@ test('manager preserves unreadable external sizes in mixed totals and removal re
     const page=await manager.list({categoryId:'external'});assert.equal(page.bytes,null);assert.equal(page.unknownSizeEntries,2);
     const removed=await manager.remove({target:{level:'default'}});assert.equal(removed.removedBytes,17);assert.equal(removed.removedUnknownSizeEntries,2);
 });
+
+test('thumbnail inventory is hidden until its optimization is enabled',async t=>{
+ let enabled=false;const globals={indexedDB:new IDBFactory(),fetch:async()=>Response.json({privateData:{scope:'one'},providers:{thumbnailCache:enabled?'tavern':'native'}}),__tavernSprintAssetCache:{manage:async()=>({policies:{},categories:[{id:'thumbnails',entries:1,bytes:4,available:true}]})}};
+ const manager=management.createCacheManager({globals});t.after(()=>manager.dispose());
+ assert.equal((await manager.summary()).categories.some(c=>c.id==='thumbnails'),false);enabled=true;assert.equal((await manager.summary()).categories.some(c=>c.id==='thumbnails'),true);
+});

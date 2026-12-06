@@ -6,16 +6,16 @@ import { createDiagnostics } from '../frontend/diagnostics.js';
 import { createI18n } from '../frontend/i18n.js';
 import { unzipSync, strFromU8 } from '../frontend/vendor/fflate.js';
 const tick=()=>new Promise(resolve=>setTimeout(resolve,20));
-function setup(t,fetchImpl=async()=>Response.json({format:1,version:'0.1.21',log:{entries:[]}})) {
+function setup(t,fetchImpl=async()=>Response.json({format:1,version:'0.1.21',log:{entries:[]}}),state={runtime:{active:true}}) {
     const dom=new JSDOM('<section></section>',{url:'https://example.test'});t.after(()=>dom.window.close());const w=dom.window;
     let blob,downloads=0,confirms=0;const events=new EventEmitter();
     w.Blob=Blob;w.fetch=fetchImpl;w.URL.createObjectURL=value=>{blob=value;return 'blob:test';};w.URL.revokeObjectURL=()=>{};
     w.HTMLAnchorElement.prototype.click=function(){downloads++;assert.match(this.download,/\.zip$/);};w.confirm=()=>{confirms++;return true;};
     const context={chat:[{mes:'PRIVATE CHAT'}],characters:[{name:'PRIVATE CARD'}],characterId:0,eventSource:events,eventTypes:{GENERATE_AFTER_DATA:'data',CHAT_CHANGED:'changed'}};
     const controller=new AbortController(),d=w.document;
-    const diagnostics=createDiagnostics({container:d.querySelector('section'),globals:w,getContext:()=>context,signal:controller.signal,i18n:createI18n({globals:w,loadLocale:async()=>({})}),read:()=>({runtime:{active:true}})});
+    const diagnostics=createDiagnostics({container:d.querySelector('section'),globals:w,getContext:()=>context,signal:controller.signal,i18n:createI18n({globals:w,loadLocale:async()=>({})}),read:()=>state});
     t.after(()=>diagnostics.dispose());
-    return {w,d,events,controller,get downloads(){return downloads;},get confirms(){return confirms;},files:async()=>Object.fromEntries(Object.entries(unzipSync(new Uint8Array(await blob.arrayBuffer()))).map(([name,value])=>[name,strFromU8(value)]))};
+    return {w,d,events,controller,diagnostics,get downloads(){return downloads;},get confirms(){return confirms;},files:async()=>Object.fromEntries(Object.entries(unzipSync(new Uint8Array(await blob.arrayBuffer()))).map(([name,value])=>[name,strFromU8(value)]))};
 }
 test('one click downloads default ZIP, opt-ins start unchecked and require explicit confirmation',async t=>{
     const env=setup(t);const button=env.d.querySelector('.ts-debug-export');
@@ -32,4 +32,19 @@ test('failed download recovers button and identity abort prevents delayed sensit
     env.d.querySelector('.ts-debug-export').click();await tick();assert.equal(env.downloads,0);assert.equal(env.d.querySelector('.ts-debug-export').disabled,false);assert.equal(env.d.querySelector('.ts-debug-feedback').dataset.tone,'error');
     let resolve;env.w.fetch=()=>new Promise(r=>{resolve=r;});env.d.querySelector('.ts-debug-export').click();await tick();env.controller.abort();resolve(Response.json({format:1}));await tick();
     assert.equal(env.downloads,0);assert.equal(env.d.querySelector('.ts-debug-export').disabled,true);
+});
+
+
+test('thumbnail counters coexist with ZIP export and disabled provider metadata stays available',async t=>{
+    const state={runtime:{active:true,providers:{thumbnailCache:'tavern'}},features:[{id:'thumbnailCache',label:'缩略图本地缓存',provider:'tavern',savedProvider:'tavern',status:{state:'active',label:'运行中'}}]};
+    const env=setup(t,undefined,state),stats={hits:2,savedBytes:830,networkRequests:3,bypasses:0,refreshes:1,refreshFailures:0,file:'PRIVATE FILE'};
+    env.w.__tavernSprintAssetCache={snapshot:()=>({active:true,thumbnails:stats})};
+    env.diagnostics.refresh();env.d.querySelector('.ts-debug-export').click();await tick();
+    let files=await env.files(),diagnostics=JSON.parse(files['diagnostics.json']);
+    assert.deepEqual(diagnostics.snapshots['缩略图本地缓存'],{hits:2,savedBytes:830,networkRequests:3,bypasses:0,refreshes:1,refreshFailures:0});
+    assert.ok(!JSON.stringify(files).includes('PRIVATE FILE'));
+    state.runtime.providers.thumbnailCache='native';state.features[0].provider='native';state.features[0].savedProvider='native';state.features[0].status.state='inactive';
+    env.diagnostics.refresh();assert.doesNotMatch(env.d.querySelector('.ts-diagnostic-features').textContent,/缩略图/);
+    env.d.querySelector('.ts-debug-export').click();await tick();files=await env.files();diagnostics=JSON.parse(files['diagnostics.json']);
+    assert.equal(diagnostics.features[0].provider,'native');assert.equal(diagnostics.snapshots['缩略图本地缓存'],undefined);
 });
