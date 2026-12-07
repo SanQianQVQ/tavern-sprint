@@ -8,12 +8,12 @@ import { createCachePanel } from './cache-panel.js';
 import { createCdnPanel } from './cdn-panel.js';
 import { createDiagnostics } from './diagnostics.js';
 import { cacheCapability } from './cache-capabilities.js';
-import { applyStartupOwnership, reconcileCharacterOwnership, reconcileSettingsOwnership, settingsOwnershipTarget } from './startup.js';
-import { installAssetCache } from './asset-cache.js';
+import { applyStartupOwnership, reconcileCharacterOwnership, reconcileSettingsOwnership, reconcileToolkitOwnership, captureCompanionOwnership, settingsOwnershipTarget } from './startup.js';
+import { assetCacheRequested, installAssetCache } from './asset-cache.js';
 import { createConnectionMonitor } from './connection.js';
 import { ASSET_CACHE_FEATURES, FEATURES, defaultProviders } from '../shared/features.js';
 import { normalizeProviders, providerOptions, featureStatus, statusTone } from './config.js';
-import { detectCapabilities, installRuntime } from './runtime.js';
+import { detectCapabilities, installRuntime, installCompanionControls } from './runtime.js';
 
 import { createUpdateClient, extensionUpdateTarget, waitForUpdateReadiness } from './updates.js';
 
@@ -23,6 +23,7 @@ const registry = await import('/scripts/extensions.js');
 const key = 'tavernSprint';
 const i18n = getI18n();
 const t = i18n.t;
+const onCompanionReload = () => globalThis.toastr.warning(`${t('柏宝库设置切换待刷新；本页保留按需读取')} ${t('保存成功后刷新，应用新的优化方式。')}`, 'TavernSprint');
 // Locale downloads overlap startup and never gate extension activation.
 const languageInitialization = i18n.setLanguage(i18n.preference).catch(error => ({ error }));
 const api = '/api/plugins/tavern-sprint';
@@ -37,7 +38,7 @@ try {
         const response = await fetch(`${api}/config`, { cache: 'no-store' });
         if (response.ok) config = await response.json();
     }
-    if (config) { server = config; providers = config.providers; }
+    if (config) { server = config; providers = config.configuredProviders ?? config.providers; }
 } catch (error) { debugLog.record('configuration-read',error); console.warn('[TavernSprint]', error); }
 function readCapabilities(activationSettled = false) {
     const result = detectCapabilities(document, globalThis, registry, { activationSettled });
@@ -53,12 +54,27 @@ let replacingRuntime = false;
 const managementLifetime = new AbortController();
 managementLifetime.signal.addEventListener('abort',()=>debugLog.dispose(),{once:true});
 installResourceProvenance({ signal: managementLifetime.signal });
-let cacheManager, cachePanel, cdnPanel;
+let cacheManager, cachePanel, cdnPanel, companionControls;
+managementLifetime.signal.addEventListener('abort', () => companionControls?.dispose(), { once: true });
 let saving = false;
 let preloadMetrics;
 let capabilities = readCapabilities();
-if (server && providers.mvuPreload === 'tavern') installAssetCache();
-let runtime = installRuntime({ providers, capabilities, registry, configurationWrites: true, mvuRefreshMode: bootMvuRefreshMode });
+if (server && assetCacheRequested(providers)) {
+    const earlyCache = globalThis.__tavernSprintAssetCache;
+    if (!earlyCache) installAssetCache();
+    else void Promise.resolve(earlyCache.ready).then(() => {
+        if (!earlyCache.snapshot().closed || managementLifetime.signal.aborted || globalThis.__tavernSprintConsentAccepted !== true || globalThis.__tavernSprintAssetCache !== earlyCache) return;
+        // Retry an interrupted early connection once at the authorized workbench boundary.
+        // It has its own bounded wait and never holds extension activation or repeats.
+        const connection = new AbortController();
+        const cancel = () => connection.abort(managementLifetime.signal.reason);
+        managementLifetime.signal.addEventListener('abort', cancel, { once: true });
+        const timer = setTimeout(() => connection.abort(new DOMException('资源缓存注册超时，请刷新后重试', 'TimeoutError')), 15000);
+        const cache = installAssetCache({ signal: connection.signal });
+        void cache.ready.finally(() => { clearTimeout(timer); managementLifetime.signal.removeEventListener('abort', cancel); });
+    });
+}
+let runtime = installRuntime({ providers, capabilities, registry, configurationWrites: true, mvuRefreshMode: bootMvuRefreshMode, onCompanionReload });
 function watchManagementIdentity() {
     runtime.configurationSignal.addEventListener('abort', () => { if (!replacingRuntime) { managementLifetime.abort(); cacheManager?.dispose(); } }, { once:true });
 }
@@ -259,21 +275,20 @@ function activateCacheView(id) {
 }
 const cacheStatusChanged = () => {
     const observed = readCapabilities(activationSettled);
+    runtime.updateThumbnailCache(observed.thumbnailCache);
     for (const name of ASSET_CACHE_FEATURES) {
         const select = panel.querySelector(`select[data-feature="${name}"]`);
         const unavailable = observed[name]?.supported === false;
         select.querySelector('option[value="tavern"]').disabled = unavailable;
-        select.disabled = unavailable;
-        if (unavailable) {
-            select.value = 'native';
-            i18n.bindText(select.parentElement.querySelector('.ts-feature-help'), () => t(observed[name].reason));
-        }
+        select.disabled = unavailable && select.value === 'native';
+        i18n.bindText(select.parentElement.querySelector('.ts-feature-help'), () => t(unavailable ? observed[name].reason : FEATURES[name].description));
     }
     updateStatuses();
 };
 globalThis.addEventListener('tavern-sprint:asset-cache-status', cacheStatusChanged);
 globalThis.addEventListener('tavern-sprint:runtime-status', updateStatuses);
 globalThis.addEventListener('tavern-sprint:mvu-status', updateStatuses);
+globalThis.addEventListener('tavern-sprint:character-catalog-progress', updateCharacterLock, { signal: managementLifetime.signal });
 
 const restartFeatures = Object.entries({ ...server?.capabilities, compression:server?.compression || {} }).filter(([, capability]) => capability.requiresRestart);
 if (restartFeatures.length) {
@@ -292,7 +307,19 @@ const groups = [
     {id:'ts-group-5',title:'私人正文缓存',description:'世界书与预设',icon:'lock',area:'cache',names:['worldCache','presetCache']},
     {id:'ts-group-6',title:'扩展资源缓存',description:'静态资源与 MVU 预热',icon:'ui',area:'cache',names:[...ASSET_CACHE_FEATURES.filter(name=>name!=='thumbnailCache'&&!FEATURES[name].experimental),'mvuPreload']},
 ];
-let diagnosticFeatures = [];
+let diagnosticFeatures = [], companionOwners = {}, characterReadActive = false, companionSwitching = {};
+function updateCharacterLock() {
+    const bridge = globalThis.__baibaokuEarlyBridge;
+    const background = globalThis.__tavernSprintCharacterBackground?.snapshot?.();
+    const catalogActive = bootProviders.characterCatalog === 'tavern' && (background
+        ? !background.error && (background.complete || ['indexing', 'interactive'].includes(background.phase))
+        : globalThis.__tavernSprintCharacterSearch?.snapshot?.().active);
+    const owned = Boolean(runtime.snapshot().active && bridge?.installed === true && bridge.characterListAccelerationEnabled === false && (characterReadActive || catalogActive));
+    const pending = ['characterCatalog', 'characterStreaming'].some(name => bootProviders[name] === 'tavern' && providers[name] !== 'tavern');
+    if (companionOwners.characters?.owned === owned && companionOwners.characters.pending === pending && companionOwners.characters.switching === companionSwitching.characters) return;
+    companionOwners = { ...companionOwners, characters: { owned, pending, switching: companionSwitching.characters } };
+    companionControls?.update(companionOwners);
+}
 function updateStatuses() {
     const refreshStatus = panel.querySelector('#ts-mvu-refresh-status');
     if (refreshStatus) {
@@ -302,6 +329,9 @@ function updateStatuses() {
     diagnosticFeatures = [];
     const observed = readCapabilities(activationSettled);
     const current = runtime.snapshot();
+    if (current.companionReloadRequired) {
+        for (const name of ['saveQueue', 'settingsStreaming', 'quickReplyRead', 'presetLazy', 'quickReplyLazy']) observed[name] = { ...observed[name], companionReloadRequired: true };
+    }
     const resources = globalThis.performance?.getEntriesByType?.('resource') || [];
     for (const select of panel.querySelectorAll('select[data-feature]')) {
         const name = select.dataset.feature;
@@ -319,6 +349,20 @@ function updateStatuses() {
         i18n.bindText(draft, () => ['unsaved','reload','restart'].includes(status.state) ? status.label : ''); draft.hidden = !draft.textContent;
 
     }
+    const actual = name => featureStatus({ name, draft: bootProviders[name], saved: bootProviders[name], boot: bootProviders[name], capability: { ...observed[name], companionReloadRequired: false }, runtime: current, globals: globalThis, resources }).state === 'active';
+    const settingsFeatures = ['settingsStreaming', 'quickReplyRead', 'presetLazy', 'quickReplyLazy', 'saveQueue'].filter(name => name === 'saveQueue' ? current.providers.saveQueue === 'tavern' : actual(name));
+    const bridge = globalThis.__baibaokuEarlyBridge;
+    const settingsOwned = current.active && bridge?.installed === true && bridge.settingsAccelerationEnabled === false && settingsFeatures.length > 0;
+    characterReadActive = actual('characterStreaming');
+    companionOwners = {
+        ...companionOwners,
+        lazyAvatars: { switching: companionSwitching.lazyAvatars, owned: current.active && current.providers.lazyAvatars === 'tavern' },
+        chatRendering: { switching: companionSwitching.chatRendering, owned: current.active && current.providers.chatRendering === 'tavern' },
+        settings: { switching: companionSwitching.settings, owned: settingsOwned, features: settingsFeatures.map(name => FEATURES[name].label),
+            pending: current.companionReloadRequired || settingsFeatures.some(name => providers[name] !== 'tavern') },
+    };
+    updateCharacterLock();
+    companionControls?.update(companionOwners);
 }
 function renderControls() {
     const compression = panel.querySelector('.ts-compression');
@@ -346,9 +390,9 @@ function renderControls() {
             for (const item of providerOptions(name, capabilities[name], owners)) {
                 const option = document.createElement('option'); option.value = item.value; i18n.bindText(option, () => t(item.label)); option.disabled = item.disabled; select.append(option);
             }
-            const explicitChoice = [...select.options].some(option => option.value === providers[name] && !option.disabled);
-            select.value = drafts.has(name) && [...select.options].some(option=>option.value === drafts.get(name) && !option.disabled) ? drafts.get(name) : explicitChoice ? providers[name] : selected[name];
-            select.disabled = [...select.options].filter(option => !option.disabled).length === 1;
+            const explicitChoice = [...select.options].some(option => option.value === providers[name]);
+            select.value = drafts.has(name) && [...select.options].some(option=>option.value === drafts.get(name)) ? drafts.get(name) : explicitChoice ? providers[name] : selected[name];
+            select.disabled = select.value === 'native' && [...select.options].filter(option => !option.disabled).length === 1;
             const detail = document.createElement('small'); detail.className = 'ts-feature-help'; detail.id = `ts-help-${name}`;
             select.setAttribute('aria-describedby', detail.id);
             i18n.bindText(detail, () => t(capabilities[name]?.supported === false ? capabilities[name].reason : feature.description)
@@ -405,12 +449,19 @@ renderControls();
 // Registry membership alone does not prove an extension actually activated.
 // Resolve pending ownership after native extension activation settles.
 context.eventSource?.once?.(context.eventTypes?.EXTENSION_SETTINGS_LOADED, async () => {
+    if (runtime.configurationSignal.aborted || managementLifetime.signal.aborted || globalThis.__tavernSprintConsentAccepted !== true) return;
+    const companionReloadRequired = runtime.snapshot().companionReloadRequired;
     replacingRuntime = true;
     await runtime.dispose({ preserveAvatarHints:true });
+    replacingRuntime = false;
+    if (managementLifetime.signal.aborted || globalThis.__tavernSprintConsentAccepted !== true) {
+        managementLifetime.abort(); cacheManager?.dispose();
+        return;
+    }
     activationSettled = true;
     capabilities = readCapabilities(true);
-    runtime = installRuntime({ providers: bootProviders, capabilities, registry, activationSettled: true, configurationWrites: true, mvuRefreshMode: bootMvuRefreshMode });
-    replacingRuntime = false; watchManagementIdentity();
+    runtime = installRuntime({ providers: bootProviders, capabilities, registry, activationSettled: true, configurationWrites: true, mvuRefreshMode: bootMvuRefreshMode, onCompanionReload, companionReloadRequired });
+    watchManagementIdentity();
     renderControls();
 });
 panel.querySelector('.ts-save').addEventListener('click', async event => {
@@ -428,10 +479,17 @@ panel.querySelector('.ts-save').addEventListener('click', async event => {
     const controls = [...panel.querySelectorAll('select, input, .ts-updates button')].map(select => [select, select.disabled]);
     for (const [select] of controls) select.disabled = true;
     setPageFeedback(savingPage, () => t('正在保存配置和酒馆设置…'), 'processing');
-    let remoteWritten = false;
+    let remoteWritten = false, companionChange;
     try {
         signal.throwIfAborted();
         settingsOwnershipTarget(selected);
+        companionChange = captureCompanionOwnership(selected);
+        companionSwitching = {
+            lazyAvatars: selected.lazyAvatars !== 'native', chatRendering: selected.chatRendering !== 'native',
+            settings: settingsOwnershipTarget(selected) !== undefined,
+            characters: selected.characterCatalog === 'baibaoku' || ['characterCatalog', 'characterStreaming'].some(name => selected[name] === 'tavern'),
+        };
+        updateStatuses();
         const native = await import('/script.js');
         signal.throwIfAborted();
         if (typeof native.tavernSprintSaveSettingsConfirmed !== 'function' && typeof native.saveSettings !== 'function') throw new Error(t('当前页面缺少酒馆保存确认接口。请先刷新；若仍不可用，请管理员安装最新版服务器插件，在原启动终端或托管面板重启酒馆服务器，再刷新本页。'));
@@ -456,12 +514,7 @@ panel.querySelector('.ts-save').addEventListener('click', async event => {
             server = result;
         }
         signal.throwIfAborted();
-        for (const [feature, flag] of [['lazyAvatars', 'characterListAvatarLazyLoadEnabled'], ['chatRendering', 'longChatDomRenderOptimizationEnabled']]) {
-            if (ownersFor(feature).baibaixiang && selected[feature] !== 'native') {
-                const toolkit = context.extensionSettings.baiBaiToolkit ||= {};
-                toolkit[flag] = selected[feature] === 'baibaixiang';
-            }
-        }
+        reconcileToolkitOwnership(selected);
         if (server && updatePolicyChanged && !updateServer) {
             try { await readUpdateStatus(); } catch (error) { if (error.status !== 404) throw error; }
             signal.throwIfAborted();
@@ -479,6 +532,7 @@ panel.querySelector('.ts-save').addEventListener('click', async event => {
         else await runtime.confirmSettingsSave(saveRequestId, () => native.saveSettings(), signal);
         signal.throwIfAborted();
         providers = { ...selected };
+        runtime.updateProviders(selected);
         if (savingCache) savedMvuRefreshMode = mvuRefreshMode;
         if (savingPerformance) { compressionDirty = false; syncCompression(); }
         if (savingMaintenance) { savedUpdatePolicy = updatePolicy; if (updatePolicyChanged) updatePolicyInitialized = true; updatePolicyDirty = false; }
@@ -489,12 +543,18 @@ panel.querySelector('.ts-save').addEventListener('click', async event => {
         setPageFeedback(savingPage, savedMessage, savingMaintenance ? 'running' : 'warning');
         globalThis.toastr.success(savedMessage(), 'TavernSprint');
     } catch (error) {
+        if (!signal.aborted && companionChange) {
+            try { companionChange.restore({ signal }); }
+            catch (restoreError) { error = new Error(`${error.message}; ${restoreError.message}`, { cause: error }); }
+        }
+        updateStatuses();
         debugLog.record('settings-save',error);
         const failureMessage = () => t`保存未完成：${t(error.message)}${remoteWritten && error.name !== 'AbortError' ? t('。部分服务器配置可能已保存，请在刷新前重试。') : ''}`;
         setPageFeedback(savingPage, failureMessage, 'error');
         globalThis.toastr.error(failureMessage(), 'TavernSprint', { escapeHtml: true });
     } finally {
         for (const [select, disabled] of controls) select.disabled = disabled;
+        companionSwitching = {}; updateStatuses();
         saving = false; updateSaveVisibility();
         syncUpdateButtons(); syncCompression();
         panel.querySelector('.ts-update-auto-enabled').disabled = !panel.querySelector('.ts-update-check-enabled').checked;
@@ -505,6 +565,8 @@ const diagnostics = createDiagnostics({ i18n, retryMvu: url => runtime.retryMvu(
     return {runtime:runtime.snapshot(),preload:preloadMetrics,features:diagnosticFeatures};
 } });
 (document.querySelector('#extensions_settings2') || document.querySelector('#extensions_settings')).append(panel);
+companionControls = installCompanionControls({ globals: globalThis, i18n, onHint: message => globalThis.toastr.info(message, 'TavernSprint', { escapeHtml: true }) });
+updateStatuses();
 themeController.refresh();
 
 const updateTarget = extensionUpdateTarget(import.meta.url, registry);

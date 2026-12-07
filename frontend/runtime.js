@@ -97,9 +97,28 @@ function installChatRendering(document) {
     return () => style.remove();
 }
 
-/** Changing owners requires disposing the old runtime (which drains writes), then installing anew. */
-export function installRuntime({ providers = {}, capabilities = {}, metrics = {}, globals = globalThis, document = globals.document, registry = {}, activationSettled = false, configurationWrites = false, mvuRefreshMode = 'auto' } = {}) {
+/** Observe only the companion's published state boundaries, retaining their latest values. */
+function observeCompanionProperty(object, key, change, cleanups, transform = value => value) {
+    const descriptor = Object.getOwnPropertyDescriptor(object, key);
+    if (descriptor && (!descriptor.configurable || !Object.hasOwn(descriptor, 'value'))) return;
+    let value = object[key];
+    const get = () => value;
+    const set = next => { value = transform(next); change(value); };
+    Object.defineProperty(object, key, { configurable: true, enumerable: descriptor?.enumerable ?? true, get, set });
+    cleanups.push(() => {
+        if (Object.getOwnPropertyDescriptor(object, key)?.get !== get) return;
+        if (!descriptor && value === undefined) delete object[key];
+        else Object.defineProperty(object, key, { ...descriptor, configurable: true, enumerable: descriptor?.enumerable ?? true, writable: descriptor?.writable ?? true, value });
+    });
+}
+
+/** Keep one transport while hot companion changes yield only the overlapping feature. */
+export function installRuntime({ providers = {}, capabilities = {}, metrics = {}, globals = globalThis, document = globals.document, registry = {}, activationSettled = false, configurationWrites = false, mvuRefreshMode = 'auto', onCompanionReload = () => {}, companionReloadRequired = false } = {}) {
     if (globals[INSTANCE]) return globals[INSTANCE];
+    providers = { ...providers };
+    let active = true;
+    let ownershipActive = true;
+    let notifying = false;
     const current = detectCapabilities(document, globals, registry, { activationSettled });
     for (const [feature, capability] of Object.entries(capabilities)) {
         if (capability.supported === false && !capability.pending && !capability.conflict && current[feature]?.supported !== false) current[feature] = capability;
@@ -121,10 +140,15 @@ export function installRuntime({ providers = {}, capabilities = {}, metrics = {}
     let avatarHints = globals[Symbol.for('tavern-sprint.avatar-hints')];
     if (enabled.lazyAvatars) avatarHints = installAvatarHints({ document, globals, metrics });
     else if (providers.lazyAvatars !== 'tavern' || !current.lazyAvatars.pending) avatarHints?.dispose();
-    if (enabled.chatRendering) cleanups.push(installChatRendering(document));
+    let removeChatRendering = enabled.chatRendering ? installChatRendering(document) : null;
+    cleanups.push(() => removeChatRendering?.());
     const originalFetch = globals.fetch;
     const configurationLifetime = new AbortController();
     const clearEntityReaders = event => {
+        ownershipActive = false;
+        companionReloadRequired = false;
+        enabled.saveQueue = false;
+        removeChatRendering?.(); removeChatRendering = null;
         if (event?.type !== 'pagehide' || !event.persisted) avatarHints?.dispose({ restore:event?.type !== 'pagehide' });
         globals.__tavernSprintConsentAccepted = false;
         delete globals.__tavernSprintConsent;
@@ -148,22 +172,110 @@ export function installRuntime({ providers = {}, capabilities = {}, metrics = {}
     effective.thumbnailCache = enabled.thumbnailCache ? 'tavern' : 'native';
     const transport = createTransport({ fetch: (...args) => originalFetch.apply(globals, args), origin: globals.location.origin, enabled, metrics, onIdentityChanged: clearEntityReaders, FormDataClass:globals.FormData, onThumbnailSaved:thumbnail=>globals.__tavernSprintAssetCache?.refreshThumbnail(thumbnail) });
     const entityReaders = ['presetLazy', 'quickReplyLazy', 'characterCatalog', 'quickReplyRead', 'settingsStreaming'].some(key => providers[key] === 'tavern');
-    const networkEnabled = enabled.readCoalescing || enabled.saveQueue || enabled.parallelBackgrounds || mvuRequested || enabled.thumbnailCache || entityReaders || configurationWrites;
+    const networkEnabled = enabled.readCoalescing || providers.saveQueue === 'tavern' || enabled.parallelBackgrounds || mvuRequested || enabled.thumbnailCache || entityReaders || configurationWrites;
     if (networkEnabled) globals.fetch = transport.fetch;
     if (entityReaders || configurationWrites || mvuRequested) {
         globals.addEventListener('pagehide', clearEntityReaders);
         cleanups.push(() => globals.removeEventListener('pagehide', clearEntityReaders));
     }
-    let active = true;
+    const ownershipCleanups = [];
+    const watched = new WeakMap();
+    const watch = (object, key, change, transform) => {
+        if (!object || typeof object !== 'object') return;
+        let keys = watched.get(object);
+        if (!keys) watched.set(object, keys = new Set());
+        if (keys.has(key)) return;
+        keys.add(key);
+        observeCompanionProperty(object, key, change, ownershipCleanups, transform);
+    };
+    function notifyOwnership() {
+        if (notifying) return;
+        notifying = true;
+        queueMicrotask(() => {
+            notifying = false;
+            if (active && ownershipActive) globals.dispatchEvent?.(new globals.Event('tavern-sprint:runtime-status'));
+        });
+    }
+    function reconcileOwnership() {
+        if (!active || !ownershipActive) return;
+        const observed = detectCapabilities(document, globals, registry, { activationSettled });
+        for (const feature of ['lazyAvatars', 'chatRendering', 'saveQueue']) {
+            current[feature] = observed[feature];
+            const allowed = capabilities[feature]?.supported !== false || capabilities[feature]?.pending || capabilities[feature]?.conflict;
+            const next = providers[feature] === 'tavern' && allowed && current[feature].supported;
+            if (feature === 'lazyAvatars' && enabled[feature] !== next) {
+                if (next) avatarHints = installAvatarHints({ document, globals, metrics });
+                else { avatarHints?.dispose(); avatarHints = null; }
+            }
+            if (feature === 'chatRendering' && enabled[feature] !== next) {
+                removeChatRendering?.();
+                removeChatRendering = next ? installChatRendering(document) : null;
+            }
+            enabled[feature] = Boolean(next);
+            const external = Object.entries(current[feature].providerAvailability ?? {}).find(([, state]) => state.active)?.[0];
+            effective[feature] = next ? 'tavern' : external ?? 'native';
+        }
+        notifyOwnership();
+    }
+    const changed = value => {
+        // Releasing happens synchronously. Restoration waits until the companion finishes
+        // removing its own attributes, styles and observers in the same call stack.
+        if (value === false) queueMicrotask(reconcileOwnership);
+        else reconcileOwnership();
+    };
+    function bindToolkit(toolkit) {
+        if (!toolkit || typeof toolkit !== 'object') return;
+        const avatar = state => { watch(state, 'enabled', changed); changed(state); };
+        const chat = state => { watch(state, 'installed', changed); changed(state); };
+        watch(toolkit, '__baiBaiToolkitCharacterListAvatarLazyLoad', avatar);
+        watch(toolkit, 'longChatDomRenderOptimization', chat);
+        avatar(toolkit.__baiBaiToolkitCharacterListAvatarLazyLoad);
+        chat(toolkit.longChatDomRenderOptimization);
+    }
+    function bindBridge(bridge) {
+        if (!bridge || typeof bridge !== 'object') return;
+        const guard = (value, settings) => {
+            if (!active || !ownershipActive) return value;
+            const lazy = globals.__tavernSprintPresetCatalog || globals.__tavernSprintQuickReplies;
+            if (value === true && lazy) {
+                if (!companionReloadRequired) onCompanionReload();
+                companionReloadRequired = true;
+                notifyOwnership();
+                return false;
+            }
+            if (settings && value === false) companionReloadRequired = false;
+            return value;
+        };
+        watch(bridge, 'settingsAccelerationEnabled', changed, value => guard(value, true));
+        watch(bridge, 'lazyThemeLoadingEnabled', changed, value => guard(value, false));
+        watch(bridge, 'characterListAccelerationEnabled', changed);
+        changed(bridge);
+    }
+    watch(globals, '__baiBaiToolkitExtensionInstalled', bindToolkit);
+    watch(globals, '__baibaokuEarlyBridge', bindBridge);
+    bindToolkit(globals.__baiBaiToolkitExtensionInstalled);
+    bindBridge(globals.__baibaokuEarlyBridge);
     let disposed;
     const runtime = {
+        updateThumbnailCache(capability) {
+            if (!active || !ownershipActive) return;
+            enabled.thumbnailCache = providers.thumbnailCache === 'tavern' && capability?.supported === true;
+            effective.thumbnailCache = enabled.thumbnailCache ? 'tavern' : 'native';
+        },
+        updateProviders(selected) {
+            for (const feature of ['lazyAvatars', 'chatRendering', 'saveQueue']) providers[feature] = selected[feature] ?? 'native';
+            reconcileOwnership();
+        },
         retryMvu: url => mvu?.retry(url) ?? false,
         configurationSignal: configurationLifetime.signal,
         confirmSettingsSave: transport.confirmSettingsSave,
-        snapshot: () => ({ active, providers: { ...effective }, capabilities: structuredClone(current), metrics: { ...metrics }, mvu:mvu?.snapshot() ?? null, ...transport.snapshot() }),
+        snapshot: () => ({ active, companionReloadRequired, providers: { ...effective }, capabilities: structuredClone(current), metrics: { ...metrics }, mvu:mvu?.snapshot() ?? null, ...transport.snapshot() }),
         dispose({ preserveAvatarHints = false } = {}) {
             if (disposed) return disposed;
             active = false;
+            ownershipActive = false;
+            companionReloadRequired = false;
+            for (const cleanup of ownershipCleanups.reverse()) cleanup();
             if (!preserveAvatarHints) avatarHints?.dispose();
             globals[Symbol.for('tavern-sprint.startup-templates')]?.dispose();
             globals[Symbol.for('tavern-sprint.startup-read-ahead')]?.dispose();
@@ -179,4 +291,95 @@ export function installRuntime({ providers = {}, capabilities = {}, metrics = {}
     };
     globals[INSTANCE] = runtime;
     return runtime;
+}
+
+/** Decorate the five known companion controls without changing their settings handlers. */
+export function installCompanionControls({ globals = globalThis, document = globals.document, i18n, onHint = () => {} } = {}) {
+    const controls = [
+        ['lazyAvatars', 'bai_bai_toolkit_character_list_avatar_lazy_load_enabled', 'baibaixiang'],
+        ['chatRendering', 'bai_bai_toolkit_long_chat_dom_render_optimization_enabled', 'baibaixiang'],
+        ['settings', 'bai_bai_toolkit_baibaoku_settings_acceleration_enabled', 'baibaoku'],
+        ['themes', 'bai_bai_toolkit_baibaoku_lazy_theme_loading_enabled', 'baibaoku'],
+        ['characters', 'bai_bai_toolkit_fast_character_list_enabled', 'baibaoku'],
+    ];
+    const records = new Map(), t = i18n.t;
+    let owners = {}, closed = false;
+    const restore = record => {
+        record.input.hidden = record.hidden;
+        record.display.remove(); record.note.remove();
+        record.row.removeAttribute('data-tavern-sprint-managed');
+        for (const [name, value] of record.attributes) {
+            if (value === null) record.row.removeAttribute(name);
+            else record.row.setAttribute(name, value);
+        }
+        for (const type of ['click', 'keydown', 'input', 'change']) record.row.removeEventListener(type, record.guard, true);
+    };
+    function sync() {
+        if (closed) return;
+        for (const [name, id, provider] of controls) {
+            const ownership = owners[name === 'themes' ? 'settings' : name];
+            const input = document.getElementById(id), row = input?.closest('label');
+            let record = records.get(name);
+            const managed = ownership?.owned || ownership?.switching;
+            if (record && (!managed || record.input !== input || record.row !== row)) {
+                restore(record); records.delete(name); record = null;
+            }
+            if (!managed || !input || !row) continue;
+            if (!record) {
+                const display = document.createElement('input');
+                display.type = 'checkbox'; display.checked = true; display.disabled = true; display.className = 'checkbox';
+                display.setAttribute('aria-hidden', 'true'); display.dataset.tavernSprintDisplay = ''; display.dataset.tavernSprintDecoration = '';
+                const note = document.createElement('small');
+                note.className = 'ts-companion-owner'; note.id = `ts-managed-${name}`; note.dataset.tavernSprintDecoration = '';
+                record = { input, row, display, note, hidden: input.hidden,
+                    attributes: ['tabindex', 'role', 'aria-disabled', 'aria-describedby', 'title'].map(key => [key, row.getAttribute(key)]) };
+                record.guard = event => {
+                    // Only the exact input event created by our reconciliation may cross this lock.
+                    if (event.type === 'input' && event[Symbol.for('tavern-sprint.companion-handoff')] === input) return;
+                    if (event.type === 'keydown' && !['Enter', ' '].includes(event.key)) return;
+                    event.preventDefault(); event.stopImmediatePropagation();
+                    if (event.target === input) input.checked = record.realChecked;
+                    if (event.type === 'click' || event.type === 'keydown') onHint(record.hint);
+                };
+                for (const type of ['click', 'keydown', 'input', 'change']) row.addEventListener(type, record.guard, true);
+                input.before(display); row.append(note); input.hidden = true;
+                row.dataset.tavernSprintManaged = name; row.tabIndex = 0; row.setAttribute('role', 'button'); row.setAttribute('aria-disabled', 'true');
+                row.setAttribute('aria-describedby', [row.getAttribute('aria-describedby'), note.id].filter(Boolean).join(' '));
+                records.set(name, record);
+            }
+            // The real checkbox reflects the inactive companion, never the managed checkmark.
+            if (!ownership.switching) input.checked = false;
+            record.realChecked = input.checked;
+            const label = name === 'themes' ? t('设置依赖由 TavernSprint 管理；主题懒加载关闭') : t('由 TavernSprint 提供');
+            const text = ownership.switching ? t('正在保存配置和酒馆设置…') : ownership.pending ? `${label} · ${t('已保存 · 待刷新')}` : label;
+            if (record.note.textContent !== text) record.note.textContent = text;
+            let hint = name === 'settings' || name === 'themes'
+                ? t('TavernSprint 正在处理：{0}。请在 TavernSprint 中将这些项目改为可用的“柏宝库”或“酒馆默认（不接管）”并保存；仅切换其中一项可能仍有占用。', (ownership.features || []).map(value => t(value)).join(' / '))
+                : t('此功能由 TavernSprint 提供。请在 TavernSprint 中选择“{0}”或“酒馆默认（不接管）”并保存。', t(provider === 'baibaoku' ? '柏宝库' : '柏宝箱'));
+            if (name === 'themes') hint = t('主题懒加载依赖柏宝库设置加速，当前保持关闭以避免重复接管。{0}', hint);
+            if (ownership.pending) hint += ` ${t('配置已保存。刷新页面后启用新的接管方式，无需重启酒馆服务器。')}`;
+            if (ownership.switching) hint = t('正在保存配置和酒馆设置…');
+            record.hint = hint; row.title = hint;
+        }
+    }
+    // MutationObserver already batches DOM insertion. Ignore our own display changes;
+    // only extension settings containers are observed, never chat or the whole document.
+    const observer = new globals.MutationObserver(records => {
+        if (records.some(record => !record.target.closest?.('[data-tavern-sprint-decoration], #tavern-sprint-settings')
+            && [...record.addedNodes, ...record.removedNodes].some(node => !node.matches?.('[data-tavern-sprint-decoration], #tavern-sprint-settings')))) sync();
+    });
+    for (const id of ['extensions_settings', 'extensions_settings2']) {
+        const container = document.getElementById(id);
+        if (container) observer.observe(container, { childList: true, subtree: true });
+    }
+    const unsubscribe = i18n.subscribe(sync);
+    return {
+        update(value) { owners = value; sync(); },
+        dispose() {
+            if (closed) return;
+            closed = true; observer.disconnect(); unsubscribe();
+            for (const record of records.values()) restore(record);
+            records.clear();
+        },
+    };
 }

@@ -6,7 +6,8 @@ export const assetCacheRequested = providers => providers?.mvuPreload==='tavern'
 
 /** The browser keeps its native module URLs, order, and HTTP authentication. */
 export function installAssetCache({globals=globalThis,document=globals.document,signal,connectOnly=false}={}) {
-    if(globals.__tavernSprintAssetCache)return globals.__tavernSprintAssetCache;
+    const existingRuntime=globals.__tavernSprintAssetCache;
+    if(existingRuntime && (!existingRuntime.snapshot().closed || globals.__tavernSprintConsentAccepted===false))return existingRuntime;
     let registration,closed=false,timer,externalTimer,noticeTimer,thumbnailTimer,refreshing,identityChanged=false,managedWorker;
     const t=getI18n(globals).t, externalNotices=new Map();
     const requests=new Set();
@@ -213,7 +214,7 @@ export function installAssetCache({globals=globalThis,document=globals.document,
     }
     const runtime={
         ready:null,
-        snapshot:()=>({...state}),
+        snapshot:()=>({...state,closed}),
         async prepare({core=[],modules=[],styles=[],providers={}}={}) {
             if(!await runtime.ready)return;
             const active=new Set(modules.map(url=>new URL(url,globals.location.href).pathname));
@@ -267,7 +268,7 @@ export function installAssetCache({globals=globalThis,document=globals.document,
             return request('tavern-sprint-assets-sources', { entries }, { operationSignal });
         },
         async clear(){const result=await runtime.manage('remove',{target:{level:'default'}});state.bytes=Math.max(0,state.bytes-(result.removedBytes||0));if(result.requiresReload)state.pendingReload=true;changed();return result;},
-        dispose(){if(closed)return;const worker=service?.controller||registration?.active;closed=true;try{if(isOurs(worker))worker.postMessage({type:'tavern-sprint-assets-dispose'});}catch{};for(const finish of [...requests])finish(new DOMException('Resource cache closed','AbortError'));globals.clearTimeout(timer);globals.clearTimeout(externalTimer);globals.clearTimeout(noticeTimer);globals.clearTimeout(thumbnailTimer);service?.removeEventListener('message',onMessage);service?.removeEventListener('controllerchange',onControllerChange);globals.removeEventListener?.('focus',focus);state.active=false;changed();},
+        dispose(){if(closed)return;const worker=service?.controller||registration?.active;closed=true;try{if(isOurs(worker))worker.postMessage({type:'tavern-sprint-assets-dispose'});}catch{};for(const finish of [...requests])finish(signal?.reason || new DOMException('Resource cache closed','AbortError'));globals.clearTimeout(timer);globals.clearTimeout(externalTimer);globals.clearTimeout(noticeTimer);globals.clearTimeout(thumbnailTimer);service?.removeEventListener('message',onMessage);service?.removeEventListener('controllerchange',onControllerChange);globals.removeEventListener?.('focus',focus);state.active=false;changed();},
     };
     globals.__tavernSprintAssetCache=runtime;
     runtime.ready=(async()=>{

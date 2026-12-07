@@ -336,3 +336,13 @@ test('real startup deadline cancels stalled registration or status and resumes n
   assert.deepEqual(f.appended,['/core.js']);assert.equal(f.timers.size,0);
  }
 });
+
+test('early native fallback retains configured provider choices separately for settings saves',async t=>{
+ const {document}=new JSDOM('',{url:'http://localhost/'}).window;t.after(()=>document.defaultView.close());
+ document.defaultView.DOMTokenList.prototype.supports=()=>true;
+ const running=early.startPreloading(document,async()=>acceptedResponse({core:[],providers:{thumbnailCache:'tavern',characterResourceCache:'tavern'},capabilities:{thumbnailCache:{supported:true},characterResourceCache:{supported:true}}}),{globals:{}});
+ const plan=await running.plan;await running.preload;
+ assert.equal(plan.providers.thumbnailCache,'native');
+ assert.equal(plan.configuredProviders?.thumbnailCache,'tavern');
+ assert.equal(plan.configuredProviders?.characterResourceCache,'tavern');
+});

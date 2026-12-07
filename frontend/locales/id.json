@@ -805,5 +805,13 @@
   "原生读取": "Pembacaan bawaan",
   "缓存命中 {0} 次 · 节省下载约 {1} · 联网读取 {2} 次": "Hit cache: {0} · Unduhan dihemat: ~{1} · Pembacaan jaringan: {2}",
   "保存后更新 {0} 次 · 更新未完成 {1} 次 · 原生读取 {2} 次": "Pembaruan setelah disimpan: {0} · Belum selesai: {1} · Pembacaan bawaan: {2}",
-  "命中表示该次缩略图未回源。节省下载按复用图片正文估算，不含响应头；缓存服务重启后统计清零。": "Hit berarti gambar mini disajikan tanpa menghubungi server. Penghematan memperkirakan byte isi gambar yang digunakan kembali, tidak termasuk header. Penghitung direset saat layanan cache dimulai ulang."
+  "命中表示该次缩略图未回源。节省下载按复用图片正文估算，不含响应头；缓存服务重启后统计清零。": "Hit berarti gambar mini disajikan tanpa menghubungi server. Penghematan memperkirakan byte isi gambar yang digunakan kembali, tidak termasuk header. Penghitung direset saat layanan cache dimulai ulang.",
+  "柏宝库设置切换待刷新；本页保留按需读取": "Peralihan pengaturan BaiBaoKu menunggu muat ulang; pembacaan sesuai kebutuhan tetap aktif di halaman ini",
+  "柏宝箱运行设置接口不可用，请等待扩展就绪或更新后重试": "Pengaturan runtime BaiBai Toolkit tidak tersedia. Tunggu ekstensi dimuat atau perbarui, lalu coba lagi.",
+  "柏宝箱未确认运行设置切换；已保留实际状态，请重试": "BaiBai Toolkit belum mengonfirmasi perubahan pengaturan runtime. Status sebenarnya dipertahankan; coba lagi.",
+  "由 TavernSprint 提供": "Disediakan oleh TavernSprint",
+  "设置依赖由 TavernSprint 管理；主题懒加载关闭": "Dependensi pengaturan dikelola TavernSprint; pemuatan tema sesuai kebutuhan nonaktif",
+  "此功能由 TavernSprint 提供。请在 TavernSprint 中选择“{0}”或“酒馆默认（不接管）”并保存。": "Fitur ini disediakan oleh TavernSprint. Di TavernSprint, pilih “{0}” atau “SillyTavern (native)” lalu simpan.",
+  "TavernSprint 正在处理：{0}。请在 TavernSprint 中将这些项目改为可用的“柏宝库”或“酒馆默认（不接管）”并保存；仅切换其中一项可能仍有占用。": "TavernSprint menangani: {0}. Di TavernSprint, ubah item ini ke opsi “BaiBaoKu” atau “SillyTavern (native)” yang tersedia lalu simpan. Mengubah satu item saja mungkin masih menyisakan penyedia aktif.",
+  "主题懒加载依赖柏宝库设置加速，当前保持关闭以避免重复接管。{0}": "Pemuatan tema sesuai kebutuhan memerlukan akselerasi pengaturan BaiBaoKu dan tetap nonaktif untuk menghindari konflik. {0}"
 }

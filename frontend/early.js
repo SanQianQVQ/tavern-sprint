@@ -56,6 +56,8 @@ export function startPreloading(document, fetchImpl = globalThis.fetch, { global
         return response.json();
     }
     const rawPlan = readPlan('core').catch(async error => { await suspendConsentWorker(globals); throw error; }).then(async current => {
+        // Runtime fallbacks must not overwrite the user's saved provider choices.
+        current.configuredProviders = { ...current.providers };
         if (!hasCurrentConsent(current.consent)) {
             current.providers = Object.fromEntries(Object.keys(current.providers || {}).map(name => [name, 'native']));
             current.core = []; current.extensions = []; current.styles = [];
@@ -83,7 +85,7 @@ export function startPreloading(document, fetchImpl = globalThis.fetch, { global
         const abort = new AbortController();
         let timer;
         const deadline = new Promise(resolve => {
-            timer = (globals.setTimeout || setTimeout)(() => { abort.abort(); resolve(null); }, 15000);
+            timer = (globals.setTimeout || setTimeout)(() => { abort.abort(new DOMException('资源缓存注册超时，请刷新后重试', 'TimeoutError')); resolve(null); }, 15000);
         });
         const connect = (async () => {
             const { installAssetCache } = await importModule('./asset-cache.js');

@@ -278,3 +278,28 @@ test('MVU retry metadata passes through the worker client only with bounded know
   await assert.rejects(cache.warmMvu('https://cdn.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate/artifact/bundle.js'),error=>error.code===undefined&&error.httpStatus===undefined&&error.receivedBytes===undefined);
  } finally {cache.dispose();}
 });
+
+test('a normal authorized connection replaces a startup-aborted cache instance and can serve cached resources', async () => {
+ const f=fixture(),service=f.globals.navigator.serviceWorker,abort=new AbortController();
+ f.globals.__tavernSprintConsentAccepted=true;
+ service.getRegistrations=()=>new Promise(()=>{});
+ const first=installAssetCache({globals:f.globals,signal:abort.signal});abort.abort();
+ assert.equal(await first.ready,false);
+ assert.equal(first.snapshot().closed,true);
+ service.getRegistrations=async()=>[];
+ const recovered=installAssetCache({globals:f.globals});
+ try {
+  assert.notEqual(recovered,first);assert.equal(await recovered.ready,true);
+  await recovered.prepare({providers:{assetCache:'tavern'},core:['/script.js']});
+  assert.equal(recovered.snapshot().active,true);assert.equal(recovered.snapshot().hits,2);
+ } finally {recovered.dispose();}
+});
+
+test('a cache closed by consent revocation cannot reconnect through a late install request', async () => {
+ const f=fixture(),abort=new AbortController();
+ f.globals.__tavernSprintConsentAccepted=true;
+ const first=installAssetCache({globals:f.globals,signal:abort.signal});await first.ready;
+ f.globals.__tavernSprintConsentAccepted=false;abort.abort();
+ assert.equal(installAssetCache({globals:f.globals}),first);
+ assert.equal(f.registered(),1);assert.equal(first.snapshot().closed,true);
+});

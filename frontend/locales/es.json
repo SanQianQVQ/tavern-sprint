@@ -805,5 +805,13 @@
   "原生读取": "Lecturas nativas",
   "缓存命中 {0} 次 · 节省下载约 {1} · 联网读取 {2} 次": "Aciertos de caché: {0} · Descarga ahorrada: ~{1} · Lecturas de red: {2}",
   "保存后更新 {0} 次 · 更新未完成 {1} 次 · 原生读取 {2} 次": "Actualizaciones tras guardar: {0} · Incompletas: {1} · Lecturas nativas: {2}",
-  "命中表示该次缩略图未回源。节省下载按复用图片正文估算，不含响应头；缓存服务重启后统计清零。": "Un acierto indica que la miniatura se sirvió sin contactar con el servidor. El ahorro estima los bytes del cuerpo de imagen reutilizados, sin cabeceras. Los contadores se reinician al reiniciar el servicio de caché."
+  "命中表示该次缩略图未回源。节省下载按复用图片正文估算，不含响应头；缓存服务重启后统计清零。": "Un acierto indica que la miniatura se sirvió sin contactar con el servidor. El ahorro estima los bytes del cuerpo de imagen reutilizados, sin cabeceras. Los contadores se reinician al reiniciar el servicio de caché.",
+  "柏宝库设置切换待刷新；本页保留按需读取": "Cambio de ajustes de BaiBaoKu pendiente de recarga; la lectura bajo demanda sigue activa en esta página",
+  "柏宝箱运行设置接口不可用，请等待扩展就绪或更新后重试": "Los ajustes de ejecución de BaiBai Toolkit no están disponibles. Espera a que cargue la extensión o actualízala y vuelve a intentarlo.",
+  "柏宝箱未确认运行设置切换；已保留实际状态，请重试": "BaiBai Toolkit no confirmó el cambio de ajustes de ejecución. Se conserva el estado real; vuelve a intentarlo.",
+  "由 TavernSprint 提供": "Proporcionado por TavernSprint",
+  "设置依赖由 TavernSprint 管理；主题懒加载关闭": "Dependencia de ajustes gestionada por TavernSprint; carga diferida de temas desactivada",
+  "此功能由 TavernSprint 提供。请在 TavernSprint 中选择“{0}”或“酒馆默认（不接管）”并保存。": "TavernSprint proporciona esta función. En TavernSprint, elige «{0}» o «SillyTavern (nativo)» y guarda.",
+  "TavernSprint 正在处理：{0}。请在 TavernSprint 中将这些项目改为可用的“柏宝库”或“酒馆默认（不接管）”并保存；仅切换其中一项可能仍有占用。": "TavernSprint gestiona: {0}. En TavernSprint, cambia estos elementos a las opciones disponibles «BaiBaoKu» o «SillyTavern (nativo)» y guarda. Cambiar solo uno puede dejar otro proveedor activo.",
+  "主题懒加载依赖柏宝库设置加速，当前保持关闭以避免重复接管。{0}": "La carga diferida de temas requiere la aceleración de ajustes de BaiBaoKu y permanece desactivada para evitar conflictos. {0}"
 }

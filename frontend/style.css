@@ -343,3 +343,10 @@
 #tavern-sprint-settings .ts-refresh-feedback svg { animation:ts-diagnostic-refresh-spin .5s ease-in-out infinite; }
 @keyframes ts-diagnostic-refresh-spin { to { transform:rotate(360deg); } }
 @media (prefers-reduced-motion:reduce) { #tavern-sprint-settings .ts-refresh-feedback svg { animation:none; } }
+
+/* Ownership is a separate checkmark, not the companion's actual setting. */
+[data-tavern-sprint-managed] { flex-wrap:wrap; cursor:help; }
+[data-tavern-sprint-managed] > input[hidden] { display:none !important; }
+[data-tavern-sprint-display] { pointer-events:none; filter:grayscale(1); opacity:.55; }
+[data-tavern-sprint-managed]:focus-visible { outline:2px solid var(--SmartThemeQuoteColor, #999); outline-offset:3px; border-radius:3px; }
+[data-tavern-sprint-managed] .ts-companion-owner { flex-basis:100%; margin-inline-start:1.8em; color:var(--SmartThemeBodyColor, inherit); opacity:.8; font-size:max(12px,.9em); line-height:1.4; }

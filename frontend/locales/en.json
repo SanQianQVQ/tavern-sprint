@@ -805,5 +805,13 @@
   "原生读取": "Native reads",
   "缓存命中 {0} 次 · 节省下载约 {1} · 联网读取 {2} 次": "Cache hits: {0} · Download saved: ~{1} · Network reads: {2}",
   "保存后更新 {0} 次 · 更新未完成 {1} 次 · 原生读取 {2} 次": "Updates after save: {0} · Not completed: {1} · Native reads: {2}",
-  "命中表示该次缩略图未回源。节省下载按复用图片正文估算，不含响应头；缓存服务重启后统计清零。": "A hit means that thumbnail was served without contacting the server. Download savings estimate reused image body bytes, excluding headers. Counters reset when the cache worker restarts."
+  "命中表示该次缩略图未回源。节省下载按复用图片正文估算，不含响应头；缓存服务重启后统计清零。": "A hit means that thumbnail was served without contacting the server. Download savings estimate reused image body bytes, excluding headers. Counters reset when the cache worker restarts.",
+  "柏宝库设置切换待刷新；本页保留按需读取": "BaiBaoKu settings switch pending reload; on-demand reading remains active on this page",
+  "柏宝箱运行设置接口不可用，请等待扩展就绪或更新后重试": "BaiBai Toolkit runtime settings are unavailable. Wait for the extension to load or update it, then retry.",
+  "柏宝箱未确认运行设置切换；已保留实际状态，请重试": "BaiBai Toolkit did not confirm the runtime settings change. The actual state is retained; please retry.",
+  "由 TavernSprint 提供": "Provided by TavernSprint",
+  "设置依赖由 TavernSprint 管理；主题懒加载关闭": "Settings dependency managed by TavernSprint; theme lazy loading is off",
+  "此功能由 TavernSprint 提供。请在 TavernSprint 中选择“{0}”或“酒馆默认（不接管）”并保存。": "TavernSprint provides this feature. In TavernSprint, choose “{0}” or “SillyTavern (native)” and save.",
+  "TavernSprint 正在处理：{0}。请在 TavernSprint 中将这些项目改为可用的“柏宝库”或“酒馆默认（不接管）”并保存；仅切换其中一项可能仍有占用。": "TavernSprint currently handles: {0}. In TavernSprint, change these items to the available “BaiBaoKu” or “SillyTavern (native)” options and save. Changing only one item may leave another owner active.",
+  "主题懒加载依赖柏宝库设置加速，当前保持关闭以避免重复接管。{0}": "Theme lazy loading requires BaiBaoKu settings acceleration and stays off to avoid overlapping ownership. {0}"
 }

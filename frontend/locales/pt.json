@@ -805,5 +805,13 @@
   "原生读取": "Leituras nativas",
   "缓存命中 {0} 次 · 节省下载约 {1} · 联网读取 {2} 次": "Acertos de cache: {0} · Download poupado: ~{1} · Leituras de rede: {2}",
   "保存后更新 {0} 次 · 更新未完成 {1} 次 · 原生读取 {2} 次": "Atualizações após salvar: {0} · Incompletas: {1} · Leituras nativas: {2}",
-  "命中表示该次缩略图未回源。节省下载按复用图片正文估算，不含响应头；缓存服务重启后统计清零。": "Um acerto indica que a miniatura foi servida sem contactar o servidor. A poupança estima os bytes das imagens reutilizadas, sem cabeçalhos. Os contadores são zerados quando o serviço de cache reinicia."
+  "命中表示该次缩略图未回源。节省下载按复用图片正文估算，不含响应头；缓存服务重启后统计清零。": "Um acerto indica que a miniatura foi servida sem contactar o servidor. A poupança estima os bytes das imagens reutilizadas, sem cabeçalhos. Os contadores são zerados quando o serviço de cache reinicia.",
+  "柏宝库设置切换待刷新；本页保留按需读取": "Mudança das configurações do BaiBaoKu aguardando recarga; a leitura sob demanda continua ativa nesta página",
+  "柏宝箱运行设置接口不可用，请等待扩展就绪或更新后重试": "As configurações em execução do BaiBai Toolkit estão indisponíveis. Aguarde a extensão carregar ou atualize-a e tente novamente.",
+  "柏宝箱未确认运行设置切换；已保留实际状态，请重试": "O BaiBai Toolkit não confirmou a mudança das configurações em execução. O estado real foi mantido; tente novamente.",
+  "由 TavernSprint 提供": "Fornecido pelo TavernSprint",
+  "设置依赖由 TavernSprint 管理；主题懒加载关闭": "Dependência das configurações gerenciada pelo TavernSprint; carregamento de temas sob demanda desativado",
+  "此功能由 TavernSprint 提供。请在 TavernSprint 中选择“{0}”或“酒馆默认（不接管）”并保存。": "O TavernSprint fornece este recurso. No TavernSprint, escolha “{0}” ou “SillyTavern (nativo)” e salve.",
+  "TavernSprint 正在处理：{0}。请在 TavernSprint 中将这些项目改为可用的“柏宝库”或“酒馆默认（不接管）”并保存；仅切换其中一项可能仍有占用。": "O TavernSprint gerencia: {0}. No TavernSprint, altere esses itens para as opções disponíveis “BaiBaoKu” ou “SillyTavern (nativo)” e salve. Alterar apenas um item pode deixar outro provedor ativo.",
+  "主题懒加载依赖柏宝库设置加速，当前保持关闭以避免重复接管。{0}": "O carregamento de temas sob demanda exige a aceleração de configurações do BaiBaoKu e permanece desativado para evitar conflitos. {0}"
 }
