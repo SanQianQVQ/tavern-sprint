@@ -7,10 +7,12 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const runtimeLeases = globalThis[Symbol.for('TavernSprint.runtimeUpdateLeases')] ??= new Map();
 
+export const usesSystemFlock = process.platform === 'linux' || process.platform === 'android';
+
 export function hasRuntimeUpdateLease(root) { return runtimeLeases.has(fs.realpathSync(root)); }
 
 function tryKernelLock(fd) {
-    if (process.platform !== 'linux') {
+    if (!usesSystemFlock) {
         try { require('fs-ext-extra-prebuilt').flockSync(fd, 'exnb'); return true; }
         catch (error) {
             if (error.code === 'EAGAIN' || error.code === 'EWOULDBLOCK') return false;
@@ -20,6 +22,9 @@ function tryKernelLock(fd) {
     // flock locks the inherited open file description, not the helper PID.
     // Our descriptor keeps ownership after the short-lived helper exits.
     const result = spawnSync('flock', ['-n', '3'], {stdio:['ignore', 'ignore', 'pipe', fd], encoding:'utf8'});
+    if (result.error?.code === 'ENOENT' && process.platform === 'android') {
+        throw new Error('未找到系统 flock 命令，请确认酒馆启动环境的 PATH 包含 flock；使用 Termux 时可运行 pkg install util-linux', {cause:result.error});
+    }
     if (result.error) throw result.error;
     if (result.status === 0) return true;
     if (result.status === 1 && !result.stderr.trim()) return false;

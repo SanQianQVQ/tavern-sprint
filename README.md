@@ -2,7 +2,7 @@
 
 让 SillyTavern 更快启动、切换角色和加载资源。通过索引、按需读取与本地缓存，减少重复读取、传输和解析。
 
-**服务器插件 + 前端扩展** · 适配 SillyTavern 1.19.1 · Node.js 20+
+**服务器插件 + 前端扩展** · 适配 SillyTavern 1.19.1 · Node.js 20.3.0 或更新版本
 
 [安装](#安装) · [性能实测](#性能实测) · [开始使用](#开始使用) · [使用文档](#使用文档) · [Releases](https://github.com/SanQianQVQ/tavern-sprint/releases)
 
@@ -47,9 +47,11 @@ enableServerPlugins: true
 ```sh
 git clone https://github.com/SanQianQVQ/tavern-sprint.git plugins/tavern-sprint
 cd plugins/tavern-sprint
-npm ci --omit=dev
+npm ci --omit=dev --ignore-scripts
 node tools/prepare-startup.js ../..
 ```
+
+这条 `npm ci` 命令只用于 TavernSprint：它照常安装锁定的依赖，但跳过 npm 安装脚本。macOS 和 Windows 仍会安装随包提供的预编译锁模块；Linux 和 Android 使用系统 `flock`。
 
 完成后按原方式启动酒馆。准备命令安装源码适配与更新支持；首次使用的条款确认在网页完成。
 
@@ -110,7 +112,7 @@ https://github.com/SanQianQVQ/tavern-sprint
 
 ## 开发与贡献
 
-欢迎提交问题、修复和翻译。开发环境运行 `npm ci`、`npm test`；宿主集成测试与语言包说明见[开发与测试](docs/maintenance.md#开发与测试)。
+欢迎提交问题、修复和翻译。开发环境运行 `npm ci --ignore-scripts`、`npm test`；宿主集成测试与语言包说明见[开发与测试](docs/maintenance.md#开发与测试)。
 
 ## 许可证
 

@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { usesSystemFlock } from '../server/update-lock.js';
 
 const exec = promisify(execFile);
 const updates = await import('../server/updates.js').catch(() => ({}));
@@ -145,6 +146,53 @@ test('normal host entry applies pending update before importing host modules',as
     await exec(process.execPath,['server.js'],{cwd:f.root});
     assert.equal(await fs.readFile(path.join(f.root,'observed.txt'),'utf8'),'new adapter');
     await assert.rejects(fs.access(path.join(f.root,'.tavern-sprint-updates/runtime.json')),error=>error.code==='ENOENT');
+});
+
+for (const executable of [true,false]) test(`Android update ${executable?'applies on restart':'rolls back when Node cannot be relaunched'}`,{skip:!usesSystemFlock},async t=>{
+    const f=await fixture(t);
+    for(const directory of ['server','shared','tools']) {
+        await fs.cp(path.resolve(directory),path.join(f.author,directory),{recursive:true});
+    }
+    // As in the optional adapter tests, the host provides the parser when the
+    // staged fixture has no dependencies of its own. npm ci itself runs normally.
+    await fs.cp(path.resolve('node_modules/es-module-lexer'),path.join(f.root,'node_modules/es-module-lexer'),{recursive:true});
+    await exec('git',['add','.'],{cwd:f.author});
+    await exec('git',['commit','-qm','real preparation tool'],{cwd:f.author});
+    await exec('git',['push'],{cwd:f.author});
+    const oldCommit=(await exec('git',['rev-parse','HEAD'],{cwd:f.pluginRoot})).stdout.trim();
+    const newCommit=(await exec('git',['rev-parse','HEAD'],{cwd:f.author})).stdout.trim();
+    await put(f.root,'package.json','{"type":"module"}');
+    await put(f.root,'android-platform.mjs',`
+        import path from 'node:path';
+        Object.defineProperty(process,'platform',{value:'android'});
+        if(process.env.TAVERN_TEST_NODE_UNAVAILABLE) {
+            Object.defineProperty(process,'execPath',{value:path.resolve('unavailable-node')});
+        }
+    `);
+    await put(f.root,'src/server-main.js',`
+        import assert from 'node:assert/strict';
+        import fs from 'node:fs/promises';
+        assert.equal(process.platform,'android');
+        const pkg=JSON.parse(await fs.readFile('plugins/tavern-sprint/package.json','utf8'));
+        await fs.writeFile('observed-version.txt',pkg.version);
+    `);
+    const service=await updates.createUpdateService(f.root,{pluginRoot:f.pluginRoot,runner:f.runner});
+    t.after(()=>service.dispose());
+    const staged=await service.stage(admin);
+    assert.equal(staged.server.state,'staged');
+    assert.equal(staged.server.stagedCommit,newCommit);
+    assert.ok(f.calls.some(call=>call[0]==='npm'&&call.includes('--ignore-scripts')));
+
+    const result=await exec(process.execPath,['server.js'],{
+        cwd:f.root,env:{...process.env,NODE_OPTIONS:'--import=./android-platform.mjs',TAVERN_TEST_NODE_UNAVAILABLE:executable?'':'1'},
+    });
+    assert.match(executable?result.stdout:result.stderr,executable?/服务器更新已应用/:/更新失败，已恢复旧版本并继续启动/);
+    assert.equal((await exec('git',['rev-parse','HEAD'],{cwd:f.pluginRoot})).stdout.trim(),executable?newCommit:oldCommit);
+    assert.equal(await fs.readFile(path.join(f.root,'observed-version.txt'),'utf8'),executable?'2.0.0':'1.0.0');
+    const directory=path.join(f.root,'.tavern-sprint-updates');
+    for(const file of ['pending.json','transaction.json','lock-dependencies.json']) {
+        await assert.rejects(fs.access(path.join(directory,file)),{code:'ENOENT'});
+    }
 });
 
 test('applying while a host process is alive is rejected before any source mutation',async t=>{
@@ -325,7 +373,7 @@ for(const failure of ['optional','io','updater','terms'])test(`update preparatio
         await fs.writeFile(file,(await fs.readFile(file,'utf8')).replace(/export const TERMS_VERSION = '[^']+';/,"export const TERMS_VERSION = '2099-01-01';"));
     }
     await fs.cp(path.join(repository,'node_modules/es-module-lexer'),path.join(f.root,'node_modules/es-module-lexer'),{recursive:true});
-    if(process.platform!=='linux') {
+    if(!usesSystemFlock) {
         const lockDependencies=JSON.parse(await fs.readFile(path.join(f.root,'.tavern-sprint-updates/lock-dependencies.json'),'utf8'));
         await fs.cp(path.join(f.root,'.tavern-sprint-updates',lockDependencies.directory,'node_modules'),path.join(f.root,'node_modules'),{recursive:true});
     }
@@ -495,7 +543,11 @@ test('a frontend cwd moved during Git spawn does not disable another account upd
     assert.equal((await service.checkFrontend(bob,target)).originVerified,true);
 });
 
-for (const prepared of [false,true]) test(`managed update migrates a published lock runner and activates accepted deployment in one restart (prepared=${prepared})`,async t=>{
+const publishedLockNeedsPreparation = process.platform === 'android';
+const migrationCase = publishedLockNeedsPreparation
+    ? 'Android update resumes after preparing a replacement for the published lock runner'
+    : 'managed update migrates a published lock runner and activates accepted deployment in one restart';
+for (const prepared of [false,true]) test(`${migrationCase} (prepared=${prepared})`,async t=>{
     const f=await fixture(t);
     // Use the real target installer and runtime; only remote access and dependency
     // installation are redirected to local fixtures as in the staging tests.
@@ -524,8 +576,8 @@ for (const prepared of [false,true]) test(`managed update migrates a published l
     await fs.writeFile(lockFile,publishedLock.replace("'fs-ext-extra-prebuilt'",dependency));
     const service=await updates.createUpdateService(f.root,{pluginRoot:f.pluginRoot,runner});t.after(()=>service.dispose());
     assert.equal((await service.stage(admin)).server.state,'staged');
-    // This is the normal host entry: the existing external bootstrap runs before
-    // importing the new plugin. No manual prepare command is invoked by the test.
+    // This is the normal host entry: the external bootstrap runs before
+    // importing the new plugin.
     await put(f.root,'src/server-main.js',`
 import fs from 'node:fs/promises';
 import {init,exit} from '../plugins/tavern-sprint/server/index.js';
@@ -538,11 +590,18 @@ let locked=false;try{acquireUpdateLock(process.cwd()).release();}catch(error){lo
 await fs.writeFile('observed.json',JSON.stringify({consent,locked,registered:hasRuntimeUpdateLease(process.cwd()),compression:handlers.has('GET /compression')}));
 await exit();
 `);
+    if (publishedLockNeedsPreparation) {
+        // The published runner never supported Android. Recover by generating
+        // a fresh runner while stopped, as in the documented manual preparation.
+        await assert.rejects(exec(process.execPath,['server.js'],{cwd:f.root}),/fs-ext-extra-prebuilt/);
+        const recovery=await patches.installUpdatePatches(f.root,{pluginRoot:f.pluginRoot});
+        assert.equal(recovery.supported,true,recovery.reason);
+    }
     const result=await exec(process.execPath,['server.js'],{cwd:f.root});
     assert.match(result.stdout,/服务器更新已应用/,result.stderr);
     const observed=JSON.parse(await fs.readFile(path.join(f.root,'observed.json')));
     assert.equal(observed.consent.activation.state,'active');assert.equal(observed.consent.accepted,true);
-    assert.equal(observed.locked,true);assert.equal(observed.registered,false);assert.equal(observed.compression,true);
+    assert.equal(observed.locked,true);assert.equal(observed.registered,publishedLockNeedsPreparation);assert.equal(observed.compression,true);
     const current=JSON.parse(await fs.readFile(deploymentFile));assert.equal(current.prepared,true);assert.equal(current.acceptedAt,receipt.acceptedAt);
     assert.equal(await fs.readFile(path.join(userRoot,'tavern-sprint-consent.json'),'utf8'),account);
     assert.match(await fs.readFile(lockFile,'utf8'),/TavernSprint\.runtimeUpdateLeases/);

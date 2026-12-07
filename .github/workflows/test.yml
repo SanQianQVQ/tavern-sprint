@@ -12,7 +12,7 @@ jobs:
           node-version: '22'
           cache: npm
       - run: node tools/check-public-files.mjs
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - run: npm test
       - run: docker pull node:22.23.2-bookworm-slim
       - run: node --test tests/update-locks-docker.test.js
@@ -27,7 +27,7 @@ jobs:
           docker run --rm --mount type=bind,src="$PWD",dst=/source,readonly node:22-alpine sh -c '
             mkdir /test && cp /source/package*.json /test/ &&
             cp -r /source/server /source/shared /source/tests /source/tools /test/ && cd /test &&
-            npm ci --omit=dev --no-audit --no-fund &&
+            npm ci --omit=dev --ignore-scripts --no-audit --no-fund &&
             node --test --test-skip-pattern="direct CLI can replace" tests/update-locks.test.js'
   lock-platforms:
     strategy:
@@ -37,7 +37,7 @@ jobs:
           - os: windows-latest
             node: '22'
           - os: macos-latest
-            node: '20'
+            node: '20.3.0'
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

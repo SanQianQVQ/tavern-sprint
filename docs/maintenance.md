@@ -86,13 +86,19 @@ node plugins/tavern-sprint/tools/prepare-startup.js .
 
 准备成功后，按原方式启动酒馆并刷新页面。这会更新外置启动器并完成已同意部署的准备，保留原有确认记录。不要删除 `process.lock` 或整个更新目录。已换用新版启动器时，若确认有效但准备未完成，插件会在验证当前启动器持有真实更新锁后自动重试准备；没有有效确认时仍保持停用。
 
-### Docker 重启与更新进程锁
+### 服务器重启与更新进程锁
 
 服务器运行和离线应用更新共用操作系统文件锁。正常退出、强制终止和容器重启后，系统会自动释放锁；PID 复用或残留的 `runtime.json` / `apply.json` 不会阻止新版本启动。多个进程或容器共享同一酒馆目录时，只允许一个实例持有锁。
 
 首次从 PID 锁版本升级时，先停止所有共享该目录的酒馆实例，按下方手动更新流程安装依赖并重新运行 `prepare-startup`。只更新插件文件不会替换宿主目录中的旧启动器。旧版仅含 `{pid}` 的记录不能可靠区分本机进程和其他容器中的进程，升级时会保留它并提示一次性迁移。确认所有旧实例已停止后，备份移走 `.tavern-sprint-updates/runtime.json` 和 `apply.json` 中仍存在的旧格式记录即可。新格式不再依赖 PID 清锁。
 
-Linux 使用系统 `flock` 命令（Debian 的 util-linux、Alpine 的 BusyBox 均提供），通过继承的文件描述符将锁保留在酒馆进程中，兼容 glibc 和 musl。其他平台使用 `fs-ext-extra-prebuilt` 的预编译模块（Node.js 20–26），随 `npm ci --omit=dev` 安装；不需要执行 npm 安装脚本。该原生包是可选依赖：Linux 不加载它，也不要求安装编译工具；macOS/Windows 需要安装它。准备工具在 macOS/Windows 将其运行依赖复制到 `.tavern-sprint-updates/lock-deps-*`，旧更新器和恢复快照仍可引用各自的依赖，不受插件目录替换影响。不要在酒馆运行、更新或恢复期间删除该目录或 `process.lock`；锁文件必须保留同一 inode。准备工具会先检查当前运行环境的锁能力。Linux 缺少 `flock` 时请安装 util-linux；部署文件系统需要支持原生文件锁，不支持时会报错，不退回 PID 猜测或超时抢锁。
+Linux 和 Android 使用系统 `flock` 命令，通过继承的文件描述符将锁保留在酒馆进程中，不加载 Node.js 原生锁模块。Linux 上兼容 glibc 和 musl；Debian 的 util-linux 和 Alpine 的 BusyBox 均提供 `flock`，缺少该命令时可安装 util-linux。Android 请在运行酒馆的环境中用 `command -v flock` 检查；Termux 缺少该命令时运行 `pkg install util-linux`。如果旧版在 Android 上报 `Failed to load fs-ext native module`，请停服并更新服务器插件，然后从 SillyTavern 根目录运行 `node plugins/tavern-sprint/tools/prepare-startup.js .`，重新生成外置更新器后再启动。
+
+macOS 和 Windows 使用 `fs-ext-extra-prebuilt` 随包提供的预编译模块，安装时用 `npm ci --omit=dev --ignore-scripts` 即可。插件要求 Node.js 20.3.0 或更新版本；macOS 和 Windows 还需要该 Node 主版本有对应的预编译模块（当前覆盖 20–26）。准备工具将原生锁的运行依赖复制到 `.tavern-sprint-updates/lock-deps-*`，旧更新器和恢复快照仍可引用各自的依赖，不受插件目录替换影响。
+
+Android 的网页更新还要求酒馆启动环境能执行 `git`、`npm`，并能把当前 Node 运行时作为独立命令再次启动。若 APK 启动器不提供这些能力，请通过原部署方式手动更新；更新失败回滚后，旧版本会继续启动。
+
+不要在酒馆运行、更新或恢复期间删除 `process.lock` 或更新目录；锁文件必须保留同一 inode。准备工具会先检查当前运行环境的锁能力。部署文件系统需要支持原生文件锁，不支持时会报错，不退回 PID 猜测或超时抢锁。
 
 ### 手动更新与卸载
 
@@ -101,7 +107,7 @@ Linux 使用系统 `flock` 命令（Debian 的 util-linux、Alpine 的 BusyBox �
 ```sh
 node tools/uninstall.js /absolute/path/to/SillyTavern
 git pull --ff-only
-npm ci --omit=dev
+npm ci --omit=dev --ignore-scripts
 node tools/prepare-startup.js /absolute/path/to/SillyTavern
 ```
 
@@ -128,7 +134,7 @@ SillyTavern 1.19.1 没有受支持、可保证重新拉起的远程重启接口�
 ## 开发与测试
 
 ```sh
-npm ci
+npm ci --ignore-scripts
 npm test
 ```
 
