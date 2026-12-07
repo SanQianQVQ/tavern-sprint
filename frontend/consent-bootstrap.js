@@ -2,11 +2,39 @@ import { getI18n } from './i18n.js';
 import { readConsent, acceptConsent, acceptDeployment, suspendConsentWorker, stopConsentFeatures, hasCurrentConsent } from './consent.js';
 import { createConsentUi } from './consent-ui.js';
 
-export async function bootConsent({ globals = globalThis, document = globals.document, activate = () => import('./index.js'), read = readConsent, suspend = suspendConsentWorker } = {}) {
+export async function bootConsent({ globals = globalThis, document = globals.document, activate = () => import('./index.js'), read = readConsent, suspend = suspendConsentWorker, loadOnboarding = () => import('./onboarding.js') } = {}) {
     const context = globals.SillyTavern.getContext();
     const i18n = getI18n(globals);
     globals.__tavernSprintConsentAccepted = false;
-    let recovery, state, started = false, requiresReload = false, checkedStartup = false;
+    let recovery, state, started = false, requiresReload = false, checkedStartup = false, scheduledScope;
+    const awaitingOnboarding = '确认已保存。正在检查可开启的优化…';
+    function showSavedConsent() {
+        ui.setState({recoveryAvailable:state.isAdmin === true,confirmed:true,reloadRequired:true,error:'确认已保存。请刷新页面后启用 TavernSprint。'});
+    }
+    function scheduleOnboarding(onNoOffer) {
+        const readyEvent = context.eventTypes?.APP_READY;
+        if (state?.mode !== 'server' || !hasCurrentConsent(state) || !readyEvent || !context.eventSource?.once || scheduledScope === state.scope) return false;
+        scheduledScope = state.scope;
+        const scope = state.scope;
+        // APP_READY replays for late subscribers. Do not wait on discovery or UI in the host event.
+        context.eventSource.once(readyEvent, () => {
+            const offer = async () => {
+                if (state?.scope !== scope || !hasCurrentConsent(state)) return;
+                let shown = false;
+                try {
+                    const { offerOnboarding } = await loadOnboarding();
+                    if (state?.scope !== scope || !hasCurrentConsent(state)) return;
+                    shown = await offerOnboarding({globals, document, context, i18n, scope, onShow:()=>ui.close()});
+                } finally {
+                    if (!shown && state?.scope === scope && hasCurrentConsent(state)) onNoOffer?.();
+                }
+            };
+            const run = () => { void offer().catch(error => globals.console.warn('[TavernSprint]',error)); };
+            if (typeof globals.requestIdleCallback === 'function') globals.requestIdleCallback(run, {timeout:1500});
+            else globals.setTimeout(run, 0);
+        });
+        return true;
+    }
     const ui = createConsentUi({document,i18n,onRetry:check,onRecovery:async()=>{
         const {createRecoveryUi}=await import('./recovery.js');
         recovery ||= createRecoveryUi({document,i18n,fetchImpl:globals.fetch.bind(globals),getHeaders:()=>context.getRequestHeaders()});
@@ -16,7 +44,7 @@ export async function bootConsent({ globals = globalThis, document = globals.doc
         catch (error) { ui.setState({recoveryAvailable:state.isAdmin === true,deploymentRequired:state.mode === 'server' && !state.deploymentAccepted && state.isAdmin === true});throw error; }
         // Native startup consumers have already chosen their providers. A fresh
         // navigation is the only boundary that can safely enable all features.
-        return state;
+        return {...state,onboardingPending:scheduleOnboarding(showSavedConsent)};
     }});
     globals.__tavernSprintShowTerms = () => { ui.setState({confirmed:started,recoveryAvailable:state?.isAdmin === true});ui.open(); };
     async function check() {
@@ -35,12 +63,14 @@ export async function bootConsent({ globals = globalThis, document = globals.doc
                     ui.open();return;
                 }
                 if (requiresReload) {
-                    ui.setState({recoveryAvailable:state.isAdmin === true,confirmed:true,reloadRequired:true,error:'确认已保存。请刷新页面后启用 TavernSprint。'});
+                    if (scheduleOnboarding(showSavedConsent)) {
+                        ui.setState({recoveryAvailable:state.isAdmin === true,confirmed:true,error:awaitingOnboarding});
+                    } else showSavedConsent();
                     ui.open();return;
                 }
                 globals.__tavernSprintConsent = state;
                 globals.__tavernSprintConsentAccepted = true;
-                started = true;ui.removeLauncher();await activate();return;
+                started = true;ui.removeLauncher();scheduleOnboarding();await activate();return;
             }
             requiresReload = true;
             await stopConsentFeatures(globals);

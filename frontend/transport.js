@@ -1,4 +1,8 @@
+import { UPLOAD_SAVE_PATHS } from '../shared/upload-compression.js';
+import { createUploadCompression, UPLOAD_COMPRESSION_BYPASS } from './upload-compression.js';
+
 const IDENTITY_CHANGES = new Set(['/api/users/login', '/api/users/logout']);
+const CHAT_SAVES = new Set(UPLOAD_SAVE_PATHS.slice(0, 2));
 const WORLD_WRITES = new Set(['/api/worldinfo/edit', '/api/worldinfo/delete', '/api/worldinfo/import']);
 const BACKGROUND_READS = new Map([
     ['/api/backgrounds/all', '{}'],
@@ -24,7 +28,7 @@ function signature(init, body = init.body) {
 }
 
 /** Only the explicitly recognized private POST contracts are intercepted. */
-export function createTransport({ fetch: originalFetch, origin, enabled = {}, metrics = {}, onIdentityChanged = () => {}, onThumbnailSaved = () => {}, FormDataClass = globalThis.FormData }) {
+export function createTransport({ fetch: originalFetch, origin, enabled = {}, metrics = {}, onIdentityChanged = () => {}, onThumbnailSaved = () => {}, FormDataClass = globalThis.FormData, globals = globalThis, encodeUpload }) {
     const reads = new Map();
     const prefetched = new Map();
     const saves = [];
@@ -34,10 +38,26 @@ export function createTransport({ fetch: originalFetch, origin, enabled = {}, me
     let disposed;
     let identityChanging = false;
     let protectsSettingsIdentity = Boolean(enabled.saveQueue);
+    let protectsChatIdentity = false;
+    let chatSaves;
     let identityRequest;
     let settingsConfirmation;
     const idleWaiters = [];
     const count = key => { metrics[key] = (metrics[key] || 0) + 1; };
+    const upload = createUploadCompression({ globals, encode: encodeUpload });
+    const bypassNativeCompression = (path, request) => active && !identityChanging && upload.shouldBypass(path, request);
+    function removeUploadBypass() {
+        if (globals[UPLOAD_COMPRESSION_BYPASS] === bypassNativeCompression) delete globals[UPLOAD_COMPRESSION_BYPASS];
+    }
+    function configureUploadCompression(state) {
+        upload.configure(state);
+        const chat = active && !identityChanging && upload.owns('/api/chats/save');
+        const settings = active && !identityChanging && upload.owns('/api/settings/save');
+        protectsChatIdentity ||= chat;
+        protectsSettingsIdentity ||= settings;
+        if (chat || settings) globals[UPLOAD_COMPRESSION_BYPASS] = bypassNativeCompression;
+        else removeUploadBypass();
+    }
 
     function discardPrefetch() {
         for (const entry of prefetched.values()) {
@@ -76,11 +96,13 @@ export function createTransport({ fetch: originalFetch, origin, enabled = {}, me
         let result;
         // The caller may stop waiting, but aborting an accepted write cannot prove the server
         // stopped writing. Keep its network request alive before dispatching the next snapshot.
+        const send = request => {
+            request.signal.throwIfAborted();
+            const submit = encoded => originalFetch(new Request(request, { ...encoded, signal: null }));
+            return item.encode ? item.encode(submit, request.signal) : submit();
+        };
         try {
-            result = item.prepare ? Promise.resolve(item.prepare(item.request)).then(request => {
-                request.signal.throwIfAborted();
-                return originalFetch(new Request(request, { signal: null }));
-            }) : originalFetch(new Request(item.request, { signal: null }));
+            result = item.prepare ? Promise.resolve(item.prepare(item.request)).then(send) : send(item.request);
         } catch (error) { result = Promise.reject(error); }
         Promise.resolve(result).then(item.resolve, item.reject).finally(() => {
             item.request.signal.removeEventListener('abort', item.abort);
@@ -89,7 +111,7 @@ export function createTransport({ fetch: originalFetch, origin, enabled = {}, me
         });
     }
 
-    function enqueueSave(input, init, prepare) {
+    function enqueueSave(input, init, prepare, encode) {
         // Request captures the body, headers and signal at submission, including gzip Blob bodies.
         let request;
         try { request = new Request(typeof input === 'string' ? new URL(input, origin) : input, init); }
@@ -97,7 +119,7 @@ export function createTransport({ fetch: originalFetch, origin, enabled = {}, me
         if (request.signal.aborted) return Promise.reject(request.signal.reason);
         count('savesQueued');
         return new Promise((resolve, reject) => {
-            const item = { request, resolve, reject, prepare };
+            const item = { request, resolve, reject, prepare, encode };
             item.abort = () => {
                 const index = saves.indexOf(item);
                 if (index !== -1) saves.splice(index, 1);
@@ -110,6 +132,19 @@ export function createTransport({ fetch: originalFetch, origin, enabled = {}, me
         });
     }
 
+    function sendChat(input, init, encode) {
+        let request;
+        try { request = new Request(typeof input === 'string' ? new URL(input, origin) : input, init); }
+        catch (error) { return Promise.reject(error); }
+        const send = encoded => originalFetch(encoded ? new Request(request, encoded) : request);
+        const start = () => encode ? encode(send, request.signal) : send();
+        const save = chatSaves ? chatSaves.then(start) : Promise.resolve().then(start);
+        const tail = save.then(() => {}, () => {});
+        chatSaves = tail;
+        void tail.then(() => { if (chatSaves === tail) chatSaves = undefined; });
+        return save;
+    }
+
     function changeIdentity(input, init) {
         if (identityChanging) return Promise.reject(new DOMException('账号正在切换，请等待页面重新载入', 'InvalidStateError'));
         identityChanging = true;
@@ -120,9 +155,13 @@ export function createTransport({ fetch: originalFetch, origin, enabled = {}, me
         // identity; do not permit a new old-page snapshot to be sent under the next account.
         const waiting = runningSave || saves.length;
         const ready = waiting ? new Promise(resolve => idleWaiters.push(resolve)) : Promise.resolve();
-        identityRequest = ready.then(send).then(response => {
+        identityRequest = Promise.all([ready, chatSaves]).then(send).then(response => {
             if (!response.ok) identityChanging = false;
-            else onIdentityChanged();
+            else {
+                removeUploadBypass();
+                upload.reset();
+                onIdentityChanged();
+            }
             return response;
         }, error => {
             identityChanging = false;
@@ -159,9 +198,11 @@ export function createTransport({ fetch: originalFetch, origin, enabled = {}, me
         catch { return originalFetch(input, init); }
         if (!path) return originalFetch(input, init);
         if (IDENTITY_CHANGES.has(path) && active) return changeIdentity(input, init);
-        if (protectsSettingsIdentity && identityChanging && path === '/api/settings/save') return Promise.reject(new DOMException('账号切换期间不能提交设置，请等待页面重新载入', 'InvalidStateError'));
+        if (identityChanging && ((protectsSettingsIdentity && path === '/api/settings/save') || (protectsChatIdentity && CHAT_SAVES.has(path)))) return Promise.reject(new DOMException('账号切换期间不能提交设置或聊天，请等待页面重新载入', 'InvalidStateError'));
+        const encode = active && !identityChanging ? upload.prepare(path, init) : null;
         // Keep the write gate while disposing so later writes cannot overtake accepted ones.
-        if (((enabled.saveQueue && active) || settingsConfirmation || runningSave || saves.length) && path === '/api/settings/save') return enqueueSave(input, init, prepare);
+        if (((enabled.saveQueue && active) || encode || settingsConfirmation || runningSave || saves.length) && path === '/api/settings/save') return enqueueSave(input, init, prepare, encode);
+        if (CHAT_SAVES.has(path) && (encode || chatSaves)) return sendChat(input, init, encode);
         if (!active || identityChanging) return originalFetch(input, init);
         if (WORLD_WRITES.has(path)) reads.clear();
         if ((path.startsWith('/api/backgrounds/') || path.startsWith('/api/image-metadata/')) && !BACKGROUND_READS.has(path)) discardPrefetch();
@@ -281,10 +322,12 @@ export function createTransport({ fetch: originalFetch, origin, enabled = {}, me
     return {
         fetch,
         confirmSettingsSave,
+        configureUploadCompression,
         snapshot: () => ({ pendingSaves: saves.length + Number(runningSave), inflightReads: reads.size, prefetchedReads: prefetched.size, identityChanging }),
         dispose() {
             if (disposed) return disposed;
             active = false;
+            removeUploadBypass();
             reads.clear();
             discardPrefetch();
             // A native fallback can still be compressing before its fetch reaches us.
@@ -292,7 +335,11 @@ export function createTransport({ fetch: originalFetch, origin, enabled = {}, me
             // accepted snapshots before runtime.dispose restores the previous fetch.
             disposed = Promise.resolve(settingsConfirmation?.invocation).catch(() => {}).then(() =>
                 new Promise(resolve => { drainResolve = resolve; if (!runningSave && !saves.length) resolve(); })
-            ).then(() => identityRequest?.then(() => {}, () => {}));
+            ).then(async () => {
+                while (chatSaves) await chatSaves;
+                upload.reset();
+                await identityRequest?.then(() => {}, () => {});
+            });
             return disposed;
         },
     };

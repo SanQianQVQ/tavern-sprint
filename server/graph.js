@@ -48,13 +48,13 @@ export class ModuleAnalysis {
         return result;
     }
 }
-export async function extensionEntries(root, user, settings, version) {
+export async function extensionEntries(root, user, settings, version, {includeUser = true} = {}) {
     const disabled = new Set(settings.extension_settings?.disabledExtensions || []);
     const manifests = new Map(), directories = new Map();
     const groups = [
         [path.join(root,'public/scripts/extensions'), ''],
         [path.join(root,'public/scripts/extensions/third-party'), 'third-party/'],
-        [user.directories.extensions, 'third-party/'],
+        ...(includeUser ? [[user.directories.extensions, 'third-party/']] : []),
     ];
     for (const [directory, prefix] of groups) {
         let folders;

@@ -4,6 +4,8 @@ import { removeMarkdownSpanPatch } from './markdown-span-patch.js';
 import { removeChatDepthPatch } from './chat-depth-patch.js';
 import { removeActiveApiStatusPatch } from './active-api-status-patch.js';
 import { removeCompressionPatch } from './compression-patch.js';
+import { removeUploadCompressionPatch } from './upload-compression-patch.js';
+import { removeUploadClientPatch } from './upload-client-patch.js';
 import { removeCdnPatch } from './cdn-patch.js';
 import { removeCharacterBackgroundPatch } from './character-background-patch.js';
 import { removeCharacterPngPatch } from './character-png-patch.js';
@@ -94,6 +96,8 @@ export async function removePatch(root, {preserveUpdater = false} = {}) {
     await removeCharacterBackgroundPatch(root);
     await removeCharacterPngPatch(root);
     await removeCompressionPatch(root);
+    await removeUploadCompressionPatch(root);
+    await removeUploadClientPatch(root);
     await removeCdnPatch(root);
     await removePrivateDataPatch(root);
     await removeStartupParallelPatch(root);

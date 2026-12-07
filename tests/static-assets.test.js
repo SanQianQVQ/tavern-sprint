@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { gunzipSync } from 'node:zlib';
+import * as zlib from 'node:zlib';
+const {gunzipSync}=zlib;
 const assets = await import('../server/static-assets.js').catch(() => ({}));
 async function fixture(t) {
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'sprint-assets-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
@@ -55,6 +56,46 @@ test('concurrent first plans share one identity and compression respects global 
  const input={...plans[0].assets[0],namespace:plans[0].namespace};
  const off=await service.read(f.user,{silencePreload:'tavern'},input,{acceptEncoding:'gzip',compressionMode:'off'});assert.equal(off.encoding,undefined);assert.deepEqual(off.body,media);
  const fast=await service.read(f.user,{silencePreload:'tavern'},input,{acceptEncoding:'gzip',gzipLevel:1});const dense=await service.read(f.user,{silencePreload:'tavern'},input,{acceptEncoding:'gzip',gzipLevel:9});assert.deepEqual(gunzipSync(fast.body),media);assert.deepEqual(gunzipSync(dense.body),media);assert.ok(dense.body.length<fast.body.length);
+});
+test('optional Zstandard is negotiated only for revisioned public text resources',async t=>{
+ const f=await fixture(t),service=assets.createStaticAssetService(f.root,{userExtensionsEnabled:()=>true});t.after(()=>service.dispose());
+ const body=Buffer.from(Array.from({length:1000},(_,i)=>`export const value${i} = "Tavern resource ${i % 217} test";\n`).join(''));
+ await f.put(path.join(f.root,'public/scripts/a.js'),body);
+ await f.put(path.join(f.root,'public/scripts/a.json'),JSON.stringify({data:body.toString()}));
+ await f.put(path.join(f.user.directories.extensions,'demo/index.js'),body);
+ const providers={assetCache:'tavern'},plan=await service.plan(f.user,providers);
+ const byUrl=url=>({...plan.assets.find(asset=>asset.url===url),namespace:plan.namespace});
+ const script=byUrl('/scripts/a.js');
+ const read=(input,acceptEncoding,options={})=>service.read(f.user,providers,input,{acceptEncoding,compressionMode:'auto-zstd',...options});
+ const packed=await read(script,'ZSTD, br, gzip');
+ if(typeof zlib.zstdDecompressSync==='function'){
+    assert.equal(packed.encoding,'zstd');
+    assert.ok(packed.body.length<body.length);
+    assert.deepEqual(zlib.zstdDecompressSync(packed.body),body);
+    const fast=await read(script,'zstd',{zstdLevel:1});
+    assert.equal(fast.encoding,'zstd');
+    assert.deepEqual(zlib.zstdDecompressSync(fast.body),body);
+    assert.notDeepEqual(fast.body,packed.body);
+    assert.deepEqual((await read(script,'zstd')).body,packed.body);
+ }else{
+    assert.equal(packed.encoding,undefined);
+    assert.deepEqual(packed.body,body);
+ }
+ for(const offer of ['','br, gzip','*','zstd; q = 0, *','zstd;q=0.2, br;q=0.9','zstd;q=0.2, identity;q=1']){
+    const fallback=await read(script,offer);
+    assert.equal(fallback.encoding,undefined,offer);
+    assert.deepEqual(fallback.body,body,offer);
+ }
+ for(const options of [{compressionMode:'native'},{compressionMode:'auto'},{compressionMode:'gzip'},{compressionMode:'off'},{range:'bytes=0-20'}]){
+    const fallback=await read(script,'zstd',options);
+    assert.equal(fallback.encoding,undefined);
+    assert.deepEqual(fallback.body,body);
+ }
+ for(const url of ['/scripts/a.json','/scripts/extensions/third-party/demo/index.js']){
+    assert.equal((await read(byUrl(url),'zstd')).encoding,undefined);
+ }
+ await f.put(path.join(f.root,'public/scripts/a.js'),Buffer.concat([body,Buffer.from('// updated\n')]));
+ await assert.rejects(read(script,'zstd'),e=>e.status===409);
 });
 test('middleware-generated routes are never served from their public source or fallback file',async t=>{
  const f=await fixture(t),service=assets.createStaticAssetService(f.root,{userExtensionsEnabled:()=>true});t.after(()=>service.dispose());

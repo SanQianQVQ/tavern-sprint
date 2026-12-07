@@ -14,6 +14,9 @@ import { createConnectionMonitor } from './connection.js';
 import { ASSET_CACHE_FEATURES, FEATURES, defaultProviders } from '../shared/features.js';
 import { normalizeProviders, providerOptions, featureStatus, statusTone } from './config.js';
 import { detectCapabilities, installRuntime, installCompanionControls } from './runtime.js';
+import { createChatUploadOwnership, chatUploadCompanion } from './companion-upload.js';
+import { transferPanelMarkup, installTransferPanel } from './transfer-panel.js';
+import { browserUploadEncodings } from './upload-compression.js';
 
 import { createUpdateClient, extensionUpdateTarget, waitForUpdateReadiness } from './updates.js';
 
@@ -75,6 +78,23 @@ if (server && assetCacheRequested(providers)) {
     });
 }
 let runtime = installRuntime({ providers, capabilities, registry, configurationWrites: true, mvuRefreshMode: bootMvuRefreshMode, onCompanionReload });
+let activeUpload = server?.uploadCompression;
+const chatUploadOwnership = createChatUploadOwnership({globals:globalThis,registry});
+managementLifetime.signal.addEventListener('abort',chatUploadOwnership.release,{once:true});
+function syncUploadRuntime() {
+    const encodings = browserUploadEncodings(activeUpload?.encodings,globalThis);
+    const policy = !managementLifetime.signal.aborted && !runtime.configurationSignal.aborted
+        && activeUpload?.configured && activeUpload.clientSupported && encodings.includes('gzip')
+        ? activeUpload.policy : undefined;
+    const owner = chatUploadOwnership.sync(Boolean(policy?.takeOverChat && policy.mode !== 'native'));
+    runtime.configureUploadCompression({
+        policy, encodings,
+        companionOwnsChat:owner.installed && !owner.owned,
+        companionOwnsSettings:globalThis.__baibaokuEarlyBridge?.settingsAccelerationEnabled === true,
+    });
+    return owner;
+}
+syncUploadRuntime();
 function watchManagementIdentity() {
     runtime.configurationSignal.addEventListener('abort', () => { if (!replacingRuntime) { managementLifetime.abort(); cacheManager?.dispose(); } }, { once:true });
 }
@@ -94,12 +114,7 @@ panel.innerHTML = `<div class="inline-drawer"><div class="inline-drawer-toggle i
       <button type="button" id="ts-tab-runtime" role="tab" aria-selected="false" aria-controls="ts-panel-runtime" tabindex="-1"><i class="fa-solid fa-chart-simple" aria-hidden="true"></i> 运行详情</button>
       <button type="button" id="ts-tab-about" role="tab" aria-selected="false" aria-controls="ts-panel-about" tabindex="-1"><i class="fa-solid fa-circle-info" aria-hidden="true"></i> 关于</button>
     </div>
-    <section id="ts-panel-performance" role="tabpanel" aria-labelledby="ts-tab-performance"><div class="ts-performance-groups"><div class="ts-features"></div><section class="ts-compression" id="ts-compression"><h4>传输压缩</h4>
-      <p class="ts-compression-status ts-note" role="status"></p>
-      <div class="ts-feature"><label for="ts-compression-mode">全局响应压缩</label><select id="ts-compression-mode" class="text_pole ts-compression-mode"><option value="native">跟随酒馆默认</option><option value="off">关闭源站压缩</option><option value="auto">自动协商 Brotli / gzip</option><option value="gzip">仅 gzip</option></select></div>
-      <div class="ts-compression-levels"><label for="ts-gzip-level">gzip 等级 <input id="ts-gzip-level" class="text_pole" type="number" min="1" max="9" step="1"></label><label for="ts-brotli-quality">Brotli 等级 <input id="ts-brotli-quality" class="text_pole" type="number" min="0" max="11" step="1"></label></div>
-      <p class="ts-note">默认 gzip 6、Brotli 4。高等级会增加服务器 CPU 开销。由管理员统一设置，保存后用于新请求；首次安装压缩入口需重启服务器。CDN 可能独立重新压缩，关闭源站压缩不会关闭 CDN 压缩。</p>
-    </section></div></section>
+    <section id="ts-panel-performance" role="tabpanel" aria-labelledby="ts-tab-performance"><div class="ts-performance-groups"><div class="ts-features"></div>${transferPanelMarkup}</div></section>
     <section id="ts-panel-cache" role="tabpanel" aria-labelledby="ts-tab-cache" hidden><section class="ts-flat-region"><h3 class="ts-flat-title ts-flat-only">缓存资源</h3><div class="ts-cache-inventory" id="ts-cache-resources"></div></section><section class="ts-flat-region ts-cache-settings-region"><h3 class="ts-flat-title ts-flat-only">缓存功能开关</h3><div class="ts-cache-features"></div></section><section class="ts-cdn ts-flat-region" id="ts-cache-cdn"><h3 class="ts-flat-title ts-flat-only">CDN 与公共资源</h3><div class="ts-cdn-content"></div></section></section>
     <section id="ts-panel-maintenance" role="tabpanel" aria-labelledby="ts-tab-maintenance" hidden><section class="ts-interface-settings"><h3>界面设置</h3>
       <div class="ts-layout-preference"><div><label for="ts-layout">界面布局</label><p class="ts-note">即时切换，仅保存在当前浏览器；不提交功能设置。</p></div><select id="ts-layout" class="text_pole"></select></div><p class="ts-layout-feedback ts-note" role="status"></p>
@@ -217,40 +232,10 @@ panel.querySelector('.ts-about-updates').addEventListener('click', () => {
     panel.querySelector('.ts-page-head h3').focus();
 });
 
-let compressionState = server?.compression;
-let compressionDirty = false;
-const compressionMode = panel.querySelector('.ts-compression-mode');
-const gzipLevel = panel.querySelector('#ts-gzip-level');
-const brotliQuality = panel.querySelector('#ts-brotli-quality');
-function syncCompression() {
-    const available = compressionState?.supported && compressionState?.isAdmin;
-    compressionMode.disabled = !available;
-    gzipLevel.disabled = !available || !['auto', 'gzip'].includes(compressionMode.value);
-    brotliQuality.disabled = !available || compressionMode.value !== 'auto';
-    const status = panel.querySelector('.ts-compression-status');
-    status.dataset.tone = compressionDirty ? 'warning' : compressionState?.supported && ['auto','gzip'].includes(compressionState.active?.mode) ? 'running' : 'off';
-    i18n.bindText(status, () => compressionState?.supported
-        ? t`${compressionDirty ? t('修改尚未保存') : t('当前：{0}', ({native:t('酒馆默认'),off:t('源站压缩关闭'),auto:t('自动协商 Brotli / gzip'),gzip:t('仅 gzip')}[compressionState.active?.mode] || t('未启用')))}。${compressionState.isAdmin ? t('影响此酒馆的所有用户。') : t('仅管理员可以更改。')}`
-        : t(compressionState?.reason) || t('需要安装支持全局压缩的服务器插件。'));
-}
-function setCompression(value) {
-    compressionState = value;
-    compressionMode.value = value?.policy?.mode || 'native'; gzipLevel.value = value?.policy?.gzipLevel ?? 6; brotliQuality.value = value?.policy?.brotliQuality ?? 4;
-    syncCompression();
-}
-setCompression(compressionState);
-for (const input of [compressionMode, gzipLevel, brotliQuality]) input.addEventListener('change', () => { compressionDirty = true; syncCompression(); });
-async function saveCompression(signal) {
-    if (!compressionDirty) return;
-    if (!compressionState?.supported || !compressionState?.isAdmin) throw new Error(t('全局压缩仅允许管理员修改，请重新登录并检测服务状态'));
-    if (!gzipLevel.checkValidity() || !brotliQuality.checkValidity() || !gzipLevel.value || !brotliQuality.value) throw new Error(t('gzip 等级范围为 1–9，Brotli 等级范围为 0–11'));
-    const policy = { mode:compressionMode.value, gzipLevel:Number(gzipLevel.value), brotliQuality:Number(brotliQuality.value) };
-    const response = await fetch(`${api}/compression`, { method:'POST', headers:context.getRequestHeaders(), body:JSON.stringify(policy), signal });
-    const result = await response.json(); signal.throwIfAborted();
-    if (!response.ok) throw new Error(result.error || t`压缩策略保存失败 (${response.status})`);
-    if (Object.keys(policy).some(name => result.policy?.[name] !== policy[name] || result.active?.[name] !== policy[name])) throw new Error(t('服务器尚未确认压缩策略已保存并生效'));
-    compressionState = result;
-}
+const transferPanel = installTransferPanel({panel,i18n,globals:globalThis,fetchImpl:(...args)=>fetch(...args),getHeaders:()=>context.getRequestHeaders(),
+    getCompanion:()=>chatUploadCompanion({globals:globalThis,registry})});
+managementLifetime.signal.addEventListener('abort',transferPanel.dispose,{once:true});
+transferPanel.set(server);
 
 function updateSaveVisibility() {
     panel.querySelector('.ts-save').disabled = saving || (activeTab === 'ts-tab-maintenance' && !updatePolicyDirty);
@@ -353,11 +338,13 @@ function updateStatuses() {
     const settingsFeatures = ['settingsStreaming', 'quickReplyRead', 'presetLazy', 'quickReplyLazy', 'saveQueue'].filter(name => name === 'saveQueue' ? current.providers.saveQueue === 'tavern' : actual(name));
     const bridge = globalThis.__baibaokuEarlyBridge;
     const settingsOwned = current.active && bridge?.installed === true && bridge.settingsAccelerationEnabled === false && settingsFeatures.length > 0;
+    const uploadOwner = syncUploadRuntime();
     characterReadActive = actual('characterStreaming');
     companionOwners = {
         ...companionOwners,
         lazyAvatars: { switching: companionSwitching.lazyAvatars, owned: current.active && current.providers.lazyAvatars === 'tavern' },
         chatRendering: { switching: companionSwitching.chatRendering, owned: current.active && current.providers.chatRendering === 'tavern' },
+        chatUpload: { owned:current.active && uploadOwner.owned },
         settings: { switching: companionSwitching.settings, owned: settingsOwned, features: settingsFeatures.map(name => FEATURES[name].label),
             pending: current.companionReloadRequired || settingsFeatures.some(name => providers[name] !== 'tavern') },
     };
@@ -431,7 +418,7 @@ function renderControls() {
         container.append(section);
     }
     performancePanes.at(-1).element.before(compression);
-    performancePanes.splice(performancePanes.length-1,0,{id:'ts-compression',label:'传输压缩',description:'Brotli 与 gzip',icon:'zip',element:panel.querySelector('.ts-compression')});
+    performancePanes.splice(performancePanes.length-1,0,{id:'ts-compression',label:'传输压缩',description:'上传请求与下载响应',icon:'zip',element:panel.querySelector('.ts-compression')});
     performanceNavigation = createSectionNavigation({container:panel.querySelector('.ts-performance-groups'),panes:performancePanes,selected:perfSelected || 'ts-group-1',variant:'cards',expanded:layoutController.value === 'flat',i18n});
     cacheNavigation = createSectionNavigation({container:panel.querySelector('#ts-panel-cache'),i18n,variant:'cards',expanded:layoutController.value === 'flat',selected:cacheView,onSelect:activateCacheView,panes:[
         {id:'ts-cache-resources',label:'缓存资源',description:'查看、搜索与清理',icon:'cache',element:panel.querySelector('.ts-cache-inventory')},
@@ -445,6 +432,22 @@ panel.querySelector('.ts-refresh-status').addEventListener('click', () => { void
 panel.querySelector('.inline-drawer-toggle').addEventListener('click', () => { void connection.check({ maxAge: 30000 }); });
 globalThis.__tavernSprintEarly?.then(result => { preloadMetrics = result; updateStatuses(); }).catch(() => {});
 globalThis.addEventListener('tavern-sprint:chat-render-status', updateStatuses, { signal: managementLifetime.signal });
+globalThis.addEventListener('tavern-sprint:onboarding-saved', event => {
+    const saved = event.detail;
+    if (!server || saved.scope !== globalThis.__tavernSprintConsent?.scope) return;
+    const previous = providers;
+    providers = saved.providers;
+    server.providers = providers;
+    if (saved.uploadCompression) server.uploadCompression = saved.uploadCompression;
+    if (saved.compression) server.compression = saved.compression;
+    if (saved.uploadCompression || saved.compression) transferPanel.set(server);
+    capabilities = readCapabilities(activationSettled);
+    for (const select of panel.querySelectorAll('select[data-feature]')) {
+        const name = select.dataset.feature;
+        if (select.value === previous[name]) select.value = providers[name];
+    }
+    renderControls();
+}, { signal:managementLifetime.signal });
 renderControls();
 // Registry membership alone does not prove an extension actually activated.
 // Resolve pending ownership after native extension activation settles.
@@ -462,6 +465,7 @@ context.eventSource?.once?.(context.eventTypes?.EXTENSION_SETTINGS_LOADED, async
     capabilities = readCapabilities(true);
     runtime = installRuntime({ providers: bootProviders, capabilities, registry, activationSettled: true, configurationWrites: true, mvuRefreshMode: bootMvuRefreshMode, onCompanionReload, companionReloadRequired });
     watchManagementIdentity();
+    transferPanel.render();
     renderControls();
 });
 panel.querySelector('.ts-save').addEventListener('click', async event => {
@@ -477,70 +481,85 @@ panel.querySelector('.ts-save').addEventListener('click', async event => {
     let updatePolicy = savingMaintenance ? selectedUpdatePolicy() : savedUpdatePolicy;
     const updatePolicyChanged = savingMaintenance && updatePolicyDirty;
     const controls = [...panel.querySelectorAll('select, input, .ts-updates button')].map(select => [select, select.disabled]);
-    for (const [select] of controls) select.disabled = true;
-    setPageFeedback(savingPage, () => t('正在保存配置和酒馆设置…'), 'processing');
     let remoteWritten = false, companionChange;
     try {
         signal.throwIfAborted();
-        settingsOwnershipTarget(selected);
-        companionChange = captureCompanionOwnership(selected);
-        companionSwitching = {
-            lazyAvatars: selected.lazyAvatars !== 'native', chatRendering: selected.chatRendering !== 'native',
-            settings: settingsOwnershipTarget(selected) !== undefined,
-            characters: selected.characterCatalog === 'baibaoku' || ['characterCatalog', 'characterStreaming'].some(name => selected[name] === 'tavern'),
-        };
-        updateStatuses();
-        const native = await import('/script.js');
-        signal.throwIfAborted();
-        if (typeof native.tavernSprintSaveSettingsConfirmed !== 'function' && typeof native.saveSettings !== 'function') throw new Error(t('当前页面缺少酒馆保存确认接口。请先刷新；若仍不可用，请管理员安装最新版服务器插件，在原启动终端或托管面板重启酒馆服务器，再刷新本页。'));
-        remoteWritten = true;
-        await reconcileCharacterOwnership({ providers: selected, capabilities: server?.capabilities }, { headers: context.getRequestHeaders(), signal }, { globals: globalThis, fetchImpl: fetch, force: true });
-        signal.throwIfAborted();
-        if (server && !updatePolicyInitialized && !updatePolicyDirty) {
-            try { await readUpdateStatus(true); updatePolicy = savingMaintenance ? selectedUpdatePolicy() : savedUpdatePolicy; }
-            catch (error) { if (error.status !== 404) throw error; }
+        const transfers = savingPerformance ? transferPanel.draft() : {};
+        const transferOnly = Boolean(transfers.upload || transfers.download)
+            && Object.entries(selected).every(([name,provider])=>provider === providers[name]);
+        const processingMessage = transferOnly ? '正在保存优化设置…' : '正在保存配置和酒馆设置…';
+        setPageFeedback(savingPage, () => t(processingMessage), 'processing');
+        for (const [select] of controls) select.disabled = true;
+        if (!transferOnly) {
+            const settingsTarget = settingsOwnershipTarget(selected);
+            companionChange = captureCompanionOwnership(selected);
+            companionSwitching = {
+                lazyAvatars: selected.lazyAvatars !== 'native', chatRendering: selected.chatRendering !== 'native',
+                settings: settingsTarget !== undefined,
+                characters: selected.characterCatalog === 'baibaoku' || ['characterCatalog', 'characterStreaming'].some(name => selected[name] === 'tavern'),
+            };
+            updateStatuses();
+            const native = await import('/script.js');
             signal.throwIfAborted();
-        }
-        await reconcileSettingsOwnership(selected, { headers: context.getRequestHeaders(), signal }, { globals: globalThis, fetchImpl: fetch });
-        signal.throwIfAborted();
-        if (server) {
-            const response = await fetch(`${api}/config`, { method: 'POST', headers: context.getRequestHeaders(), body: JSON.stringify({ providers: selected }), signal });
-            signal.throwIfAborted();
-            if (!response.ok) throw new Error(t`TavernSprint 配置保存失败 (${response.status})`);
+            if (typeof native.tavernSprintSaveSettingsConfirmed !== 'function' && typeof native.saveSettings !== 'function') throw new Error(t('当前页面缺少酒馆保存确认接口。请先刷新；若仍不可用，请管理员安装最新版服务器插件，在原启动终端或托管面板重启酒馆服务器，再刷新本页。'));
             remoteWritten = true;
-            const result = await response.json();
+            await reconcileCharacterOwnership({ providers: selected, capabilities: server?.capabilities }, { headers: context.getRequestHeaders(), signal }, { globals: globalThis, fetchImpl: fetch, force: true });
             signal.throwIfAborted();
-            if (Object.keys(FEATURES).some(name => result?.providers?.[name] !== selected[name])) throw new Error(t('服务器未确认全部所选提供者；请检查功能兼容状态后重试'));
-            server = result;
-        }
-        signal.throwIfAborted();
-        reconcileToolkitOwnership(selected);
-        if (server && updatePolicyChanged && !updateServer) {
-            try { await readUpdateStatus(); } catch (error) { if (error.status !== 404) throw error; }
+            if (server && !updatePolicyInitialized && !updatePolicyDirty) {
+                try { await readUpdateStatus(true); updatePolicy = savingMaintenance ? selectedUpdatePolicy() : savedUpdatePolicy; }
+                catch (error) { if (error.status !== 404) throw error; }
+                signal.throwIfAborted();
+            }
+            await reconcileSettingsOwnership(selected, { headers: context.getRequestHeaders(), signal }, { globals: globalThis, fetchImpl: fetch });
+            signal.throwIfAborted();
+            if (server) {
+                const response = await fetch(`${api}/config`, { method: 'POST', headers: context.getRequestHeaders(), body: JSON.stringify({ providers: selected }), signal });
+                signal.throwIfAborted();
+                if (!response.ok) throw new Error(t`TavernSprint 配置保存失败 (${response.status})`);
+                remoteWritten = true;
+                const result = await response.json();
+                signal.throwIfAborted();
+                if (Object.keys(FEATURES).some(name => result?.providers?.[name] !== selected[name])) throw new Error(t('服务器未确认全部所选提供者；请检查功能兼容状态后重试'));
+                server = result;
+            }
+            signal.throwIfAborted();
+            reconcileToolkitOwnership(selected);
+            if (server && updatePolicyChanged && !updateServer) {
+                try { await readUpdateStatus(); } catch (error) { if (error.status !== 404) throw error; }
+                signal.throwIfAborted();
+            }
+            if (updateServer?.isAdmin && updatePolicyChanged) {
+                updateServer = await updateClient().savePolicy(updatePolicy);
+                signal.throwIfAborted();
+                if (updateServer.policy?.checkEnabled !== updatePolicy.checkEnabled || updateServer.policy?.autoUpdate !== updatePolicy.autoUpdate) throw new Error(t('服务器未确认更新策略'));
+            }
+            signal.throwIfAborted();
+            const saveRequestId = Array.from(globalThis.crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16).padStart(8, '0')).join('');
+            context.extensionSettings[key] = { ...context.extensionSettings[key], providers: selected, updates: updatePolicy, mvuRefreshMode, saveRequestId };
+            if (typeof native.tavernSprintSaveSettingsConfirmed === 'function') await native.tavernSprintSaveSettingsConfirmed(signal);
+            else await runtime.confirmSettingsSave(saveRequestId, () => native.saveSettings(), signal);
             signal.throwIfAborted();
         }
-        if (updateServer?.isAdmin && updatePolicyChanged) {
-            updateServer = await updateClient().savePolicy(updatePolicy);
-            signal.throwIfAborted();
-            if (updateServer.policy?.checkEnabled !== updatePolicy.checkEnabled || updateServer.policy?.autoUpdate !== updatePolicy.autoUpdate) throw new Error(t('服务器未确认更新策略'));
+        if (transfers.upload) {
+            server.uploadCompression = await transferPanel.saveUpload(transfers.upload,signal);
+            activeUpload = server.uploadCompression;
+            remoteWritten = true;
         }
-        if (savingPerformance) await saveCompression(signal);
-        signal.throwIfAborted();
-        const saveRequestId = Array.from(globalThis.crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16).padStart(8, '0')).join('');
-        context.extensionSettings[key] = { ...context.extensionSettings[key], providers: selected, updates: updatePolicy, mvuRefreshMode, saveRequestId };
-        if (typeof native.tavernSprintSaveSettingsConfirmed === 'function') await native.tavernSprintSaveSettingsConfirmed(signal);
-        else await runtime.confirmSettingsSave(saveRequestId, () => native.saveSettings(), signal);
-        signal.throwIfAborted();
-        providers = { ...selected };
-        runtime.updateProviders(selected);
+        if (transfers.download) server.compression = await transferPanel.saveDownload(transfers.download,signal);
+        if (!transferOnly) {
+            providers = { ...selected };
+            runtime.updateProviders(selected);
+        }
         if (savingCache) savedMvuRefreshMode = mvuRefreshMode;
-        if (savingPerformance) { compressionDirty = false; syncCompression(); }
+        if (savingPerformance) transferPanel.set(server);
         if (savingMaintenance) { savedUpdatePolicy = updatePolicy; if (updatePolicyChanged) updatePolicyInitialized = true; updatePolicyDirty = false; }
         updateStatuses();
-        const savedMessage = () => savingMaintenance ? t('策略已保存') : Object.values({ ...server?.capabilities, compression:compressionState || {} }).some(capability => capability.requiresRestart)
+        const savedMessage = () => savingMaintenance || transferOnly ? t('策略已保存') : Object.values({
+            ...server?.capabilities, compression:server?.compression || {}, uploadCompression:server?.uploadCompression || {},
+        }).some(capability => capability.requiresRestart)
             ? t('配置已保存。刷新页面后应用已可用的选项；标记为需要重启的功能仍需管理员重启酒馆服务器后启用。')
             : t('配置已保存。刷新页面后启用新的接管方式，无需重启酒馆服务器。');
-        setPageFeedback(savingPage, savedMessage, savingMaintenance ? 'running' : 'warning');
+        setPageFeedback(savingPage, savedMessage, savingMaintenance || transferOnly ? 'running' : 'warning');
         globalThis.toastr.success(savedMessage(), 'TavernSprint');
     } catch (error) {
         if (!signal.aborted && companionChange) {
@@ -556,7 +575,7 @@ panel.querySelector('.ts-save').addEventListener('click', async event => {
         for (const [select, disabled] of controls) select.disabled = disabled;
         companionSwitching = {}; updateStatuses();
         saving = false; updateSaveVisibility();
-        syncUpdateButtons(); syncCompression();
+        syncUpdateButtons(); transferPanel.render();
         panel.querySelector('.ts-update-auto-enabled').disabled = !panel.querySelector('.ts-update-check-enabled').checked;
     }
 });

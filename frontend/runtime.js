@@ -158,6 +158,7 @@ export function installRuntime({ providers = {}, capabilities = {}, metrics = {}
             globals.__tavernSprintChatRenderStatus?.dispose();
         }
         mvu?.dispose();
+        transport.configureUploadCompression();
         globals[Symbol.for('tavern-sprint.startup-templates')]?.dispose();
         globals[Symbol.for('tavern-sprint.startup-read-ahead')]?.dispose();
         if (event?.type === 'pagehide') globals.tavernSprintInit?.cancelBatches();
@@ -170,7 +171,7 @@ export function installRuntime({ providers = {}, capabilities = {}, metrics = {}
     };
     enabled.thumbnailCache = providers.thumbnailCache === 'tavern' && capabilities.thumbnailCache?.supported === true;
     effective.thumbnailCache = enabled.thumbnailCache ? 'tavern' : 'native';
-    const transport = createTransport({ fetch: (...args) => originalFetch.apply(globals, args), origin: globals.location.origin, enabled, metrics, onIdentityChanged: clearEntityReaders, FormDataClass:globals.FormData, onThumbnailSaved:thumbnail=>globals.__tavernSprintAssetCache?.refreshThumbnail(thumbnail) });
+    const transport = createTransport({ fetch: (...args) => originalFetch.apply(globals, args), globals, origin: globals.location.origin, enabled, metrics, onIdentityChanged: clearEntityReaders, FormDataClass:globals.FormData, onThumbnailSaved:thumbnail=>globals.__tavernSprintAssetCache?.refreshThumbnail(thumbnail) });
     const entityReaders = ['presetLazy', 'quickReplyLazy', 'characterCatalog', 'quickReplyRead', 'settingsStreaming'].some(key => providers[key] === 'tavern');
     const networkEnabled = enabled.readCoalescing || providers.saveQueue === 'tavern' || enabled.parallelBackgrounds || mvuRequested || enabled.thumbnailCache || entityReaders || configurationWrites;
     if (networkEnabled) globals.fetch = transport.fetch;
@@ -268,6 +269,7 @@ export function installRuntime({ providers = {}, capabilities = {}, metrics = {}
         },
         retryMvu: url => mvu?.retry(url) ?? false,
         configurationSignal: configurationLifetime.signal,
+        configureUploadCompression: transport.configureUploadCompression,
         confirmSettingsSave: transport.confirmSettingsSave,
         snapshot: () => ({ active, companionReloadRequired, providers: { ...effective }, capabilities: structuredClone(current), metrics: { ...metrics }, mvu:mvu?.snapshot() ?? null, ...transport.snapshot() }),
         dispose({ preserveAvatarHints = false } = {}) {
@@ -293,11 +295,12 @@ export function installRuntime({ providers = {}, capabilities = {}, metrics = {}
     return runtime;
 }
 
-/** Decorate the five known companion controls without changing their settings handlers. */
+/** Decorate managed companion controls without changing their settings handlers. */
 export function installCompanionControls({ globals = globalThis, document = globals.document, i18n, onHint = () => {} } = {}) {
     const controls = [
         ['lazyAvatars', 'bai_bai_toolkit_character_list_avatar_lazy_load_enabled', 'baibaixiang'],
         ['chatRendering', 'bai_bai_toolkit_long_chat_dom_render_optimization_enabled', 'baibaixiang'],
+        ['chatUpload', 'bai_bai_toolkit_save_request_gzip_enabled', 'baibaixiang'],
         ['settings', 'bai_bai_toolkit_baibaoku_settings_acceleration_enabled', 'baibaoku'],
         ['themes', 'bai_bai_toolkit_baibaoku_lazy_theme_loading_enabled', 'baibaoku'],
         ['characters', 'bai_bai_toolkit_fast_character_list_enabled', 'baibaoku'],
@@ -347,8 +350,8 @@ export function installCompanionControls({ globals = globalThis, document = glob
                 row.setAttribute('aria-describedby', [row.getAttribute('aria-describedby'), note.id].filter(Boolean).join(' '));
                 records.set(name, record);
             }
-            // The real checkbox reflects the inactive companion, never the managed checkmark.
-            if (!ownership.switching) input.checked = false;
+            // Upload borrows the fetch hook without changing BaiBai Toolkit's underlying preference.
+            if (!ownership.switching && name !== 'chatUpload') input.checked = false;
             record.realChecked = input.checked;
             const label = name === 'themes' ? t('设置依赖由 TavernSprint 管理；主题懒加载关闭') : t('由 TavernSprint 提供');
             const text = ownership.switching ? t('正在保存配置和酒馆设置…') : ownership.pending ? `${label} · ${t('已保存 · 待刷新')}` : label;
@@ -356,6 +359,7 @@ export function installCompanionControls({ globals = globalThis, document = glob
             let hint = name === 'settings' || name === 'themes'
                 ? t('TavernSprint 正在处理：{0}。请在 TavernSprint 中将这些项目改为可用的“柏宝库”或“酒馆默认（不接管）”并保存；仅切换其中一项可能仍有占用。', (ownership.features || []).map(value => t(value)).join(' / '))
                 : t('此功能由 TavernSprint 提供。请在 TavernSprint 中选择“{0}”或“酒馆默认（不接管）”并保存。', t(provider === 'baibaoku' ? '柏宝库' : '柏宝箱'));
+            if (name === 'chatUpload') hint = t('请在 TavernSprint 的「传输压缩」取消勾选「接管柏宝箱的聊天上传压缩」，然后保存。');
             if (name === 'themes') hint = t('主题懒加载依赖柏宝库设置加速，当前保持关闭以避免重复接管。{0}', hint);
             if (ownership.pending) hint += ` ${t('配置已保存。刷新页面后启用新的接管方式，无需重启酒馆服务器。')}`;
             if (ownership.switching) hint = t('正在保存配置和酒馆设置…');
