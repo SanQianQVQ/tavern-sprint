@@ -144,7 +144,8 @@ jobs:
           node-version: '22.23.2'
       - name: Provision Android NDK
         if: matrix.platform == 'android'
-        run: sdkmanager --install 'ndk;28.2.13676358'
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'ndk;28.2.13676358'
       - name: Build and audit flock with corresponding sources and licenses
         env:
           PLATFORM: ${{ matrix.platform }}
@@ -338,7 +339,7 @@ jobs:
 
           phase=provision
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
-          sdkmanager --install 'emulator' 'platform-tools' 'system-images;android-34;default;x86_64'
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'emulator' 'platform-tools' 'system-images;android-34;default;x86_64'
           apk=termux-app_v0.118.3+github-debug_x86_64.apk
           curl --fail --silent --show-error --location --retry 3 \
             "https://github.com/termux/termux-app/releases/download/v0.118.3/$apk" -o "$work/$apk"
@@ -357,7 +358,7 @@ jobs:
           "$adb" keygen "$ADB_VENDOR_KEYS"
           "$adb" -L "tcp:127.0.0.1:$ANDROID_ADB_SERVER_PORT" server nodaemon &
           adb_pid=$!
-          echo no | avdmanager create avd --name "$avd" --package 'system-images;android-34;default;x86_64'
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name "$avd" --package 'system-images;android-34;default;x86_64'
           kill -0 "$adb_pid"
           "$emulator" -avd "$avd" -port 5580 -no-window -no-audio -no-boot-anim -no-snapshot \
             -accel on -gpu swiftshader -cores 2 -memory 4096 &
