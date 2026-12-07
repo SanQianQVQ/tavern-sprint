@@ -145,3 +145,23 @@ test('rejects a Windows addon with an absolute CodeView filename', {skip:process
     assert.doesNotMatch(result.stderr, /build-host/);
     assert.ok(!fs.existsSync(output) || fs.readdirSync(output).length === 0);
 });
+
+test('recognizes only a complete, reviewed production dependency closure', async () => {
+    const { productionDependencyFiles } = await import('../tools/offline-package-dependencies.mjs');
+    const lock = (versions) => Object.fromEntries(Object.entries(versions).map(([name, version]) => [
+        `node_modules/${name}`, {version},
+    ]));
+    const base = {'es-module-lexer':'1.7.0', 'fs-ext-extra-prebuilt':'2.2.17', nan:'2.30.0'};
+    const recovery = {yauzl:'3.4.0', semver:'7.7.4', pend:'1.2.0'};
+    assert.deepEqual(Object.keys(productionDependencyFiles(lock(base))).sort(), Object.keys(base).sort());
+    assert.equal(productionDependencyFiles(lock({...base, yauzl:'3.4.0'})), null);
+    assert.equal(productionDependencyFiles(lock({...base, ...recovery, semver:'7.7.3'})), null);
+    assert.equal(productionDependencyFiles(lock({...base, ...recovery, extra:'1.0.0'})), null);
+    const members = productionDependencyFiles(lock({...base, ...recovery}));
+    assert.deepEqual(members.yauzl, ['package.json', 'LICENSE', 'index.js', 'crc32.js', 'fd-slicer.js']);
+    assert.deepEqual(members.pend, ['package.json', 'LICENSE', 'index.js']);
+    for (const file of ['LICENSE', 'index.js', 'functions/valid.js', 'internal/debug.js', 'ranges/subset.js']) {
+        assert.ok(members.semver.includes(file), file);
+    }
+    for (const file of ['bin/semver.js', 'preload.js', 'range.bnf']) assert.ok(!members.semver.includes(file), file);
+});

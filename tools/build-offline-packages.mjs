@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isPublicFile } from './check-public-files.mjs';
+import { productionDependencyFiles } from './offline-package-dependencies.mjs';
 import { isOfflineMemberPath } from '../server/offline-files.js';
 
 const ROOT = 'tavern-sprint';
@@ -26,12 +27,6 @@ const FLOCK_SOURCE = [
 ];
 const MUSL_SOURCE = ['native-lock/musl-1.2.6.tar.gz', 'native-lock/LICENSE-musl'];
 const NATIVE_PACKAGE = 'node_modules/fs-ext-extra-prebuilt';
-const DEPENDENCIES = {
-    'es-module-lexer': ['package.json', 'LICENSE', 'dist/lexer.js', 'dist/lexer.cjs', 'dist/lexer.asm.js', 'types/lexer.d.ts'],
-    'fs-ext-extra-prebuilt': ['package.json', 'LICENSE.txt', 'dist/fs-ext.js', 'load-prebuilt.js'],
-    nan: ['package.json', 'LICENSE.md', 'include_dirs.js'],
-};
-
 class BuildError extends Error {}
 
 function run(command, args, options = {}) {
@@ -116,14 +111,13 @@ function sourceFiles(commit) {
 }
 
 function dependencyFiles(source, destination) {
-    run('npm', ['ci', '--omit=dev', '--include=optional', '--ignore-scripts', '--no-audit', '--no-fund'], {cwd:source});
     const lock = readJson(source, 'package-lock.json');
-    const production = Object.entries(lock.packages).filter(([name, pkg]) => name && !pkg.dev).map(([name]) => name).sort();
-    const known = Object.keys(DEPENDENCIES).map(name => `node_modules/${name}`).sort();
-    if (production.join('\n') !== known.join('\n')) throw new BuildError('Review the changed production dependency closure');
+    const dependencies = productionDependencyFiles(lock.packages);
+    if (!dependencies) throw new BuildError('Review the changed production dependency closure');
+    run('npm', ['ci', '--omit=dev', '--include=optional', '--ignore-scripts', '--no-audit', '--no-fund'], {cwd:source});
 
     const files = [];
-    for (const [name, members] of Object.entries(DEPENDENCIES)) {
+    for (const [name, members] of Object.entries(dependencies)) {
         const relative = `node_modules/${name}`;
         const pkg = readJson(source, `${relative}/package.json`);
         if (pkg.name !== name || pkg.version !== lock.packages[relative].version) {
