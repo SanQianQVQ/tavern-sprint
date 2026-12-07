@@ -76,6 +76,11 @@ async function mount({ indexedDB, privateData, realCacheManager = false, browser
     return {w,calls,listeners,context,toasts,localization,get cacheManager(){return mountedCacheManager;},runIdle:()=>idle.shift()?.(),dispose:()=>{void mountedCacheManager?.dispose();dom.window.close();}};
 }
 const flush = () => new Promise(resolve=>setImmediate(resolve));
+function assertSaveAccountChanged(env) {
+    const expected = env.localization.t('用户身份已变化，请刷新页面后重试');
+    assert.deepEqual(env.toasts.at(-1), {type:'error', message:expected});
+    assert.equal(env.w.document.querySelector('.ts-feedback').textContent,expected);
+}
 
 const previewRelease = { id: 42, tag: 'v0.1.31-beta.1', version: '0.1.31-beta.1', channel: 'preview', commit: 'a'.repeat(40) };
 const stableRelease = { id: 41, tag: 'v0.1.30', version: '0.1.30', channel: 'stable', commit: 'b'.repeat(40) };
@@ -521,6 +526,8 @@ test('extension status follows confirmed server handlers even if native settings
     env.w.document.querySelector('#ts-quickReplyLazy').value = 'tavern';
     choose('native'); await flush();
     assert.equal(env.toasts.at(-1).type,'error');
+    assert.match(env.toasts.at(-1).message,/部分服务器配置可能已保存，请在刷新前重试/);
+    assert.equal(env.w.document.querySelector('.ts-feedback').textContent,env.toasts.at(-1).message);
     statuses({selected:'native',effective:'native',state:'inactive'});
     assert.deepEqual(env.w[Symbol.for('tavern-sprint.extension-status')]('quickReplyLazy'), {
         id:'quickReplyLazy',selected:'tavern',supported:true,effective:'native',state:'reload',
@@ -579,7 +586,7 @@ test('different confirmed inventory or save scope blocks old resident reads and 
     for (const [method, proof] of [['GET','privateData'],['POST','privateData'],['GET','consent'],['POST','consent']]) {
         const providers = {...features.defaultProviders(),chatIndex:'tavern'};
         const env = await mount({
-            indexedDB:new IDBFactory(), privateData:{scope:'original'}, realCacheManager:true,
+            indexedDB:new IDBFactory(), privateData:{scope:'original'}, realCacheManager:true, language:proof === 'consent' ? 'en' : 'zh-CN',
             requestResponse(url,options) {
                 if (url.endsWith('/config') && (options?.method || 'GET') === method) {
                     const privateData = {scope:proof === 'privateData' ? 'different' : 'original'};
@@ -601,6 +608,7 @@ test('different confirmed inventory or save scope blocks old resident reads and 
             w.document.querySelector('.ts-save').click();
         }
         await flush();
+        if (method === 'POST') assertSaveAccountChanged(env);
         assert.equal((await api.getStatus('chatIndex')).state,'unknown',method + ' ' + proof);
         assert.equal(w[Symbol.for('tavern-sprint.extension-status')]('chatIndex').selected,'native');
         await assert.rejects(api.readPreset('openai','old preset'),{code:'UNSUPPORTED'});
@@ -610,7 +618,21 @@ test('different confirmed inventory or save scope blocks old resident reads and 
         w.document.querySelector('.ts-save').click();
         await flush();
         assert.equal(env.calls.length,calls, 'a retired page cannot retry a save');
+        assertSaveAccountChanged(env);
     }
+});
+
+test('uncertain account transition asks to refresh without claiming a confirmed switch or making a save request', async t => {
+    const env = await mount(); t.after(env.dispose);
+    const {w} = env;
+    invalidateExtensionSession(w);
+    const calls = env.calls.length;
+    w.document.querySelector('.ts-save').click();
+    await flush();
+    const expected = env.localization.t('配置运行环境已关闭，请刷新后重试');
+    assert.deepEqual(env.toasts.at(-1),{type:'error',message:expected});
+    assert.equal(w.document.querySelector('.ts-feedback').textContent,expected);
+    assert.equal(env.calls.length,calls);
 });
 
 test('inventory confirming a different account aborts a concurrent configuration save before its writes', async t => {
@@ -637,7 +659,7 @@ test('inventory confirming a different account aborts a concurrent configuration
     finishStatus(Response.json(pairedStatus()));
     await flush();
     assert.equal(env.calls.filter(call=>call.options?.method === 'POST').length,0);
-    assert.equal(env.toasts.at(-1).type,'error');
+    assertSaveAccountChanged(env);
 });
 
 test('frontend-only installations keep native saving and confirm separate requests on consecutive saves', async t => {
@@ -734,6 +756,7 @@ test('inventory confirming a different account aborts an in-flight policy save w
     releasePolicy();
     await flush();
     assert.equal(policyRequest.options.signal.aborted,true);
+    assertSaveAccountChanged(env);
     assert.ok(!env.calls.some(call=>call.url === '/api/settings/save'));
     assert.equal(bridge.settingsAccelerationEnabled,false);
     assert.equal(bridge.lazyThemeLoadingEnabled,false);

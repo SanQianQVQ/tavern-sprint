@@ -646,7 +646,9 @@ panel.querySelector('.ts-save').addEventListener('click', async event => {
         }
         updateStatuses();
         debugLog.record('settings-save',error);
-        const failureMessage = () => t`保存未完成：${t(error.message)}${remoteWritten && error.name !== 'AbortError' ? t('。部分服务器配置可能已保存，请在刷新前重试。') : ''}`;
+        const failureMessage = session.signal.aborted
+            ? () => t(session.signal.reason?.name === 'AbortError' ? '配置运行环境已关闭，请刷新后重试' : '用户身份已变化，请刷新页面后重试')
+            : () => t`保存未完成：${t(error.message)}${remoteWritten && error.name !== 'AbortError' ? t('。部分服务器配置可能已保存，请在刷新前重试。') : ''}`;
         setPageFeedback(savingPage, failureMessage, 'error');
         globalThis.toastr.error(failureMessage(), 'TavernSprint', { escapeHtml: true });
     } finally {
