@@ -36,7 +36,7 @@
 
 ### 离线安装
 
-酒馆和 Node.js 已能运行时，从同一个 [Release](https://github.com/SanQianQVQ/tavern-sprint/releases) 取得所需的安装包。双端一起装时用同一个标签的附件；GitHub 的 Source code 是源码包，不是离线安装包。
+酒馆和 Node.js 已能运行时，从同一个 [Release](https://github.com/SanQianQVQ/tavern-sprint/releases) 取得所需的安装包。双端一起装时用同一个标签的附件；带到离线机器前，对照官方 Release 的附件摘要核对 ZIP 的 SHA-256。GitHub 的 Source code 是源码包，不是离线安装包。
 
 - **前端扩展**：将 `tavern-sprint-<tag>-frontend.zip` 内的 `tavern-sprint` 目录放进酒馆的 `public/scripts/extensions/third-party/`（全局），或对应账号数据目录下的 `extensions/`（仅该账号）。刷新页面，按原流程确认使用条款。
 - **服务器插件**：停服，在 `config.yaml` 中启用 `enableServerPlugins`。将 `tavern-sprint-<tag>-backend.zip` 内的 `tavern-sprint` 目录放进 `plugins/`。从酒馆根目录运行 `node plugins/tavern-sprint/tools/prepare-startup.js .`，再从该目录运行 `node server.js`（或用不自动安装依赖的托管入口）。

@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { brotliDecompressSync, zstdDecompressSync } from 'node:zlib';
+import { verifyInstalledFiles } from '../server/offline-install.js';
 
 const exec = promisify(execFile);
 const [host, archiveA, archiveB] = process.argv.slice(2);
@@ -25,6 +26,41 @@ const exists = filename => fs.stat(filename).then(() => true, error => {
     throw error;
 });
 
+const windowsTar = process.platform === 'win32' && path.join(process.env.SystemRoot, 'System32/tar.exe');
+async function archiveMembers(archive) {
+    const names = (await (windowsTar ? exec(windowsTar, ['-tf', archive]) : exec('unzip', ['-Z1', archive])))
+        .stdout.trimEnd().split(/\r?\n/);
+    const listing = (await (windowsTar ? exec(windowsTar, ['-tvf', archive]) : exec('unzip', ['-Zl', archive])))
+        .stdout.trimEnd().split(/\r?\n/);
+    const detail = windowsTar ? listing : listing.slice(2, -1);
+    assert.equal(detail.length, names.length);
+    const paths = new Map();
+    const directories = new Set();
+    const members = new Set();
+    for (const [index, name] of names.entries()) {
+        assert.ok(detail[index].startsWith('-') && detail[index].endsWith(' ' + name), 'Only regular ZIP members are allowed');
+        const segments = name.split('/');
+        assert.equal(segments.shift(), 'tavern-sprint');
+        assert.ok(segments.length && segments.every(part => /^[a-z0-9_@-][a-z0-9_.@-]*$/i.test(part) && !part.endsWith('.')));
+        let prefix = 'tavern-sprint';
+        for (const segment of segments) {
+            prefix += '/' + segment;
+            const key = prefix.toLowerCase();
+            assert.ok(!paths.has(key) || paths.get(key) === prefix, 'Case-colliding ZIP member');
+            paths.set(key, prefix);
+            if (prefix !== name) {
+                assert.ok(!members.has(prefix), 'File used as a ZIP directory');
+                directories.add(prefix);
+            }
+        }
+        assert.ok(!directories.has(name), 'File used as a ZIP directory');
+        assert.ok(!members.has(name), 'Duplicate ZIP member');
+        members.add(name);
+    }
+    assert.ok(members.delete('tavern-sprint/install-manifest.json'), 'Missing ZIP install manifest');
+    return [...members].map(name => name.slice('tavern-sprint/'.length)).sort();
+}
+
 async function extractPair(directory, destination) {
     const names = await fs.readdir(directory);
     const pair = {};
@@ -33,14 +69,23 @@ async function extractPair(directory, destination) {
         assert.equal(entries.length, 1, `Expected one ${component} ZIP per input directory`);
         const unpacked = path.join(destination, component);
         await fs.mkdir(unpacked, { recursive:true });
-        await exec('unzip', ['-q', path.resolve(directory, entries[0]), '-d', unpacked]);
+        const archive = path.resolve(directory, entries[0]);
+        const members = await archiveMembers(archive);
+        if (windowsTar) await exec(windowsTar, ['-xf', archive, '-C', unpacked]);
+        else await exec('unzip', ['-q', archive, '-d', unpacked]);
         const tree = path.join(unpacked, 'tavern-sprint');
         const manifest = JSON.parse(await fs.readFile(path.join(tree, 'install-manifest.json'), 'utf8'));
+        assert.equal(manifest.schemaVersion, 1);
         assert.equal(manifest.component, component);
-        assert.equal(await exists(path.join(tree, '.git')), false);
+        assert.equal(manifest.tag, 'v' + manifest.version);
+        assert.equal(entries[0], `tavern-sprint-${manifest.tag}-${component}.zip`);
+        assert.match(manifest.commit, /^[a-f0-9]{40}$/);
+        assert.deepEqual(Object.keys(manifest.files).sort(), members);
+        await verifyInstalledFiles(tree, manifest);
         pair[component] = tree;
         if (component === 'backend') {
-            for (const key of ['tag','commit','version','dataEpoch']) assert.equal(manifest[key], pair.manifest[key]);
+            for (const key of ['tag','commit','version','pairProtocol','dataEpoch']) assert.equal(manifest[key], pair.manifest[key]);
+            assert.deepEqual(manifest.host, pair.manifest.host);
         } else pair.manifest = manifest;
     }
     return pair;

@@ -94,8 +94,8 @@ jobs:
           node tools/offline-native-addon.mjs prepare-win32 upstream-addon addon-build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Push-Location addon-build
-          node patch-nan-v8-14.js
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node patch-nan-v8-14.cjs *> "$env:RUNNER_TEMP/native-patch.log"
+          if ($LASTEXITCODE -ne 0) { throw "Windows addon patch failed for Node $env:TARGET_NODE ($env:TARGET_ARCH)" }
           npm exec --yes --package=node-gyp@13.1.0 -- node-gyp rebuild --target=$env:TARGET_NODE --arch=$env:TARGET_ARCH --directory="$PWD" *> "$env:RUNNER_TEMP/native-build.log"
           if ($LASTEXITCODE -ne 0) { throw "Windows addon compilation failed for Node $env:TARGET_NODE ($env:TARGET_ARCH)" }
           Pop-Location
@@ -116,7 +116,10 @@ jobs:
             set --
           fi
           node tools/offline-native-addon.mjs stage "$PLATFORM" "$TARGET_ARCH" "$TARGET_ABI" native-input "$@"
-          node --test tests/update-locks.test.js
+          if ! node --test tests/update-locks.test.js > "$RUNNER_TEMP/native-lock-tests.log" 2>&1; then
+            echo "Native lock tests failed: $PLATFORM/$TARGET_ARCH ABI $TARGET_ABI"
+            exit 1
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: offline-native-${{ matrix.platform }}-${{ matrix.arch }}-${{ matrix.target.abi }}
@@ -163,6 +166,7 @@ jobs:
           path: native-input
           if-no-files-found: error
   offline-packages:
+    name: Build offline ZIP candidates
     needs: [offline-addons, offline-flock]
     runs-on: ubuntu-24.04
     steps:
@@ -208,6 +212,55 @@ jobs:
           done
       - uses: actions/upload-artifact@v4
         with:
-          name: offline-packages
+          name: offline-zip-candidates
           path: offline-dist
           if-no-files-found: error
+  offline-desktop-candidates:
+    name: Test final ZIPs on ${{ matrix.runner }}
+    needs: offline-packages
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15-intel, arch: x64 }
+          - { runner: macos-15, arch: arm64 }
+          - { runner: windows-2025, arch: x64 }
+          - { runner: windows-11-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.2'
+          architecture: ${{ matrix.arch }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: offline-zip-candidates
+          path: offline-dist
+      - uses: actions/checkout@v4
+        with:
+          repository: SillyTavern/SillyTavern
+          ref: 82b64a45c34facbc98ff4b9f33c067d3ccab6a17
+          path: offline-host-source
+          persist-credentials: false
+      - name: Install host dependencies and verify final ZIPs
+        shell: bash
+        run: |
+          mkdir offline-host
+          git -C offline-host-source archive HEAD | tar -x -C offline-host
+          npm --prefix offline-host ci --omit=dev --ignore-scripts --no-audit --no-fund
+          node tools/verify-offline-install.mjs offline-host offline-dist
+  offline-candidate-summary:
+    name: Offline ZIP candidate scope
+    needs: [offline-packages, offline-desktop-candidates]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Record outstanding release acceptance
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
+          These ZIPs are test candidates, not release approval. CI tests the final ZIPs on Linux with external networking disabled and runs single-version host tests on Windows and macOS.
+
+          Before publication, verify the same ZIPs with external networking disabled on Windows and macOS, in real Termux environments, and alongside a second real compatible version for the A→B→A test. The Android ELF audit is not a Termux test.
+          SUMMARY

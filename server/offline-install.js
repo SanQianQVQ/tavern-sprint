@@ -35,3 +35,5 @@ export async function withOfflineInstallLock(root, operation) {
 export function isOfflineInstall() {
     return Boolean(lockInstallManifest());
 }
+
+export { verifyInstalledFiles } from './offline-files.js';

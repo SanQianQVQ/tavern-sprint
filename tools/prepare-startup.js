@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-import { isOfflineInstall, withOfflineInstallLock } from '../server/offline-install.js';
+import { fileURLToPath } from 'node:url';
+import { lockInstallManifest } from '../server/update-lock.js';
+import { verifyInstalledFiles, withOfflineInstallLock } from '../server/offline-install.js';
 
 const [root, option, ...extra] = process.argv.slice(2);
 if (!root || (option !== undefined && option !== '--check') || extra.length) {
@@ -7,7 +9,7 @@ if (!root || (option !== undefined && option !== '--check') || extra.length) {
     process.exitCode = 1;
 } else {
     try {
-        const offline = isOfflineInstall();
+        const offline = lockInstallManifest();
         if (option === '--check' && !offline) throw new Error('--check requires an official TavernSprint backend ZIP');
         const prepare = async () => {
             if (offline) {
@@ -24,8 +26,10 @@ if (!root || (option !== undefined && option !== '--check') || extra.length) {
             console.log(JSON.stringify(outcomes, null, 2));
             if (!outcomes.prepared) process.exitCode = 1;
         };
-        if (offline && (option === '--check' || !process.env.TAVERN_SPRINT_PAIR_BOOT_ID)) await withOfflineInstallLock(root, prepare);
-        else await prepare();
+        if (offline && (option === '--check' || !process.env.TAVERN_SPRINT_PAIR_BOOT_ID)) {
+            await verifyInstalledFiles(fileURLToPath(new URL('../', import.meta.url)), offline);
+            await withOfflineInstallLock(root, prepare);
+        } else await prepare();
     } catch (error) {
         console.error(error.message);
         process.exitCode = 1;

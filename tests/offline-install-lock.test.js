@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
+import { verifyInstalledFiles } from '../server/offline-install.js';
 
 const exec = promisify(execFile);
 const repository = fileURLToPath(new URL('../', import.meta.url));
@@ -25,7 +26,23 @@ async function fixture(t, platforms, files={}) {
         commit:'6d81b3e', pairProtocol:1, dataEpoch:1, platforms, files,
     }));
     const cli = (tool, ...args) => exec(process.execPath, [path.join(staged, 'tools', tool), host, ...args]);
-    return {host, staged, cli};
+    const refreshManifest = async () => {
+        async function walk(dir, prefix = '') {
+            for (const name of await fs.readdir(dir)) {
+                const relative = prefix + name;
+                if (relative === 'install-manifest.json') continue;
+                const fullPath = path.join(dir, name), stat = await fs.stat(fullPath);
+                if (stat.isDirectory()) await walk(fullPath, relative + '/');
+                else files[relative] = {size:stat.size, executable:Boolean(stat.mode & 0o111),
+                    sha256:createHash('sha256').update(await fs.readFile(fullPath)).digest('hex')};
+            }
+        }
+        await walk(staged);
+        const file = path.join(staged, 'install-manifest.json');
+        const manifest = JSON.parse(await fs.readFile(file, 'utf8'));
+        await fs.writeFile(file, JSON.stringify({...manifest, files}));
+    };
+    return {host, staged, cli, refreshManifest};
 }
 
 test('offline preflight rejects unsupported targets before touching the host', async t => {
@@ -35,7 +52,8 @@ test('offline preflight rejects unsupported targets before touching the host', a
 });
 
 test('a supported Linux or Android ZIP requires its own flock binary', {skip:!['linux', 'android'].includes(process.platform)}, async t => {
-    const {cli} = await fixture(t, [{platform:process.platform, arch:process.arch}]);
+    const {cli, refreshManifest} = await fixture(t, [{platform:process.platform, arch:process.arch}]);
+    await refreshManifest();
     await assert.rejects(cli('prepare-startup.js', '--check'), /无法运行服务器 ZIP 的 flock/);
 });
 
@@ -43,6 +61,40 @@ test('a ZIP promising native locking for a different Node ABI is rejected', asyn
     const {host, cli} = await fixture(t, [{platform:process.platform, arch:process.arch, nodeModuleAbis:[0]}]);
     await assert.rejects(cli('prepare-startup.js', '--check'), /Node ABI/);
     assert.deepEqual(await fs.readdir(host), []);
+});
+
+test('manual ZIP preparation rejects a partial extraction before creating the host lock directory', async t => {
+    const platform = {platform:process.platform, arch:process.arch};
+    if (!['linux', 'android'].includes(process.platform)) platform.nodeModuleAbis = [Number(process.versions.modules)];
+    const {host, staged, cli, refreshManifest} = await fixture(t, [platform]);
+    await refreshManifest();
+    await fs.unlink(path.join(staged, 'server/prepare-startup.js'));
+    await assert.rejects(cli('prepare-startup.js', '--check'), /ZIP.*文件/);
+    await assert.rejects(cli('prepare-startup.js'), /ZIP.*文件/);
+    assert.deepEqual(await fs.readdir(host), []);
+});
+
+test('the shared ZIP verifier rejects same-size changes, extra files and nonportable paths', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tavern-offline-files-'));
+    t.after(() => fs.rm(root, {recursive:true, force:true}));
+    const file = path.join(root, 'worker.wasm');
+    const entry = {size:3, executable:false, sha256:createHash('sha256').update('abc').digest('hex')};
+    const manifest = {component:'frontend', files:{'worker.wasm':entry}};
+    await fs.writeFile(path.join(root, 'install-manifest.json'), JSON.stringify(manifest));
+    await fs.writeFile(file, 'abc');
+    await verifyInstalledFiles(root, manifest);
+    await fs.writeFile(file, 'xyz');
+    await assert.rejects(verifyInstalledFiles(root, manifest), /worker\.wasm/);
+    await fs.writeFile(file, 'abc');
+    if (process.platform !== 'win32') {
+        await fs.chmod(file, 0o755);
+        await assert.rejects(verifyInstalledFiles(root, manifest), /worker\.wasm/);
+        await fs.chmod(file, 0o644);
+    }
+    await fs.mkdir(path.join(root, 'extra'));
+    await assert.rejects(verifyInstalledFiles(root, manifest), /extra/);
+    await fs.rmdir(path.join(root, 'extra'));
+    await assert.rejects(verifyInstalledFiles(root, {files:{'../worker.wasm':entry}}), /\.\.\/worker\.wasm/);
 });
 
 const systemFlock = ['linux', 'android'].includes(process.platform);
@@ -56,9 +108,7 @@ test('offline candidate, host runner and manual tools use one permanent kernel g
         ? (await exec('sh', ['-c', 'command -v flock'])).stdout.trim()
         : path.join(repository, native);
     const sha256 = createHash('sha256').update(await fs.readFile(input)).digest('hex');
-    const {host, staged, cli} = await fixture(t, [hostTarget], {
-        [systemFlock ? helper : native]: {sha256},
-    });
+    const {host, staged, cli, refreshManifest} = await fixture(t, [hostTarget]);
     if (systemFlock) {
         await fs.mkdir(path.dirname(path.join(staged, helper)), {recursive:true});
         await fs.copyFile(input, path.join(staged, helper));
@@ -68,6 +118,7 @@ test('offline candidate, host runner and manual tools use one permanent kernel g
             await fs.cp(path.join(repository, 'node_modules', name), path.join(staged, 'node_modules', name), {recursive:true});
         }
     }
+    await refreshManifest();
     const serverEntry = "    await import('./src/server-main.js');";
     const pluginRoot = path.join(host, 'plugins/tavern-sprint');
     await fs.mkdir(pluginRoot, {recursive:true});
@@ -100,6 +151,12 @@ test('offline candidate, host runner and manual tools use one permanent kernel g
     await install();
     assert.deepEqual(JSON.parse(await fs.readFile(path.join(directory, 'lock-dependencies.json'), 'utf8')), lockRecord);
 
+    const faultyBundle = path.join(directory, lockRecord.directory, systemFlock ? helper : native);
+    await fs.truncate(faultyBundle, 0);
+    await install();
+    const replacement = JSON.parse(await fs.readFile(path.join(directory, 'lock-dependencies.json'), 'utf8'));
+    assert.notEqual(replacement.directory, lockRecord.directory);
+    assert.equal((await fs.stat(faultyBundle)).size, 0, 'older bundles must not be removed or modified');
     const runnerModule = pathToFileURL(path.join(directory, 'runner/server/update-lock.js')).href;
     // Keep the Windows native module in the child so it can be deleted after exit.
     const owner = spawn(process.execPath, ['--input-type=module', '-e',

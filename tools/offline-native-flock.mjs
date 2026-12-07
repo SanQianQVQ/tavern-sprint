@@ -4,6 +4,7 @@ import { chmodSync, closeSync, copyFileSync, mkdirSync, mkdtempSync, openSync, r
 import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
+import { runNative } from './offline-native-errors.mjs';
 
 const utilLinux = {
     name: 'util-linux-2.42.4',
@@ -14,7 +15,7 @@ const utilLinux = {
 const musl = {
     name: 'musl-1.2.6',
     archive: 'musl-1.2.6.tar.gz',
-    url: 'https://musl.libc.org/releases/musl-1.2.6.tar.gz',
+    url: 'https://distfiles.alpinelinux.org/distfiles/v3.24/musl-1.2.6.tar.gz',
     sha256: 'd585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a',
 };
 
@@ -49,10 +50,12 @@ async function buildFlock(platform, arch, output) {
         const util = await unpack(utilLinux, build, sources);
         const makeJobs = ['-j', String(os.availableParallelism())];
         const cflags = `-O2 -ffile-prefix-map=${build}=.`;
-        const configure = ['--disable-all-programs', '--enable-flock', '--disable-nls', '--disable-shared',
+        // Upstream has no --enable-flock override. Keep its normal feature
+        // detection, then build only the flock target and its prerequisites.
+        const configure = ['--disable-asciidoc', '--disable-nls', '--disable-shared',
             '--disable-pylibmount', '--disable-liblastlog2', '--without-systemd', '--without-udev',
-            '--without-selinux', '--without-audit', '--without-cap-ng', '--without-ncurses',
-            '--without-tinfo', '--without-readline', '--without-pam'];
+            '--without-selinux', '--without-audit', '--without-cap-ng', '--without-ncursesw',
+            '--without-ncurses', '--without-tinfo', '--without-readline'];
         const buildTriple = run('gcc', ['-dumpmachine'], build).trim();
         let env;
         let strip;
@@ -79,7 +82,11 @@ async function buildFlock(platform, arch, output) {
             readelf = path.join(toolchain, 'llvm-readelf');
         }
         run('./configure', configure, util, env);
-        run('make', [...makeJobs, 'flock'], util, env);
+        // Libtool's -static selects static libtool archives, not a static ELF.
+        // Keep the compiler's -static for configure probes; use libtool's
+        // -all-static only for the Linux target's actual build.
+        const linkFlags = platform === 'linux' ? ['LDFLAGS=-all-static'] : [];
+        run('make', [...makeJobs, ...linkFlags, 'flock'], util, env);
         const flock = path.join(target, 'flock');
         copyFileSync(path.join(util, 'flock'), flock);
         run(strip, ['--strip-all', flock], build);
@@ -133,10 +140,14 @@ function checkFlock(flock) {
 }
 
 const [command, ...args] = process.argv.slice(2);
-if (command === 'build') {
-    await buildFlock(args[0], args[1], path.resolve(args[2]));
-} else if (command === 'check') {
-    checkFlock(path.resolve(args[0]));
-} else {
-    throw new Error('unknown native flock operation');
-}
+const stage = new Map([['build', 'build-flock'], ['check', 'check-flock']]);
+const [platform, arch] = command === 'build' ? args : [process.platform, process.arch];
+await runNative(stage.get(command) ?? 'flock-usage', platform, arch, async () => {
+    if (command === 'build') {
+        await buildFlock(args[0], args[1], path.resolve(args[2]));
+    } else if (command === 'check') {
+        checkFlock(path.resolve(args[0]));
+    } else {
+        throw new Error('unknown native flock operation');
+    }
+});

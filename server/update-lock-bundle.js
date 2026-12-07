@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { readJson, writeJson } from './update-common.js';
 import { lockInstallManifest, packagedFlock, usesSystemFlock } from './update-lock.js';
+import { verifyFileTree } from './offline-files.js';
 
 const nativeEntry = 'node_modules/fs-ext-extra-prebuilt/dist/fs-ext.js';
 
@@ -15,9 +16,10 @@ export async function prepareLockDependencies(directory) {
     const manifest = lockInstallManifest();
     if (usesSystemFlock) {
         if (!manifest) return null;
-        const identity = manifest.files[packagedFlock]?.sha256;
+        const files = {[packagedFlock]:manifest.files[packagedFlock]};
+        const identity = files[packagedFlock]?.sha256;
         if (!identity) throw new Error('服务器 ZIP 的安装清单缺少 flock 制品');
-        return prepareBundle(directory, packagedFlock, {helper:identity}, async target => {
+        return prepareBundle(directory, packagedFlock, {helper:identity}, files, async target => {
             await fs.copyFile(fileURLToPath(new URL('../' + packagedFlock, import.meta.url)), target);
             await fs.chmod(target, 0o755);
         });
@@ -45,26 +47,33 @@ export async function prepareLockDependencies(directory) {
     await visit('fs-ext-extra-prebuilt', import.meta.url);
     const versions = Object.fromEntries([...packages].sort(([a], [b]) => a.localeCompare(b)).map(([name, pkg]) => [name, pkg.version]));
     const packagePaths = [...packages.keys()].map(name => 'node_modules/' + name + '/');
-    const assets = manifest && Object.fromEntries(Object.entries(manifest.files)
+    const files = manifest && Object.fromEntries(Object.entries(manifest.files)
         .filter(([file]) => packagePaths.some(prefix => file.startsWith(prefix)))
-        .sort(([a], [b]) => a.localeCompare(b)).map(([file, entry]) => [file, entry.sha256]));
-    if (assets && !assets[nativeEntry]) throw new Error('服务器 ZIP 的安装清单缺少原生锁制品');
-    const identity = manifest ? {versions, assets} : {versions};
-    return prepareBundle(directory, nativeEntry, identity, async (_entry, bundle) => {
+        .sort(([a], [b]) => a.localeCompare(b)));
+    if (files && !files[nativeEntry]) throw new Error('服务器 ZIP 的安装清单缺少原生锁制品');
+    const identity = files ? {versions, assets:Object.fromEntries(Object.entries(files).map(([file, info]) => [file, info.sha256]))} : {versions};
+    return prepareBundle(directory, nativeEntry, identity, files, async (_entry, bundle) => {
         for (const [name, pkg] of packages) {
             await fs.cp(pkg.source, path.join(bundle, 'node_modules', name), {recursive:true, dereference:true});
         }
     });
 }
 
-async function prepareBundle(directory, entry, identity, populate) {
+async function prepareBundle(directory, entry, identity, files, populate) {
     const recordFile = path.join(directory, 'lock-dependencies.json');
-    const previous = await readJson(recordFile, null);
+    const previous = await readJson(recordFile, null).catch(error => {
+        if (files && error instanceof SyntaxError) return null;
+        throw error;
+    });
     if (previous && /^lock-deps-[\w-]+$/.test(previous.directory)) {
         const {directory:bundle, ...previousIdentity} = previous;
         if (JSON.stringify(previousIdentity) === JSON.stringify(identity)) {
-            await fs.access(path.join(directory, bundle, entry));
-            return '../../' + bundle + '/' + entry;
+            if (!files) {
+                await fs.access(path.join(directory, bundle, entry));
+                return '../../' + bundle + '/' + entry;
+            }
+            const verified = await verifyFileTree(path.join(directory, bundle), files).then(() => true, () => false);
+            if (verified) return '../../' + bundle + '/' + entry;
         }
     }
     const bundle = `lock-deps-${randomUUID()}`;
@@ -72,6 +81,7 @@ async function prepareBundle(directory, entry, identity, populate) {
     try {
         await fs.mkdir(path.dirname(path.join(target, entry)), {recursive:true});
         await populate(path.join(target, entry), target);
+        if (files) await verifyFileTree(target, files);
         await writeJson(recordFile, {directory:bundle, ...identity});
     } catch (error) {
         await fs.rm(path.join(directory, bundle), {recursive:true, force:true});
