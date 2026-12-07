@@ -298,15 +298,147 @@ jobs:
             Remove-NetFirewallRule -Name $ruleName
           }
           Invoke-TestNode tools/offline-network-probe.mjs online
+  offline-termux-candidates:
+    name: Test final ZIPs offline in Termux (Android x86_64)
+    needs: offline-packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: offline-zip-candidates
+          path: offline-dist
+      - uses: actions/checkout@v4
+        with:
+          repository: SillyTavern/SillyTavern
+          ref: 82b64a45c34facbc98ff4b9f33c067d3ccab6a17
+          path: offline-host-source
+          persist-credentials: false
+      - name: Run the real Termux host with all external guest networking blocked
+        shell: bash
+        run: |
+          # Run each diagnostic locally on the disposable runner. Public logs
+          # name the failing phase without exposing runner, SDK or guest paths.
+          set -E
+          exec 3>&1
+          exec >"$RUNNER_TEMP/offline-termux.log" 2>&1
+          phase=setup
+          trap 'code=$?; printf "Termux x86_64: %s failed (exit %s)\n" "$phase" "$code" >&3' ERR
+          work=$(mktemp -d "$RUNNER_TEMP/termux.XXXXXX")
+          emulator_pid=
+          adb_pid=
+          cleanup() {
+            if [[ -n "$emulator_pid" ]]; then kill "$emulator_pid" 2>/dev/null || true; fi
+            if [[ -n "$adb_pid" ]]; then kill "$adb_pid" 2>/dev/null || true; fi
+          }
+          trap cleanup EXIT
+
+          phase=provision
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          sdkmanager --install 'emulator' 'platform-tools' 'system-images;android-34;default;x86_64'
+          apk=termux-app_v0.118.3+github-debug_x86_64.apk
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/termux/termux-app/releases/download/v0.118.3/$apk" -o "$work/$apk"
+          (cd "$work" && printf '%s  %s\n' '3550e61f4d9eb49b712fd1bd9519dc37085a4d8eb597c57a340f0a64859b7144' "$apk" | sha256sum -c -)
+
+          phase=boot
+          export ANDROID_USER_HOME="$work/android"
+          export ANDROID_AVD_HOME="$work/avd"
+          mkdir -p "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME"
+          export ANDROID_ADB_SERVER_PORT=5038
+          export ADB_VENDOR_KEYS="$work/adbkey"
+          avd="tavern-sprint-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          adb="$ANDROID_HOME/platform-tools/adb"
+          emulator="$ANDROID_HOME/emulator/emulator"
+          device() { "$adb" -P "$ANDROID_ADB_SERVER_PORT" -s emulator-5580 "$@"; }
+          "$adb" keygen "$ADB_VENDOR_KEYS"
+          "$adb" -L "tcp:127.0.0.1:$ANDROID_ADB_SERVER_PORT" server nodaemon &
+          adb_pid=$!
+          echo no | avdmanager create avd --name "$avd" --package 'system-images;android-34;default;x86_64'
+          kill -0 "$adb_pid"
+          "$emulator" -avd "$avd" -port 5580 -no-window -no-audio -no-boot-anim -no-snapshot \
+            -accel on -gpu swiftshader -cores 2 -memory 4096 &
+          emulator_pid=$!
+          for attempt in {1..90}; do
+            kill -0 "$emulator_pid" "$adb_pid"
+            if [[ "$(device shell getprop sys.boot_completed)" == 1 ]]; then break; fi
+            sleep 2
+          done
+          [[ "$(device shell getprop sys.boot_completed)" == 1 ]]
+          [[ "$(device emu avd name | sed -n '1p' | tr -d '\r')" == "$avd" ]]
+
+          phase=termux-bootstrap
+          prefix=/data/data/com.termux/files/usr
+          device install "$work/$apk"
+          device shell am start -n com.termux/.app.TermuxActivity
+          for attempt in {1..60}; do
+            if device shell "run-as com.termux $prefix/bin/bash -c true"; then break; fi
+            sleep 2
+          done
+          device shell "run-as com.termux $prefix/bin/bash -c true"
+          termux() {
+            {
+              printf '%s\n' 'set -euo pipefail' \
+                'export HOME=/data/data/com.termux/files/home PREFIX=/data/data/com.termux/files/usr' \
+                'export PATH="$PREFIX/bin:/system/bin" TMPDIR="$PREFIX/tmp"' 'cd "$HOME"'
+              cat
+            } | device shell -T "run-as com.termux $prefix/bin/bash -s"
+          }
+
+          phase=transfer
+          mkdir "$work/host"
+          git -C offline-host-source archive HEAD | tar -xf - -C "$work/host"
+          tar -cf "$work/offline-input.tar" -C "$work" host -C "$GITHUB_WORKSPACE" \
+            offline-dist tools/verify-offline-install.mjs tools/offline-network-probe.mjs server/offline-files.js package.json
+          expected=$(sha256sum "$work/offline-input.tar" | cut -d' ' -f1)
+          device shell -T 'run-as com.termux /system/bin/sh -c "cat > files/home/offline-input.tar"' < "$work/offline-input.tar"
+          actual=$(device shell -T 'run-as com.termux /system/bin/sha256sum files/home/offline-input.tar' | cut -d' ' -f1)
+          [[ "$actual" == "$expected" ]]
+
+          phase=host-dependencies
+          termux <<'GUEST'
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get -y -o Dpkg::Options::=--force-confold full-upgrade
+          apt-get install -y nodejs-lts unzip
+          [[ "$(node -p 'process.platform + "/" + process.arch')" == android/x64 ]]
+          tar -xf offline-input.tar
+          npm --prefix host ci --omit=dev --ignore-scripts --no-audit --no-fund
+          node tools/offline-network-probe.mjs online
+          GUEST
+
+          phase=guest-network
+          device root
+          timeout 45 "$adb" -P "$ANDROID_ADB_SERVER_PORT" -s emulator-5580 wait-for-device
+          [[ "$(device shell id -u)" == 0 ]]
+          device shell 'iptables -w -I OUTPUT 1 ! -o lo -j DROP && ip6tables -w -I OUTPUT 1 ! -o lo -j DROP'
+          device shell 'iptables -w -C OUTPUT ! -o lo -j DROP && ip6tables -w -C OUTPUT ! -o lo -j DROP'
+          termux <<'GUEST'
+          node tools/offline-network-probe.mjs isolated
+          GUEST
+
+          phase=offline-install
+          termux <<'GUEST'
+          export PATH="$PREFIX/bin"
+          if [[ -e "$PREFIX/bin/flock" || -L "$PREFIX/bin/flock" ]]; then
+            mv "$PREFIX/bin/flock" "$HOME/system-flock"
+          fi
+          if command -v flock; then exit 1; fi
+          GITHUB_ACTIONS=true node tools/verify-offline-install.mjs host offline-dist
+          GUEST
+          printf 'Termux x86_64: final ZIP verification and same-version reinstall passed without external networking or system flock.\n' >&3
   offline-candidate-summary:
     name: Offline ZIP candidate scope
-    needs: [offline-packages, offline-desktop-candidates]
+    needs: [offline-packages, offline-desktop-candidates, offline-termux-candidates]
     runs-on: ubuntu-24.04
     steps:
       - name: Record outstanding release acceptance
         run: |
           cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
-          These ZIPs are test candidates, not release approval. CI runs single-version host tests with external networking blocked on Linux and macOS. On Windows, the firewall check demonstrates that the dedicated test Node executable cannot reach the public TCP target while an unrestricted control can. This does not test a fully disconnected Windows system.
+          These ZIPs are test candidates, not release approval. CI runs single-version host tests with external networking blocked on Linux, macOS and Android x86_64 (Termux in AOSP API 34). The Android ELF audit for arm64 does not establish arm64 runtime behavior. On Windows, the firewall check demonstrates that the dedicated test Node executable cannot reach the public TCP target while an unrestricted control can. This does not test a fully disconnected Windows system.
 
-          Before publication, verify the same ZIPs in fully disconnected Windows and real Termux environments, and alongside a second real compatible version for the A→B→A test. The Android ELF audit is not a Termux test.
+          Before publication, verify the same ZIPs in fully disconnected Windows and Android arm64 Termux environments, and alongside a second real compatible version for the A→B→A test.
           SUMMARY
