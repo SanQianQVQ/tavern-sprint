@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { checkUpdateLockSupport } from './update-lock.js';
 import { prepareLockDependencies } from './update-lock-bundle.js';
 import { BOOTSTRAP_MARKER, PAIRED_BOOTSTRAP_MARKER } from './update-bootstrap.js';
-import { readJson,writeJson,ensureUpdateDirectory,writeText,replaceRunner } from './update-common.js';
+import { readJson,writeJson,ensureUpdateDirectory,writeText,replaceRunner,ZIP_UNSUPPORTED } from './update-common.js';
 import { mainHasPairedStartup, pairedStartupRecords, pairRunnerOutput } from './update-pair-transaction.js';
 
 const packageRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
@@ -32,7 +32,7 @@ function replacements(root,pluginRoot) {
         {file:'src/plugin-loader.js',original:LOADER,replacement:`            // TavernSprint managed update begin\n            if (path.resolve(pluginPath) === path.resolve(${JSON.stringify(relative)})) continue;\n            // TavernSprint managed update end\n${LOADER}`},
     ];
 }
-export async function updatePatchStatus(root,{pluginRoot=packageRoot}={}) {
+export async function updatePatchStatus(root,{pluginRoot=packageRoot,zip=false}={}) {
     try {
         root=await fs.realpath(root);pluginRoot=await fs.realpath(pluginRoot);
         const records=replacements(root,pluginRoot);
@@ -46,6 +46,19 @@ export async function updatePatchStatus(root,{pluginRoot=packageRoot}={}) {
         const bootstrap=await fs.readFile(path.join(root,'.tavern-sprint-updates/bootstrap.mjs'),'utf8');
         if(!bootstrap.includes(BOOTSTRAP_MARKER))return {supported:false,reason:'更新启动锁仍为旧版；请停服后运行 prepare-startup，再启动酒馆'};
         const pairedSupported=pairedEntry&&bootstrap.includes(PAIRED_BOOTSTRAP_MARKER)&&await mainHasPairedStartup(root);
+        if (zip && pairedSupported) {
+            const directory = path.join(root, '.tavern-sprint-updates');
+            const checked = file => fs.lstat(file).catch(error => {
+                if (error.code !== 'ENOENT') throw error;
+            });
+            const active = path.join(directory, 'runner');
+            const normal = await checked(active);
+            const runner = normal ? active : path.join(directory, 'runner-previous');
+            const installed = normal ?? await checked(runner);
+            const zipSupported = installed?.isDirectory() === true
+                && (await checked(path.join(runner, 'server/update-zip-identity.js')))?.isFile() === true;
+            return {supported:true,reason:'',pairedSupported,pairedReason:'',zipSupported,zipReason:zipSupported?'':ZIP_UNSUPPORTED};
+        }
         return {supported:true,reason:'',pairedSupported,pairedReason:pairedSupported?'':PAIR_UNSUPPORTED};
     } catch(error) {return {supported:false,reason:`无法检查更新启动适配 (${error.code||error.message})`};}
 }
@@ -73,7 +86,7 @@ export async function installUpdatePatches(root,{pluginRoot=packageRoot}={}) {
         const lockBundle=await prepareLockDependencies(directory);
         const built=path.join(directory,`runner-build-${randomUUID()}`);
         await fs.mkdir(path.join(built,'server'),{recursive:true});
-        for(const name of ['update-common.js','update-transaction.js','update-pair-transaction.js','update-pair-tool.js','update-releases.js'])await fs.copyFile(path.join(packageRoot,'server',name),path.join(built,'server',name));
+        for(const name of ['update-common.js','update-transaction.js','update-pair-transaction.js','update-pair-tool.js','update-releases.js','update-zip-identity.js'])await fs.copyFile(path.join(packageRoot,'server',name),path.join(built,'server',name));
         const lockSource=await fs.readFile(path.join(packageRoot,'server/update-lock.js'),'utf8');
         await fs.writeFile(path.join(built,'server/update-lock.js'),lockBundle ? lockSource.replace("'fs-ext-extra-prebuilt'",JSON.stringify(`../../${lockBundle}/node_modules/fs-ext-extra-prebuilt/dist/fs-ext.js`)) : lockSource);
         const apply=await fs.readFile(path.join(packageRoot,'tools/apply-update.js'),'utf8');

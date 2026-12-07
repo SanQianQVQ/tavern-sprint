@@ -2,7 +2,7 @@ import { mountDebugRoutes } from './debug-logs.js';
 import { acquireUpdateLock, hasRuntimeUpdateLease } from './update-lock.js';
 import { ensureUpdateDirectory } from './update-common.js';
 import { prepareStartup } from './prepare-startup.js';
-import { createConsentService, deploymentAccepted, deploymentPrepared, nativeConfig } from './consent.js';
+import { createConsentService, deploymentAccepted, deploymentPrepared, nativeConfig, pairedDeploymentReceipt } from './consent.js';
 import { installChatRenderPatch, removeChatRenderPatch, chatRenderPatchStatus, normalizeChatRenderPatch, CHAT_RENDER_PATCH_FILES } from './chat-render-patch.js';
 import { createHelperResourceService } from './helper-resource.js';
 import { installHelperResourcePatch, helperResourcePatchStatus, HELPER_RESOURCE_PATCH_FILES } from './helper-resource-patch.js';
@@ -450,14 +450,19 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
 export async function init(router) {
     const root = process.cwd();
     const consent = createConsentService(root);
-    const deployed = await deploymentAccepted(root);
-    const prepared = await deploymentPrepared(root);
+    const pairedBoot = globalThis[Symbol.for('TavernSprint.pairedBoot')];
+    const receipt = pairedBoot ? await pairedDeploymentReceipt(root) : undefined;
+    const deployed = pairedBoot ? Boolean(receipt) : await deploymentAccepted(root);
+    const prepared = pairedBoot ? receipt?.prepared === true : await deploymentPrepared(root);
     const startPreparedService = deployed && prepared;
     let service = null;
     let activation = {state:deployed ? 'failed' : 'awaiting-consent', requiresRestart:false};
     if (!startPreparedService) {
         try { await retireLegacyMacroTextPatch(root); }
-        catch (error) { activation.reason = error.message; }
+        catch (error) {
+            if (pairedBoot) throw error;
+            activation.reason = error.message;
+        }
     }
     let preparation;
     const consentStatus = async user => ({...await consent.status(user), activation:{...activation}});
@@ -669,8 +674,8 @@ export async function init(router) {
         }));
         activation = {state:'active', requiresRestart:false};
     }
-    const pairedBoot = globalThis[Symbol.for('TavernSprint.pairedBoot')];
-    if (pairedBoot && activation.state === 'active') pairedBoot.activate(import.meta.url);
+    // In a fresh process the native routes are ready even when terms must still be accepted.
+    if (pairedBoot && (activation.state === 'active' || activation.state === 'awaiting-consent')) pairedBoot.activate(import.meta.url);
 }
 
 export async function exit() { await updateInitialization?.catch(()=>{});updateInitialization=null;await activeUpdates?.dispose();activeUpdates=null;await activeService?.dispose();activeService=null;ownedRuntimeLease?.release();ownedRuntimeLease=null; }

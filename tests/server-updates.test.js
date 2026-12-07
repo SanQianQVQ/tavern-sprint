@@ -617,6 +617,6 @@ test('recovery routes lazily reuse the updater and can stage an update without s
     for(const [key,expected] of [['GET /recovery/updates/status','idle'],['POST /recovery/updates/check','idle'],['POST /recovery/updates/stage','staged']]) {
         const result=response();await routes.get(key)({user:admin},result);assert.equal(result.code,200);assert.equal(result.body.server.state,expected);
     }
-    assert.equal(requested,3);assert.equal(routes.size,3);
+    assert.equal(requested,3);assert.equal(routes.has('POST /recovery/updates/policy'),false);
     assert.equal(await fs.readFile(path.join(f.root,'public/script.js'),'utf8'),'old adapter');
 });

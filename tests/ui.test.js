@@ -208,6 +208,89 @@ test('paired automatic checks stay on stable and never use split frontend writes
     assert.equal(env.calls.some(call => /\/(frontend\/(check|update)|updates\/stage|pair\/prepare)$/.test(call.url)), false);
 });
 
+test('ZIP maintenance disables automatic updates without blocking the manual check', async t => {
+    const status = pairedStatus({ policy: { checkEnabled: true, autoUpdate: true } });
+    status.capabilities.canPairSchedule = false;
+    const env = await mount({ appReady: true, requestResponse(url) {
+        if (url.endsWith('/updates/status')) return Response.json(status);
+        if (url.endsWith('/pair/check')) return Response.json({ candidate: stableRelease, current: false });
+    } });
+    t.after(env.dispose);
+    env.listeners.get('ready')(); await flush(); env.runIdle(); await flush();
+    const doc = env.w.document;
+    doc.querySelector('#ts-tab-maintenance').click(); await flush();
+    const check = doc.querySelector('.ts-check-update');
+    assert.equal(doc.querySelector('.ts-update-check-enabled').disabled, true);
+    assert.equal(doc.querySelector('.ts-update-auto-enabled').disabled, true);
+    assert.match(doc.querySelector('.ts-update-policy').textContent, /ZIP 安装只支持手动检查和更新/);
+    assert.equal(env.calls.filter(call => call.url.endsWith('/pair/check')).length, 0);
+    assert.equal(check.disabled, false);
+    check.click(); await flush();
+    assert.equal(env.calls.filter(call => call.url.endsWith('/pair/check')).length, 1);
+    assert.equal(doc.querySelector('.ts-pair-target-version').textContent, stableRelease.version);
+});
+
+test('ZIP maintenance distinguishes a result, a pending restart, and a restart that did not apply', async t => {
+    let paired = pairedStatus();
+    const env = await mount({ requestResponse(url) {
+        if (url.endsWith('/updates/status')) return Response.json({
+            ...paired, capabilities: { ...paired.capabilities, canPairSchedule: false },
+        });
+        if (url.endsWith('/pair/check')) return Response.json({ candidate: stableRelease, current: false });
+    } });
+    t.after(env.dispose);
+    const read = selector => env.w.document.querySelector(selector);
+    read('#ts-tab-maintenance').click(); await flush();
+    read('.ts-check-update').click(); await flush();
+    assert.equal(read('.ts-pair-target-name').textContent, '发现版本');
+    read('.ts-pair-install').click();
+    assert.match(read('.ts-pair-confirm').textContent, /暂存时核对宿主和运行环境的兼容性/);
+
+    async function refresh(state) {
+        paired = state;
+        read('#ts-tab-performance').click();
+        read('#ts-tab-maintenance').click(); await flush();
+    }
+    await refresh(pairedStatus({ pending: stableRelease }));
+    assert.equal(read('.ts-pair-target-name').textContent, '待重启');
+    assert.match(read('.ts-pair-restart').textContent, /保持联网/);
+
+    const message = '前后端继续运行原版本。请查看服务器日志，联网后重新检查并暂存。';
+    const notApplied = pairedStatus({ state: 'failed', message });
+    notApplied.paired.failedBeforeSwap = true;
+    await refresh(notApplied);
+    assert.equal(read('.ts-pair-target-name').textContent, '更新未应用');
+    assert.equal(read('.ts-pair-target-note').textContent, message);
+    assert.equal(read('.ts-check-update').disabled, false);
+});
+
+test('ZIP keeps the online restart step when the staging response is lost', async t => {
+    let pending;
+    const env = await mount({ requestResponse(url) {
+        if (url.endsWith('/updates/status')) {
+            const status = pairedStatus({ pending });
+            status.capabilities.canPairSchedule = false;
+            return Response.json(status);
+        }
+        if (url.endsWith('/pair/check')) return Response.json({ candidate: stableRelease, current: false });
+        if (url.endsWith('/pair/prepare')) {
+            pending = stableRelease;
+            throw new TypeError('Connection lost');
+        }
+    } });
+    t.after(env.dispose);
+    const read = selector => env.w.document.querySelector(selector);
+    read('#ts-tab-maintenance').click(); await flush();
+    read('.ts-check-update').click(); await flush();
+    read('.ts-pair-install').click();
+    read('.ts-pair-prepare').click(); await flush();
+    assert.equal(read('.ts-pair-target-name').textContent, '待重启');
+    assert.equal(read('.ts-pair-target-version').textContent, stableRelease.version);
+    assert.match(read('.ts-pair-target-note').textContent, /Connection lost/);
+    assert.equal(read('.ts-pair-restart').hidden, false);
+    assert.match(read('.ts-pair-restart').textContent, /保持联网/);
+});
+
 test('the paired dashboard uses a scheduled stable result and reports a server-confirmed install', async t => {
     const current = pairedStatus({ message: 'Installed after restart' });
     current.paired.candidate = stableRelease;

@@ -8,6 +8,11 @@ export const UPDATE_ORIGIN = 'https://github.com/SanQianQVQ/tavern-sprint.git';
 export const PAIR_PENDING = 'pending-pair.json';
 export const PAIR_STATE = 'pair-state.json';
 export const PAIR_JOURNAL = 'pair-transaction.json';
+export const ZIP_MANIFEST = 'install-manifest.json';
+export const ZIP_PAIR_VERSION = 2;
+export const ZIP_DIGEST = /^[a-f0-9]{64}$/;
+export const ZIP_MIXED = '不支持 Git 和 ZIP 混装或自动转换；请先按原安装方式将两端装为同一发布';
+export const ZIP_UNSUPPORTED = '当前启动器不支持 ZIP 成对更新；请停服后运行 prepare-startup，再重启酒馆';
 const officialOrigin=url=>/^https:\/\/github\.com\/sanqianqvq\/tavern-sprint(?:\.git)?\/?$/i.test(url);
 export const runCommand = promisify(execFile);
 export const updateDirectory = root => path.join(root,'.tavern-sprint-updates');
@@ -66,9 +71,19 @@ export async function runOfficialGit(args,options,runner=runCommand) {
     return runner('git',args,options);
 }
 
-export async function inspectRepository(pluginRoot,runner=runCommand,signal,{requireClean=true}={}) {
-    const stat=await fs.lstat(pluginRoot);
-    if(!stat.isDirectory()||stat.isSymbolicLink())throw updateError('插件必须安装在普通目录，不能直接更新符号链接');
+export async function gitRootEntry(root) {
+    try { return await fs.lstat(path.join(root, '.git')); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+}
+
+export async function inspectRepository(pluginRoot,runner=runCommand,signal,{requireClean=true,detectZip=false}={}) {
+    if (detectZip) {
+        // The update service passed a canonical root whose package.json it already read.
+        if (!await gitRootEntry(pluginRoot)) return null;
+    } else {
+        const stat=await fs.lstat(pluginRoot);
+        if(!stat.isDirectory()||stat.isSymbolicLink())throw updateError('插件必须安装在普通目录，不能直接更新符号链接');
+    }
     const options=commandOptions(pluginRoot,signal);
     const git=async args=>(await runner('git',args,options)).stdout.trim();
     let top;

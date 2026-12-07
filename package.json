@@ -12,7 +12,9 @@
     "uninstall": "node tools/uninstall.js"
   },
   "dependencies": {
-    "es-module-lexer": "^1.7.0"
+    "es-module-lexer": "^1.7.0",
+    "semver": "7.7.4",
+    "yauzl": "3.4.0"
   },
   "devDependencies": {
     "chevrotain": "11.2.0",

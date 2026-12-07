@@ -398,14 +398,15 @@
 .ts-recovery-dialog::backdrop { background:rgb(0 0 0 / .65); }
 .ts-recovery-dialog h2 { margin:0; font-size:1.35rem; }
 .ts-recovery-dialog p { overflow-wrap:anywhere; }
-.ts-recovery-dialog dl { display:flex; flex-wrap:wrap; gap:.5rem 1rem; }
-.ts-recovery-dialog dd { margin:0; overflow-wrap:anywhere; }
+.ts-recovery-dialog dl { display:flex; flex-wrap:wrap; gap:.5rem 1.25rem; }
+.ts-recovery-dialog dl>div { display:flex; align-items:baseline; gap:.5rem; }
+.ts-recovery-dialog dd { margin:0; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+.ts-recovery-target-version { margin-inline-start:.45em; font:600 1em ui-monospace,monospace; }
 .ts-recovery-dialog footer { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:.65rem; }
-.ts-recovery-dialog .menu_button { min-height:44px; margin:0; white-space:normal; }
+.ts-recovery-dialog footer>.menu_button { box-sizing:border-box; flex:0 0 auto; inline-size:max-content; min-inline-size:44px; max-inline-size:100%; min-block-size:44px; margin:0; padding:.45em .9em; white-space:normal; overflow-wrap:anywhere; }
 .ts-recovery-dialog button:disabled { opacity:.5; cursor:not-allowed; }
 .ts-recovery-dialog [hidden] { display:none !important; }
 .ts-recovery-dialog :focus-visible { outline:2px solid currentColor; outline-offset:3px; }
-@media (max-width:480px) { .ts-recovery-dialog footer .menu_button { flex:1 1 100%; } }
 
 #tavern-sprint-settings .ts-chat-progress-preference { display:flex; align-items:center; gap:.7rem; flex-wrap:wrap; margin-top:.8rem; font-size:.85em; }
 #tavern-sprint-settings .ts-chat-progress-preference select { flex:1; min-width:12rem; }
