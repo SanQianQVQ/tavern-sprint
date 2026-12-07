@@ -43,7 +43,79 @@ export async function reconcileSettingsOwnership(providers, init, { globals = gl
     if (result?.ok !== true || result.data?.settingsAccelerationEnabled !== enabled
         || (!enabled && result.data?.lazyThemeLoadingEnabled !== false)) throw new Error('柏宝库未确认设置加速及主题依赖开关，请保持当前页面并重试');
     bridge.setSettingsAccelerationEnabled(enabled);
+    if (enabled && bridge.settingsAccelerationEnabled === false && globals[Symbol.for('tavern-sprint.runtime')]?.snapshot().companionReloadRequired) return { reloadRequired: true };
     if (bridge.settingsAccelerationEnabled !== enabled || (!enabled && bridge.lazyThemeLoadingEnabled !== false)) throw new Error('柏宝库当前页面未确认设置开关，请刷新后重试');
+}
+
+const TOOLKIT_CONTROLS = {
+    lazyAvatars: { flag: 'characterListAvatarLazyLoadEnabled', id: 'bai_bai_toolkit_character_list_avatar_lazy_load_enabled', state: '__baiBaiToolkitCharacterListAvatarLazyLoad', field: 'enabled' },
+    chatRendering: { flag: 'longChatDomRenderOptimizationEnabled', id: 'bai_bai_toolkit_long_chat_dom_render_optimization_enabled', state: 'longChatDomRenderOptimization', field: 'installed' },
+};
+
+/** Availability describes the live control, not a saved flag or a disabled extension. */
+export function toolkitOwnershipAvailable(feature, { globals = globalThis } = {}) {
+    const control = TOOLKIT_CONTROLS[feature];
+    if (!control) return false;
+    const input = globals.document?.getElementById(control.id);
+    const state = globals.__baiBaiToolkitExtensionInstalled?.[control.state];
+    return Boolean(input && !input.disabled && typeof state?.[control.field] === 'boolean');
+}
+
+/** Capture selected units; restore uses native handlers without another fast-config write. */
+export function captureCompanionOwnership(providers, { globals = globalThis } = {}) {
+    const restores = [], lifetime = globals[Symbol.for('tavern-sprint.runtime')]?.configurationSignal;
+    for (const [feature, control] of Object.entries(TOOLKIT_CONTROLS)) {
+        if (!providers[feature] || providers[feature] === 'native') continue;
+        const state = globals.__baiBaiToolkitExtensionInstalled?.[control.state];
+        const enabled = state?.[control.field];
+        if (typeof enabled !== 'boolean') continue;
+        restores.push(() => {
+            if (state[control.field] !== enabled) reconcileToolkitOwnership({ [feature]: enabled ? 'baibaixiang' : 'tavern' }, { globals });
+        });
+    }
+    const bridge = globals.__baibaokuEarlyBridge;
+    if (settingsOwnershipTarget(providers) !== undefined && settingsBridgeAvailable(bridge)) {
+        const settings = bridge.settingsAccelerationEnabled, themes = bridge.lazyThemeLoadingEnabled;
+        restores.push(() => {
+            if (bridge.settingsAccelerationEnabled !== settings) bridge.setSettingsAccelerationEnabled(settings);
+            if (typeof themes === 'boolean' && bridge.lazyThemeLoadingEnabled !== themes) bridge.setLazyThemeLoadingEnabled?.(themes);
+            if (bridge.settingsAccelerationEnabled !== settings || typeof themes === 'boolean' && bridge.lazyThemeLoadingEnabled !== themes) throw new Error('柏宝库当前页面未确认设置开关，请刷新后重试');
+        });
+    }
+    if ((providers.characterCatalog === 'baibaoku' || ['characterCatalog', 'characterStreaming'].some(name => providers[name] === 'tavern')) && characterBridgeAvailable(bridge)) {
+        const enabled = bridge.characterListAccelerationEnabled;
+        restores.push(() => { if (bridge.characterListAccelerationEnabled !== enabled) bridge.setCharacterListAccelerationEnabled(enabled); });
+    }
+    return {
+        restore({ signal } = {}) {
+            signal?.throwIfAborted(); lifetime?.throwIfAborted();
+            const failures = [];
+            for (const restore of restores) { try { restore(); } catch (error) { failures.push(error); } }
+            if (failures.length) throw new AggregateError(failures, failures.map(error => error.message).join('; '));
+        },
+    };
+}
+
+/** Use the toolkit's bound control: its settings live in a separate module object. */
+export function reconcileToolkitOwnership(providers, { globals = globalThis } = {}) {
+    for (const [feature, { flag, id, state: stateKey, field }] of Object.entries(TOOLKIT_CONTROLS)) {
+        const provider = providers[feature];
+        if (!provider || provider === 'native') continue;
+        const state = globals.__baiBaiToolkitExtensionInstalled?.[stateKey];
+        if (typeof state?.[field] !== 'boolean' && provider === 'tavern') continue;
+        if (!toolkitOwnershipAvailable(feature, { globals })) throw new Error('柏宝箱运行设置接口不可用，请等待扩展就绪或更新后重试');
+        const input = globals.document.getElementById(id);
+        const enabled = provider === 'baibaixiang';
+        input.checked = enabled;
+        const event = new globals.Event('input', { bubbles: true });
+        Object.defineProperty(event, Symbol.for('tavern-sprint.companion-handoff'), { value: input });
+        input.dispatchEvent(event);
+        const saved = (globals.extension_settings ?? globals.SillyTavern?.getContext?.()?.extensionSettings)?.baiBaiToolkit;
+        if (saved?.[flag] !== enabled || state[field] !== enabled) {
+            input.checked = state[field];
+            throw new Error('柏宝箱未确认运行设置切换；已保留实际状态，请重试');
+        }
+    }
 }
 
 /** Only explicit character ownership may change BaiBaoKu's overlapping reader. */

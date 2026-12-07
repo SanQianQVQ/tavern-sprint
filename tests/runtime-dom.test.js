@@ -249,3 +249,139 @@ test('runtime exposes failed-source retry and cancels it on identity changes',as
     } finally {await runtime.dispose();}
     const disabled=installRuntime({...env,providers:{}});assert.equal(disabled.retryMvu('https://example.test'),false);await disabled.dispose();
 });
+
+test('hot companion ownership removes Sprint DOM effects and restores only its saved selection', async () => {
+    const env = environment({baiBaiToolkit:{characterListAvatarLazyLoadEnabled:false,longChatDomRenderOptimizationEnabled:false}});
+    const runtime = installRuntime({...env, providers:{lazyAvatars:'tavern',chatRendering:'tavern'},activationSettled:true});
+    const toolkit = env.globals.__baiBaiToolkitExtensionInstalled;
+    toolkit.__baiBaiToolkitCharacterListAvatarLazyLoad.enabled = true;
+    toolkit.longChatDomRenderOptimization.installed = true;
+    assert.equal(env.document.querySelector('[data-tavern-sprint-avatar]'), null);
+    assert.equal(env.document.querySelector('#tavern-sprint-chat-rendering'), null);
+    assert.equal(runtime.snapshot().providers.lazyAvatars, 'baibaixiang');
+    assert.equal(runtime.snapshot().providers.chatRendering, 'baibaixiang');
+    toolkit.__baiBaiToolkitCharacterListAvatarLazyLoad.enabled = false;
+    toolkit.longChatDomRenderOptimization.installed = false;
+    await Promise.resolve();
+    assert.equal(runtime.snapshot().providers.lazyAvatars, 'tavern');
+    assert.ok(env.document.querySelector('#tavern-sprint-chat-rendering'));
+    await runtime.dispose();
+    toolkit.longChatDomRenderOptimization.installed = true;
+    toolkit.longChatDomRenderOptimization.installed = false;
+    await Promise.resolve();
+    assert.equal(env.document.querySelector('#tavern-sprint-chat-rendering'), null);
+    env.globals.close();
+});
+
+test('late companion feature activation yields before a paint without replacing other fetch wrappers', async () => {
+    const env = environment();
+    const runtime = installRuntime({...env, providers:{chatRendering:'tavern'}, configurationWrites:true, activationSettled:true});
+    const original = env.globals.fetch, wrapper = (...args) => original(...args);
+    env.globals.fetch = wrapper;
+    env.globals.__baiBaiToolkitExtensionInstalled = {longChatDomRenderOptimization:{installed:true}};
+    assert.equal(env.document.querySelector('#tavern-sprint-chat-rendering'), null);
+    assert.equal(runtime.snapshot().providers.chatRendering, 'baibaixiang');
+    await runtime.dispose();
+    assert.equal(env.globals.fetch, wrapper);
+    env.globals.close();
+});
+
+test('hot settings owner drains accepted writes in order then stops Sprint queueing', async () => {
+    const env = environment(), sent = [], releases = [];
+    env.globals.fetch = input => { sent.push(input); return new Promise(resolve => releases.push(() => resolve(Response.json({result:'ok'})))); };
+    const bridge = env.globals.__baibaokuEarlyBridge = {installed:true,settingsAccelerationEnabled:false,setSettingsAccelerationEnabled(value){this.settingsAccelerationEnabled=value;}};
+    const runtime = installRuntime({...env, providers:{saveQueue:'tavern'},activationSettled:true});
+    const save = body => env.globals.fetch('/api/settings/save',{method:'POST',body});
+    const first = save('one'), second = save('two');
+    bridge.setSettingsAccelerationEnabled(true);
+    const third = save('three');
+    assert.equal(runtime.snapshot().providers.saveQueue, 'baibaoku');
+    assert.equal(sent.length, 1);
+    releases.shift()(); await first; await new Promise(resolve => setImmediate(resolve));
+    assert.equal(await sent[1].clone().text(), 'two');
+    releases.shift()(); await second; await new Promise(resolve => setImmediate(resolve));
+    assert.equal(await sent[2].clone().text(), 'three');
+    releases.shift()(); await third; await new Promise(resolve => setImmediate(resolve));
+    const queued = runtime.snapshot().metrics.savesQueued;
+    const fourth = save('four'); releases.shift()(); await fourth;
+    assert.equal(runtime.snapshot().metrics.savesQueued, queued);
+    bridge.setSettingsAccelerationEnabled(false); await Promise.resolve();
+    assert.equal(runtime.snapshot().providers.saveQueue, 'tavern');
+    await runtime.dispose(); env.globals.close();
+});
+
+test('active lazy settings protect their data service when companion settings or theme acceleration is re-enabled', async () => {
+    for (const feature of ['presetLazy','quickReplyLazy']) {
+        const env = environment();
+        env.globals[feature === 'presetLazy' ? '__tavernSprintPresetCatalog' : '__tavernSprintQuickReplies'] = {dispose(){throw new Error('Live lazy data must not be discarded');}};
+        const bridge = env.globals.__baibaokuEarlyBridge = {
+            installed:true,settingsAccelerationEnabled:false,lazyThemeLoadingEnabled:false,
+            setSettingsAccelerationEnabled(value){this.settingsAccelerationEnabled=value;if(!value)this.lazyThemeLoadingEnabled=false;},
+            setLazyThemeLoadingEnabled(value){this.lazyThemeLoadingEnabled=value;if(value)this.setSettingsAccelerationEnabled(true);},
+        };
+        const runtime = installRuntime({...env, providers:{[feature]:'tavern',saveQueue:'tavern'},activationSettled:true});
+        bridge.setLazyThemeLoadingEnabled(true);
+        assert.equal(bridge.settingsAccelerationEnabled, false);
+        assert.equal(bridge.lazyThemeLoadingEnabled, false);
+        assert.equal(runtime.snapshot().companionReloadRequired, true);
+        assert.equal(runtime.snapshot().providers.saveQueue, 'tavern');
+        bridge.setSettingsAccelerationEnabled(false);
+        assert.equal(runtime.snapshot().companionReloadRequired, false);
+        await runtime.dispose(); env.globals.close();
+    }
+});
+
+test('queue requested at boot can resume after companion releases it without needing other network features', async () => {
+    const env=environment();
+    const bridge=env.globals.__baibaokuEarlyBridge={installed:true,settingsAccelerationEnabled:true,setSettingsAccelerationEnabled(value){this.settingsAccelerationEnabled=value;}};
+    const runtime=installRuntime({...env,providers:{saveQueue:'tavern'},activationSettled:true});
+    bridge.setSettingsAccelerationEnabled(false);await Promise.resolve();
+    await env.globals.fetch('/api/settings/save',{method:'POST',body:'one'});
+    assert.equal(runtime.snapshot().metrics.savesQueued,1);
+    await runtime.dispose();env.globals.close();
+});
+
+test('persisted companion handoff may wait for refresh without discarding active lazy data', async () => {
+    const {reconcileSettingsOwnership}=await import('../frontend/startup.js');
+    const env=environment();
+    env.globals.__tavernSprintPresetCatalog={dispose(){throw new Error('Must preserve loaded data');}};
+    const bridge=env.globals.__baibaokuEarlyBridge={installed:true,settingsAccelerationEnabled:false,lazyThemeLoadingEnabled:false,setSettingsAccelerationEnabled(value){this.settingsAccelerationEnabled=value;}};
+    const runtime=installRuntime({...env,providers:{presetLazy:'tavern'},activationSettled:true});
+    const result=await reconcileSettingsOwnership({presetLazy:'native',saveQueue:'baibaoku'},{},{globals:env.globals,fetchImpl:async()=>Response.json({ok:true,data:{settingsAccelerationEnabled:true}})});
+    assert.equal(result.reloadRequired,true);
+    assert.equal(bridge.settingsAccelerationEnabled,false);
+    assert.equal(runtime.snapshot().companionReloadRequired,true);
+    await runtime.dispose();env.globals.close();
+});
+
+test('completed identity change still rejects old-page saves after ownership cleanup disables the queue', async () => {
+    const env=environment(), paths=[];
+    env.globals.fetch=async input=>{paths.push(typeof input==='string'?input:input.url);return Response.json({result:'ok'});};
+    const runtime=installRuntime({...env,providers:{saveQueue:'tavern'},activationSettled:true});
+    await env.globals.fetch('/api/users/logout',{method:'POST'});
+    await assert.rejects(env.globals.fetch('/api/settings/save',{method:'POST',body:'old account'}),{name:'InvalidStateError'});
+    assert.deepEqual(paths,['/api/users/logout']);
+    await runtime.dispose();env.globals.close();
+});
+
+test('saved native ownership and revoked consent cannot restart Sprint when a companion turns off', async () => {
+    const {stopConsentFeatures}=await import('../frontend/consent.js');
+    const env=environment({baiBaiToolkit:{characterListAvatarLazyLoadEnabled:false,longChatDomRenderOptimizationEnabled:false}});
+    const toolkit=env.globals.__baiBaiToolkitExtensionInstalled;
+    const runtime=installRuntime({...env,providers:{chatRendering:'tavern',lazyAvatars:'tavern'},activationSettled:true});
+    toolkit.longChatDomRenderOptimization.installed=true;
+    runtime.updateProviders({chatRendering:'native',lazyAvatars:'native'});
+    assert.equal(toolkit.longChatDomRenderOptimization.installed,true);
+    toolkit.longChatDomRenderOptimization.installed=false;await Promise.resolve();
+    assert.equal(runtime.snapshot().providers.chatRendering,'native');
+    assert.equal(env.document.querySelector('#tavern-sprint-chat-rendering'),null);
+    runtime.updateProviders({chatRendering:'tavern',lazyAvatars:'tavern'});
+    assert.ok(env.document.querySelector('#tavern-sprint-chat-rendering'));
+    await stopConsentFeatures(env.globals);
+    toolkit.longChatDomRenderOptimization.installed=true;
+    toolkit.longChatDomRenderOptimization.installed=false;await Promise.resolve();
+    assert.equal(env.document.querySelector('#tavern-sprint-chat-rendering'),null);
+    assert.equal(env.document.querySelector('[data-tavern-sprint-avatar]'),null);
+    assert.equal(env.globals.__tavernSprintConsentAccepted,false);
+    env.globals.close();
+});

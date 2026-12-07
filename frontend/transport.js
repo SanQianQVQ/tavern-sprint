@@ -33,6 +33,7 @@ export function createTransport({ fetch: originalFetch, origin, enabled = {}, me
     let drainResolve;
     let disposed;
     let identityChanging = false;
+    let protectsSettingsIdentity = Boolean(enabled.saveQueue);
     let identityRequest;
     let settingsConfirmation;
     const idleWaiters = [];
@@ -148,6 +149,9 @@ export function createTransport({ fetch: originalFetch, origin, enabled = {}, me
         return null;
     }
     function dispatch(input, init, prepare) {
+        // Once this page owns settings writes, releasing the queue must not reopen
+        // an old-account save path after login/logout. Read-only callers remain native.
+        protectsSettingsIdentity ||= Boolean(enabled.saveQueue || settingsConfirmation);
         let saved;
         try { saved=thumbnailSave(input,init); } catch { /* Non-native input retains its original fetch behavior. */ }
         let path;
@@ -155,7 +159,7 @@ export function createTransport({ fetch: originalFetch, origin, enabled = {}, me
         catch { return originalFetch(input, init); }
         if (!path) return originalFetch(input, init);
         if (IDENTITY_CHANGES.has(path) && active) return changeIdentity(input, init);
-        if ((enabled.saveQueue || settingsConfirmation) && identityChanging && path === '/api/settings/save') return Promise.reject(new DOMException('账号切换期间不能提交设置，请等待页面重新载入', 'InvalidStateError'));
+        if (protectsSettingsIdentity && identityChanging && path === '/api/settings/save') return Promise.reject(new DOMException('账号切换期间不能提交设置，请等待页面重新载入', 'InvalidStateError'));
         // Keep the write gate while disposing so later writes cannot overtake accepted ones.
         if (((enabled.saveQueue && active) || settingsConfirmation || runningSave || saves.length) && path === '/api/settings/save') return enqueueSave(input, init, prepare);
         if (!active || identityChanging) return originalFetch(input, init);

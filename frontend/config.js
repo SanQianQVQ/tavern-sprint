@@ -35,6 +35,7 @@ export function featureStatus({ name, draft, saved, boot, capability = {}, runti
     if (draft !== saved) return { state: 'unsaved', label: t('尚未保存') };
     if (capability.requiresRestart && saved === 'tavern') return { state: 'restart', label: t('需要重启服务器') };
     if (saved !== boot) return { state: 'reload', label: t('已保存 · 待刷新') };
+    if (capability.companionReloadRequired) return { state: 'reload', label: t('柏宝库设置切换待刷新；本页保留按需读取') };
     const external = Object.entries(capability.providerAvailability || {}).find(([, state]) => state.active)?.[0];
     if (external) return { state: 'external', label: t`${t(PROVIDER_LABELS[external])}运行中` };
     if (capability.checked === false) return { state: 'unchecked', label: t('尚未检测') };
