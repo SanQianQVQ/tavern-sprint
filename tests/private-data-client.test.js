@@ -56,6 +56,35 @@ async function environment(t) {
 }
 const read = (globals, name, signal) => globals.fetch('/api/worldinfo/get', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }), signal });
 
+test('atomic settings saves do not change the account scope when birthtime falls back to ctime', async t => {
+    const stat = fs.stat;
+    t.mock.method(fs, 'stat', async (file, options) => {
+        const result = await stat(file, options);
+        if (options?.bigint && result.isDirectory()) result.birthtimeNs = result.ctimeNs;
+        return result;
+    });
+    const env = await environment(t), { globals, runtime } = env.install();
+    await env.write('world', { entries: { value: 'current lore' } });
+    await fs.writeFile(path.join(env.user.directories.openAI_Settings, 'default.json'), '{"prompt":"current preset"}');
+    const readPreset = () => globals.fetch('/api/plugins/tavern-sprint/catalog/entities/openai/get', {
+        method: 'POST', body: JSON.stringify({ id: 'default.json' }),
+    });
+    assert.equal((await (await readPreset()).json()).body, '{"prompt":"current preset"}');
+    await runtime.stats();
+
+    const settings = path.join(env.root, 'settings.json');
+    await fs.writeFile(`${settings}.tmp`, '{}');
+    await fs.rename(`${settings}.tmp`, settings);
+
+    const world = await (await read(globals, 'world')).json();
+    assert.equal(world.entries.value, 'current lore');
+    const cache = new Map([['world', world]]);
+    await runtime.beforeWorldPhase(cache, {});
+    assert.equal(cache.get('world'), world);
+    assert.equal((await (await readPreset()).json()).body, '{"prompt":"current preset"}');
+    assert.equal(runtime.snapshot().persistentHits, 1);
+});
+
 test('8 MiB world refresh hits persistent storage with a bodyless revision response and detects external changes', async t => {
     const env = await environment(t), content = 'large world '.repeat(720000);
     await env.write('large', { entries: { 0: { content } } });
