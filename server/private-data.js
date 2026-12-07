@@ -27,9 +27,7 @@ export async function loadPrivateDataAdapter(root) {
 export async function privateDataScope(user) {
     const root = await fs.realpath(user.directories.root);
     const stat = await fs.stat(root, { bigint: true });
-    // Some filesystems report ctime as birthtime. Atomic settings saves change
-    // the directory's ctime without replacing the directory or the account.
-    return createHash('sha256').update(JSON.stringify([root, String(stat.dev), String(stat.ino), user.profile?.handle, user.profile?.created])).digest('hex');
+    return createHash('sha256').update(JSON.stringify([root, String(stat.dev), String(stat.ino), String(stat.birthtimeNs), user.profile?.handle, user.profile?.created])).digest('hex');
 }
 
 export function createPrivateDataService({ worldId, entityCatalog, schedule, onBodyRead = () => {}, beforeBodyRead = async () => {} }) {
