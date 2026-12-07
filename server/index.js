@@ -13,6 +13,10 @@ import { createCompressionService } from './compression.js';
 import { createCdnService, mountCdnRoutes } from './cdn.js';
 import { installCdnPatch, CDN_PATCH_FILES } from './cdn-patch.js';
 import { installCompressionPatch, COMPRESSION_PATCH_FILES } from './compression-patch.js';
+import { installUploadCompressionPatch, uploadCompressionStatus } from './upload-compression-patch.js';
+import { installUploadClientPatch, uploadClientPatchStatus, UPLOAD_CLIENT_CODEC_ASSETS } from './upload-client-patch.js';
+import { onboardingUpload, validateUploadPolicy } from './upload-policy.js';
+import { normalizeUploadPolicy } from '../shared/upload-compression.js';
 import { createStaticAssetService, staticAssetCapability } from './static-assets.js';
 import { createAssetWorkerSource } from './asset-worker-source.js';
 import { loadPrivateDataAdapter, privateDataScope, createPrivateDataService, mountPrivateDataRoutes } from './private-data.js';
@@ -50,6 +54,7 @@ import { installStartupReadAheadPatch, startupReadAheadPatchStatus, STARTUP_READ
 import { installBackgroundGalleryPatch, backgroundGalleryPatchStatus, BACKGROUND_GALLERY_PATCH_FILES } from './background-gallery-patch.js';
 import { installCharacterWorkerPatch, characterWorkerPatchStatus, characterWorkerCapability, createCharacterReadRegistry, CHARACTER_WORKER_FILES } from './character-worker-patch.js';
 import { createHeavyTaskScheduler } from './heavy-task-scheduler.js';
+import { createOnboarding } from './onboarding.js';
 
 export { installPatch, removePatch };
 export const info = {id:'tavern-sprint', name:'TavernSprint', description:'酒馆性能优化'};
@@ -62,6 +67,9 @@ const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 const assetNames = ['frontend/i18n.js', ...['en','zh-CN','zh-TW','hi','es','ar','fr','bn','pt','id','ur','ru'].map(locale => `frontend/locales/${locale}.json`), 'frontend/workbench.js','frontend/cache-panel.js','frontend/cdn-panel.js','frontend/diagnostics.js','frontend/cache-manager.js','frontend/cache-policy.js','frontend/mvu-preload.js','shared/cdn.js','frontend/cache-capabilities.js','frontend/asset-cache.js','frontend/resource-provenance.js','frontend/private-data.js','frontend/private-store.js','frontend/early.js','frontend/avatar-hints.js','frontend/startup-parallel.js','frontend/runtime.js','frontend/transport.js','frontend/config.js','frontend/startup.js','frontend/character-catalog.js','frontend/character-background.js','frontend/character-search.js','frontend/entity-catalog.js','frontend/preset-catalog.js','frontend/quick-reply-catalog.js','frontend/baibai-sortable-cleanup.js','shared/features.js'];
 function badRequest(message) { return Object.assign(new Error(message), {status:400}); }
 assetNames.push('shared/debug-data.js', 'frontend/debug-log.js', 'frontend/debug-context.js', 'frontend/debug-export.js', 'frontend/debug-panel.js', 'frontend/vendor/fflate.js', 'frontend/index.js', 'frontend/consent-entry.js', 'frontend/consent-bootstrap.js', 'frontend/consent.js', 'frontend/consent-ui.js', 'shared/terms.js', 'frontend/chat-render-scheduler.js', 'frontend/chat-render-status.js', 'frontend/chat-progress-preference.js', 'frontend/chat-render-status.css', 'frontend/mvu-observation.js', 'frontend/active-api-status.js', 'frontend/startup-read-ahead.js', 'frontend/background-gallery.js', 'frontend/extension-init-tasks.js');
+assetNames.push('frontend/onboarding.js', 'frontend/onboarding-choices.js', 'frontend/onboarding-ui.js');
+assetNames.push('frontend/transfer-panel.js','frontend/companion-upload.js','shared/upload-compression.js',
+    'frontend/upload-compression.js','frontend/upload-compression-worker.js', ...UPLOAD_CLIENT_CODEC_ASSETS);
 function validateConfig(input) {
     if (!input || typeof input !== 'object' || Array.isArray(input) || !input.providers || typeof input.providers !== 'object' || Array.isArray(input.providers)) throw badRequest('providers must be an object');
     const result = defaultProviders();
@@ -105,6 +113,9 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
     if ((await chatRenderPatchStatus(root)).supported) await removeChatRenderPatch(root);
     await installCompressionPatch(root);
     const compression = await createCompressionService(root,{dataRoot});
+    await installUploadCompressionPatch(root);
+    await installUploadClientPatch(root);
+    const [uploadDecoder,uploadClient] = await Promise.all([uploadCompressionStatus(root),uploadClientPatchStatus(root)]);
     await installCdnPatch(root);
     const cdn = await createCdnService(root,{dataRoot});
     await installHelperResourcePatch(root);
@@ -295,6 +306,58 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
         task.finally(() => { if (writes.get(key) === task) writes.delete(key); }).catch(() => {});
         return task;
     }
+    const readProviderState = user => readUserJson(user,'tavern-sprint.json',{providers:defaultProviders()});
+    const writeProviders = async (user,providers,uploadCompression) => {
+        const previous = await readProviderState(user);
+        await atomicWrite(path.join(user.directories.root,'tavern-sprint.json'),JSON.stringify({
+            providers, uploadCompression:uploadCompression ?? previous.uploadCompression,
+        },null,2));
+    };
+    async function readTransfers(user,state) {
+        state ??= await readProviderState(user);
+        return {
+            uploadCompression:{
+                ...uploadDecoder,clientSupported:uploadClient.supported === true,clientReason:uploadClient.reason,
+                configured:state.uploadCompression !== undefined,policy:normalizeUploadPolicy(state.uploadCompression),
+            },
+            compression:compression.status(user),
+        };
+    }
+    async function applyTransfers(user,providers,requested) {
+        const current = await readTransfers(user);
+        if (requested.download && !current.compression.isAdmin) throw Object.assign(new Error('全局压缩仅管理员可以修改'),{status:403});
+        if (requested.download && !current.compression.configured && !current.compression.supported) {
+            throw Object.assign(new Error('全局压缩尚不可用'),{status:409});
+        }
+        const upload = onboardingUpload(current.uploadCompression,requested);
+        const previous = requested.download ? await readUserJson(user,'tavern-sprint.json',null) : null;
+        await writeProviders(user,providers,upload);
+        if (requested.download) {
+            try { await compression.enableRecommended(user); }
+            catch (error) {
+                const file = path.join(user.directories.root,'tavern-sprint.json');
+                try {
+                    if (previous) await atomicWrite(file,JSON.stringify(previous,null,2));
+                    else await fs.rm(file);
+                } catch (rollback) {
+                    throw Object.assign(new AggregateError([error,rollback],'Transfer configuration rollback failed'),{code:'ONBOARDING_PARTIAL'});
+                }
+                throw error;
+            }
+        }
+        return readTransfers(user);
+    }
+    const saveUpload = (user,input) => serialize(user,async () => {
+        await consent.requireAccepted(user);
+        const policy = validateUploadPolicy(input);
+        if (policy.mode !== 'native' && !uploadClient.supported) throw Object.assign(new Error('保存请求压缩暂不可用'),{status:409});
+        const state = await readProviderState(user);
+        await writeProviders(user,validateConfig(state),policy);
+        return (await readTransfers(user,{...state,uploadCompression:policy})).uploadCompression;
+    });
+    const onboarding = createOnboarding({root,consent,serialize,readUserJson,status,userExtensionsEnabled,writeProviders,readTransfers,applyTransfers,
+        readProviders:async user => validateConfig(await readProviderState(user)),
+    });
     async function configUnlocked(user, input) {
         const accepted = input ? await consent.requireAccepted(user) : await consent.status(user);
         if (!accepted.accepted) {
@@ -304,7 +367,7 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
             heavyTaskUsers.delete(path.resolve(user.directories.root));
             return nativeConfig(accepted);
         }
-        const previous = await readUserJson(user, 'tavern-sprint.json', {providers:defaultProviders()});
+        const previous = await readProviderState(user);
         const providers = validateConfig(input || previous);
         const current = await status();
         const {capabilities} = current;
@@ -322,7 +385,7 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
             if (!capability.supported && providers[key] === 'tavern') { providers[key] = 'native'; reasons[key] = capability.reason; }
         }
         if (input || JSON.stringify(previous.providers) !== JSON.stringify(providers)) {
-            await atomicWrite(path.join(user.directories.root,'tavern-sprint.json'), JSON.stringify({providers},null,2));
+            await writeProviders(user,providers);
         }
         chatRegistry.configure(user,providers.chatIndex==='tavern' && capabilities.chatIndex.supported);
         const userRoot = path.resolve(user.directories.root);
@@ -332,7 +395,8 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
         }
         characterReads.configure(user, providers.characterWorker === 'tavern' && capabilities.characterWorker.supported);
         if (user.directories.characters) pngRegistry.configure(user,current.characterPng.supported && ['characterCatalog','characterStreaming'].some(feature=>providers[feature]==='tavern' && capabilities[feature].supported));
-        return {providers, reasons, ...current, consent:accepted, privateData:{scope:await privateDataScope(user)}, compression:compression.status(user)};
+        return {providers, reasons, ...current, consent:accepted, privateData:{scope:await privateDataScope(user)},
+            ...await readTransfers(user,previous)};
     }
     const getConfig = user => serialize(user, () => configUnlocked(user));
     const saveConfig = (user, input) => serialize(user, () => {
@@ -379,7 +443,7 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
         if(disposed || !searchAdapter.supported) return Promise.reject(unavailable());
         return searchAdapter.search(catalog,input,options);
     };
-    return {status, getConfig, saveConfig, plan, analysis, compression, cdn, staticAssets, helperResources, privateData, quickReplies:readQuickReplies, startupAdapters, catalog, chatRegistry, pngRegistry,
+    return {status, getConfig, saveConfig, saveUpload, onboarding, plan, analysis, compression, cdn, staticAssets, helperResources, privateData, quickReplies:readQuickReplies, startupAdapters, catalog, chatRegistry, pngRegistry,
         characterReads, heavyTasks,
         entityCatalog:(user,collection)=>entityRegistry.forUser(user,collection), dispose, search};
 }
@@ -467,6 +531,9 @@ export async function init(router) {
         try { await consent.requireAccepted(req.user); if (!service) return res.status(503).json({code:'DEPLOYMENT_RESTART_REQUIRED'}); next(); }
         catch (error) { res.status(error.status || 500).json({code:error.code || 'CONSENT_CHECK_FAILED'}); }
     });
+    router.get('/onboarding',route(async(req,res)=>res.json(await service.onboarding.preview(req.user,req.query?.forApply === '1'))));
+    router.post('/onboarding/claim',route(async(req,res)=>res.json(await service.onboarding.claim(req.user,req.body))));
+    router.post('/onboarding/apply',route(async(req,res)=>res.json(await service.onboarding.apply(req.user,req.body))));
     if (startPreparedService) {
         try { await startService(); }
         catch (error) { activation = {state:'failed', requiresRestart:false, reason:error.code ? `${error.code}: ${error.message}` : error.message}; }
@@ -518,10 +585,12 @@ export async function init(router) {
         mountPrivateDataRoutes(router,{service:service.privateData,getConfig:service.getConfig});
         router.get('/compression',route(async(req,res)=>res.json(service.compression.status(req.user))));
         router.post('/compression',route(async(req,res)=>res.json(await service.compression.save(req.user,req.body))));
+        router.post('/upload-compression',route(async(req,res)=>res.json(await service.saveUpload(req.user,req.body))));
         router.get('/static-assets/read',route(async(req,res)=>{
             const config=await service.getConfig(req.user),policy=service.compression.policy();
-            const asset=await service.staticAssets.read(req.user,config.providers,req.query,{acceptEncoding:req.headers['accept-encoding'],compressionMode:policy.mode,gzipLevel:policy.gzipLevel});
-            res.type(asset.type);res.set('Vary','Accept-Encoding');
+            const asset=await service.staticAssets.read(req.user,config.providers,req.query,{acceptEncoding:req.headers['accept-encoding'],
+                compressionMode:policy.mode,gzipLevel:policy.gzipLevel,zstdLevel:policy.zstdLevel,range:req.headers.range});
+            res.type(asset.type);res.vary('Accept-Encoding');
             if(asset.encoding)res.set('Content-Encoding',asset.encoding);
             res.set('Content-Length',String(asset.body.length));res.send(asset.body);
         }));

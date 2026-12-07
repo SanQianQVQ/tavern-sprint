@@ -24,7 +24,7 @@ Upstream TavernHelper is licensed under PolyForm Noncommercial 1.0.0.
 TavernHelper bundles are not included in this distribution; adapting the
 user's local installation does not change its upstream license.
 fflate 0.8.3 (https://github.com/101arrowz/fflate), vendored unmodified
-as frontend/vendor/fflate.js; loaded only when creating a debug ZIP.
+as frontend/vendor/fflate.js; used for debug ZIPs and Gzip upload encoding.
 
 MIT License
 
@@ -47,3 +47,10 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+The optional browser upload encoders are unmodified web builds of
+brotli-wasm 3.0.1 (https://github.com/httptoolkit/brotli-wasm/tree/v3.0.1)
+and @bokuweb/zstd-wasm 0.0.27 (https://github.com/bokuweb/zstd-wasm).
+License notices for the wrappers, underlying Brotli and Zstandard codecs,
+and Emscripten runtime are in frontend/vendor/brotli-wasm and
+frontend/vendor/zstd-wasm.

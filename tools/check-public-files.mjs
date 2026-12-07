@@ -12,9 +12,18 @@ const publicDocs = new Set([
     'quick-reply-catalog.md', 'settings-streaming.md', 'startup-memory.md',
     'world-names.md', 'cdn.md', 'startup-experiments.md', 'disclaimer.md',
 ]);
+const uploadCodecAssets = new Set([
+    'frontend/vendor/brotli-wasm/brotli_wasm_bg.wasm',
+    'frontend/vendor/brotli-wasm/LICENSE',
+    'frontend/vendor/brotli-wasm/LICENSE.rust-brotli',
+    'frontend/vendor/zstd-wasm/zstd.wasm',
+    'frontend/vendor/zstd-wasm/LICENSE.emscripten',
+    'frontend/vendor/zstd-wasm/LICENSE.wrapper',
+    'frontend/vendor/zstd-wasm/LICENSE.zstd',
+]);
 
 export function isPublicFile(file) {
-    if (rootFiles.has(file) || file === '.github/workflows/test.yml') return true;
+    if (rootFiles.has(file) || uploadCodecAssets.has(file) || file === '.github/workflows/test.yml') return true;
     if (file.startsWith('docs/')) return publicDocs.has(file.slice(5));
     if (/(^|\/)(?:\.[^/]+|superpowers|plans|specs|work|AGENTS\.md|CLAUDE\.md)(\/|$)/i.test(file)) return false;
     if (/^(frontend|server|shared)\/[\w/-]+\.(js|css|json)$/.test(file)) return true;

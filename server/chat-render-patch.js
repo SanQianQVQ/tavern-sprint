@@ -125,8 +125,8 @@ const patches = [
                 "replacement": "\n    try {\n        const saveChatRequest = await tavernSprintWait(compressRequest({\n            method: 'POST',\n            cache: 'no-cache',\n"
             },
             {
-                "original": "                force: force,\n            }),\n        });\n        const result = await fetch('/api/chats/save', saveChatRequest);\n\n        if (result.ok) {\n",
-                "replacement": "                force: force,\n            }),\n        }));\n        const result = await tavernSprintWait(fetch('/api/chats/save', saveChatRequest));\n\n        if (result.ok) {\n"
+                "original": "        });\n        const result = await fetch('/api/chats/save', saveChatRequest);\n\n        if (result.ok) {\n",
+                "replacement": "        }));\n        const result = await tavernSprintWait(fetch('/api/chats/save', saveChatRequest));\n\n        if (result.ok) {\n"
             },
             {
                 "original": "        }\n\n        const errorData = await result.json();\n        const isIntegrityError = errorData?.error === 'integrity' && !force;\n        if (!isIntegrityError) {\n",
@@ -403,8 +403,12 @@ const patches = [
                 "replacement": " * @returns {Promise<void>} A promise that resolves when the group chat has been saved.\n */\nasync function saveGroupChat(groupId, shouldSaveGroup, force = false, tavernSprintParent = null) {\n    tavernSprintParent = typeof tavernSprintParent?.check === 'function' ? tavernSprintParent : null;\n    // TavernSprint chat render: propagate one intent through native async boundaries.\n    const tavernSprintNavigation = tavernSprintParent;\n    const tavernSprintWait = promise => tavernSprintNavigation ? tavernSprintNavigation.wait(promise) : promise;\n    tavernSprintNavigation?.check();\n\n    const group = groups.find(x => x.id == groupId);\n    if (!group) {\n"
             },
             {
-                "original": "        character_name: 'unused',\n    };\n    const saveGroupChatRequest = await compressRequest({\n        method: 'POST',\n        headers: getRequestHeaders(),\n        body: JSON.stringify({ id: chatId, chat: [chatHeader, ...chat], force: force }),\n    });\n    const response = await fetch('/api/chats/group/save', saveGroupChatRequest);\n\n    if (!response.ok) {\n        const errorData = await response.json();\n        const isIntegrityError = errorData?.error === 'integrity' && !force;\n        if (!isIntegrityError) {\n",
-                "replacement": "        character_name: 'unused',\n    };\n    const saveGroupChatRequest = await tavernSprintWait(compressRequest({\n        method: 'POST',\n        headers: getRequestHeaders(),\n        body: JSON.stringify({ id: chatId, chat: [chatHeader, ...chat], force: force }),\n    }));\n    const response = await tavernSprintWait(fetch('/api/chats/group/save', saveGroupChatRequest));\n\n    if (!response.ok) {\n        const errorData = await tavernSprintWait(response.json());\n        const isIntegrityError = errorData?.error === 'integrity' && !force;\n        if (!isIntegrityError) {\n"
+                "original": "        character_name: 'unused',\n    };\n    const saveGroupChatRequest = await compressRequest({\n        method: 'POST',\n",
+                "replacement": "        character_name: 'unused',\n    };\n    const saveGroupChatRequest = await tavernSprintWait(compressRequest({\n        method: 'POST',\n"
+            },
+            {
+                "original": "    });\n    const response = await fetch('/api/chats/group/save', saveGroupChatRequest);\n\n    if (!response.ok) {\n        const errorData = await response.json();\n        const isIntegrityError = errorData?.error === 'integrity' && !force;\n        if (!isIntegrityError) {\n",
+                "replacement": "    }));\n    const response = await tavernSprintWait(fetch('/api/chats/group/save', saveGroupChatRequest));\n\n    if (!response.ok) {\n        const errorData = await tavernSprintWait(response.json());\n        const isIntegrityError = errorData?.error === 'integrity' && !force;\n        if (!isIntegrityError) {\n"
             },
             {
                 "original": "        }\n\n        const popupResult = await Popup.show.input(\n            t`ERROR: Chat integrity check failed while saving the file.`,\n            t`<p>After you click OK, the page will be reloaded to prevent data corruption.</p>\n",

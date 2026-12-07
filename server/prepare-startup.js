@@ -5,6 +5,8 @@ import { installChatDepthPatch } from './chat-depth-patch.js';
 import { installActiveApiStatusPatch } from './active-api-status-patch.js';
 import path from 'node:path';
 import { installCompressionPatch } from './compression-patch.js';
+import { installUploadCompressionPatch } from './upload-compression-patch.js';
+import { installUploadClientPatch } from './upload-client-patch.js';
 import { installCdnPatch } from './cdn-patch.js';
 import { installPrivateDataPatch } from './private-data-patch.js';
 import { installStartupParallelPatch } from './startup-parallel-patch.js';
@@ -30,6 +32,8 @@ export async function prepareStartup(root) {
     if ((await chatRenderPatchStatus(root)).supported) await removeChatRenderPatch(root);
     const outcomes=await installStartupPatches(root);
     outcomes.compression=await installCompressionPatch(root);
+    outcomes.uploadCompression=await installUploadCompressionPatch(root);
+    outcomes.uploadClient=await installUploadClientPatch(root);
     outcomes.cdn=await installCdnPatch(root);
     outcomes.privateData=await installPrivateDataPatch(root);
     outcomes.macroText=await installMacroTextPatch(root);

@@ -26,7 +26,7 @@ jobs:
         run: |
           docker run --rm --mount type=bind,src="$PWD",dst=/source,readonly node:22-alpine sh -c '
             mkdir /test && cp /source/package*.json /test/ &&
-            cp -r /source/server /source/tests /source/tools /test/ && cd /test &&
+            cp -r /source/server /source/shared /source/tests /source/tools /test/ && cd /test &&
             npm ci --omit=dev --no-audit --no-fund &&
             node --test --test-skip-pattern="direct CLI can replace" tests/update-locks.test.js'
   lock-platforms:

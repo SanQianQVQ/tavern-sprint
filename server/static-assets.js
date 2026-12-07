@@ -2,12 +2,14 @@ import fs from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { gzip } from 'node:zlib';
+import * as zlib from 'node:zlib';
 import { promisify } from 'node:util';
 import { safeFile } from './graph.js';
 import { ASSET_CACHE_FEATURES } from '../shared/features.js';
 
-const compress = promisify(gzip);
+const compressGzip = promisify(zlib.gzip);
+const compressZstd = typeof zlib.zstdCompress==='function' ? promisify(zlib.zstdCompress) : null;
+const ZSTD_TYPES = new Set(['text/javascript','text/css','text/html','image/svg+xml']);
 const PREFIX = '/scripts/extensions/third-party/';
 // These public filenames are middleware inputs or fallbacks, not the served bytes.
 const NATIVE_ROUTES = new Set(['/lib.js','/css/user.css']);
@@ -30,10 +32,16 @@ function canonical(value) {
     if(!['/script.js','/lib.js'].includes(decoded) && !['/scripts/','/css/','/lib/','/webfonts/'].some(prefix=>decoded.startsWith(prefix)))throw error('Asset is outside static resource directories');
     return decoded;
 }
-function acceptsGzip(value='') {
-    const entries=value.toLowerCase().split(',').map(item=>item.trim().split(';').map(v=>v.trim()));
-    const exact=entries.find(([name])=>name==='gzip') || entries.find(([name])=>name==='*');
-    return Boolean(exact && !exact.slice(1).some(value=>/^q=0(?:\.0*)?$/.test(value)));
+function encodingQualities(header) {
+    const qualities=new Map();
+    for(const entry of header.toLowerCase().split(',')){
+        const [rawName,...params]=entry.split(';');
+        const name=rawName.trim(),weight=params.find(value=>/^\s*q\s*=/.test(value));
+        const q=weight?Number(weight.split('=')[1]):1;
+        // Explicit exclusions take priority over wildcards and duplicate offers.
+        qualities.set(name,Math.min(qualities.get(name)??1,q>=0&&q<=1?q:0));
+    }
+    return qualities;
 }
 async function namespace(user) {
     const root=await fs.realpath(user.directories.root),file=path.join(root,'tavern-sprint-asset-id.json');
@@ -51,10 +59,12 @@ async function resolve(root,user,url,userExtensionsEnabled) {
     if(url.startsWith(PREFIX)) {
         const relative=url.slice(PREFIX.length);
         const publicFile=await safeFile(path.join(root,'public/scripts/extensions/third-party'),relative);
-        if(publicFile)return publicFile;
-        return await userExtensionsEnabled(user) ? safeFile(user.directories.extensions,relative) : null;
+        if(publicFile)return {file:publicFile,isPublic:true};
+        const file=await userExtensionsEnabled(user) ? await safeFile(user.directories.extensions,relative) : null;
+        return file?{file,isPublic:false}:null;
     }
-    return safeFile(path.join(root,'public'),url.slice(1));
+    const file=await safeFile(path.join(root,'public'),url.slice(1));
+    return file?{file,isPublic:true}:null;
 }
 
 /** Discover source metadata, using effective bytes for the narrowly adapted helper entry. */
@@ -98,23 +108,35 @@ export function createStaticAssetService(root,{userExtensionsEnabled=()=>false,h
         if(localAssets&&await userExtensionsEnabled(user))await walk(user.directories.extensions,PREFIX);
         return {version:1,namespace:id,enabled:true,thumbnails:providers.thumbnailCache==='tavern',mvu:providers.mvuPreload==='tavern',external:providers.externalAssetCache==='tavern',characterResources:providers.characterResourceCache==='tavern',silencePreload:providers.silencePreload==='tavern',assets:[...entries.values()],limits:ASSET_LIMITS,truncated};
     }
-    async function readResource(user,providers,input,{acceptEncoding='',compressionMode='native',gzipLevel=6}={}) {
+    async function readResource(user,providers,input,{acceptEncoding='',compressionMode='native',gzipLevel=6,zstdLevel=6,range}={}) {
         if(closed)throw error('Static resource service closed',503);
         const url=canonical(input?.url);
         if(!allowed(url,providers))throw error('Resource caching is disabled',404);
         if(input.namespace!==await identity(user))throw error('Resource cache account changed',403);
-        const file=await resolve(root,user,url,userExtensionsEnabled);if(!file)throw error('Static resource not found',404);
+        const source=await resolve(root,user,url,userExtensionsEnabled);if(!source)throw error('Static resource not found',404);
+        const {file,isPublic}=source;
+        const [kind,type]=TYPES[path.extname(url).toLowerCase()];
+        const zstdEligible=compressZstd&&compressionMode==='auto-zstd'&&isPublic&&ZSTD_TYPES.has(type);
+        let encoding,level;
+        if(!range&&compressionMode!=='off'&&(zstdEligible||kind==='media')){
+            const qualities=encodingQualities(acceptEncoding);
+            const quality=name=>qualities.get(name)??qualities.get('*')??0;
+            const zstd=qualities.get('zstd')??0;
+            if(zstdEligible&&zstd>0&&zstd>=Math.max(quality('br'),quality('gzip'),quality('deflate'),qualities.get('identity')??0)){
+                encoding='zstd';level=zstdLevel;
+            }else if(kind==='media'&&quality('gzip')>0){
+                encoding='gzip';level=gzipLevel;
+            }
+        }
+        const key=encoding?`${input.namespace}\0${url}\0${input.revision}\0${encoding}\0${level}`:null;
         const handle=await fs.open(file,'r');let body,stat;
         try {
             stat=await handle.stat({bigint:true});
             const effective=await helperResources?.read(file,{stat});
             if((effective?.revision||revision(stat))!==input.revision)throw error('Static resource changed; refresh the page',409);
             if(stat.size>BigInt(ASSET_LIMITS.maxFileBytes))throw error('Resource exceeds local cache item limit',413);
-            const [kind,type]=TYPES[path.extname(url).toLowerCase()];
-            if(kind==='media' && compressionMode!=='off' && acceptsGzip(acceptEncoding)) {
-                const cached=compressed.get(`${input.namespace}\0${url}\0${input.revision}\0${gzipLevel}`);
-                if(cached)return {body:cached,type,encoding:'gzip',revision:input.revision};
-            }
+            const cached=key&&compressed.get(key);
+            if(cached)return {body:cached,type,encoding,revision:input.revision};
             if(effective?.body)body=effective.body;
             else {
                 body=Buffer.alloc(Number(stat.size));let offset=0;
@@ -123,23 +145,25 @@ export function createStaticAssetService(root,{userExtensionsEnabled=()=>false,h
             }
             if(revision(await handle.stat({bigint:true}))!==revision(stat))throw error('Static resource changed during reading',409);
         }finally{await handle.close();}
-        const [kind,type]=TYPES[path.extname(url).toLowerCase()];
-        if(kind==='media' && compressionMode!=='off' && body.length>=1024 && acceptsGzip(acceptEncoding)) {
-            const key=`${input.namespace}\0${url}\0${input.revision}\0${gzipLevel}`;
+        if(key&&body.length>=1024) {
             let packed=compressed.get(key);
             if(!packed) {
                 let job=inflight.get(key);
-                if(!job){job=compress(body,{level:gzipLevel}).finally(()=>inflight.delete(key));inflight.set(key,job);}
+                if(!job){
+                    // HTTP zstd receivers are only required to accept windows up to 8 MiB (RFC 9659).
+                    const compression=encoding==='zstd'?compressZstd(body,{params:{[zlib.constants.ZSTD_c_compressionLevel]:level,[zlib.constants.ZSTD_c_windowLog]:23}}):compressGzip(body,{level});
+                    job=compression.finally(()=>inflight.delete(key));inflight.set(key,job);
+                }
                 const value=await job;
                 if(value.length<body.length*.9) {
                     packed=value;
-                    if(!closed && packed.length<=16*1024*1024) {
-                        while(compressedBytes+packed.length>32*1024*1024 && compressed.size){const [old,bytes]=compressed.entries().next().value;compressed.delete(old);compressedBytes-=bytes.length;}
-                        if(!compressed.has(key)){compressed.set(key,packed);compressedBytes+=packed.length;}
+                    if(!closed && packed.length<=16*1024*1024 && !compressed.has(key)) {
+                        while((compressedBytes+packed.length>32*1024*1024 || compressed.size>=ASSET_LIMITS.maxEntries) && compressed.size){const [old,bytes]=compressed.entries().next().value;compressed.delete(old);compressedBytes-=bytes.length;}
+                        compressed.set(key,packed);compressedBytes+=packed.length;
                     }
                 }
             }
-            if(packed)return {body:packed,type,encoding:'gzip',revision:input.revision};
+            if(packed)return {body:packed,type,encoding,revision:input.revision};
         }
         return {body,type,revision:input.revision};
     }

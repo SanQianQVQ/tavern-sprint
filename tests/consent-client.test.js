@@ -204,3 +204,40 @@ test('failed deployment exposes administrator maintenance without requiring anot
     button.click();assert.equal(opened,1);
     ui.setState({confirmed:true,recoveryAvailable:false});assert.equal(button.hidden,true);dom.window.close();
 });
+
+test('first active server consent offers onboarding after APP_READY without activating this page', async () => {
+    const {bootConsent}=await import('../frontend/consent-bootstrap.js');
+    const {createI18n}=await import('../frontend/i18n.js');
+    const dom=new JSDOM('<body></body>',{url:'https://st.test/'});
+    const w=dom.window;
+    w[Symbol.for('tavernSprint.i18n')]=createI18n({globals:w,loadLocale:async()=>({})});
+    let appReady;
+    w.SillyTavern={getContext:()=>({
+        extensionSettings:{},getRequestHeaders:()=>({}),
+        eventTypes:{APP_READY:'ready'},eventSource:{once(type,fn){assert.equal(type,'ready');appReady=fn;}},
+    })};
+    w.fetch=async()=>Response.json(accepted);
+    let offered=0;
+    let finish;
+    const shown=new Promise(resolve=>{finish=resolve;});
+    try {
+        await bootConsent({globals:w,read:async()=>({...accepted,mode:'server',accepted:false}),suspend:async()=>({reloadRequired:false}),
+            activate:()=>assert.fail('consent must not activate this page'),
+            loadOnboarding:async()=>({offerOnboarding({scope,onShow}){
+                offered++;assert.equal(scope,'alice');onShow();finish();return true;
+            }}),
+        });
+        assert.equal(appReady,undefined);
+        w.document.querySelector('.ts-consent-check').click();
+        w.document.querySelector('.ts-consent-accept').click();
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(typeof appReady,'function');
+        assert.equal(offered,0);
+        assert.equal(w.document.querySelector('.ts-consent-reload').hidden,true);
+        appReady();
+        await shown;
+        assert.equal(offered,1);
+        assert.equal(w.document.querySelector('.ts-consent-dialog').hasAttribute('open'),false);
+        assert.equal(w.__tavernSprintConsentAccepted,false);
+    } finally { dom.window.close(); }
+});
