@@ -245,13 +245,54 @@ jobs:
           ref: 82b64a45c34facbc98ff4b9f33c067d3ccab6a17
           path: offline-host-source
           persist-credentials: false
-      - name: Install host dependencies and verify final ZIPs
+      - name: Prepare the host before closing external networking
         shell: bash
         run: |
           mkdir offline-host
           git -C offline-host-source archive HEAD | tar -x -C offline-host
           npm --prefix offline-host ci --omit=dev --ignore-scripts --no-audit --no-fund
-          node tools/verify-offline-install.mjs offline-host offline-dist
+      - name: Verify final ZIPs within a loopback-only macOS sandbox
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          profile="$RUNNER_TEMP/tavern-sprint-loopback.sb"
+          cat > "$profile" <<'PROFILE'
+          (version 1)
+          (allow default)
+          (deny network*)
+          (allow network-inbound (local ip "localhost:*"))
+          (allow network-outbound (remote ip "localhost:*"))
+          (allow network-bind (local ip "localhost:*"))
+          PROFILE
+          test_node=$(node -p 'process.execPath')
+          "$test_node" tools/offline-network-probe.mjs online
+          sandbox-exec -f "$profile" "$test_node" tools/offline-network-probe.mjs isolated
+          sandbox-exec -f "$profile" "$test_node" tools/verify-offline-install.mjs offline-host offline-dist
+      - name: Verify final ZIPs with Windows Node outbound traffic blocked outside loopback
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $probeDir = Join-Path $env:RUNNER_TEMP 'tavern-sprint-offline-node'
+          $null = New-Item -ItemType Directory -Path $probeDir
+          $testNode = Join-Path $probeDir 'node.exe'
+          Copy-Item (Get-Command node.exe -CommandType Application).Source $testNode
+          function Invoke-TestNode {
+            & $testNode @args
+            if ($LASTEXITCODE -ne 0) { throw "Offline verification failed (Node exit $LASTEXITCODE)" }
+          }
+          Invoke-TestNode tools/offline-network-probe.mjs online
+          $ruleName = "TavernSprintOffline-$([guid]::NewGuid())"
+          # Block both IP families, except IPv4 and IPv6 loopback. The Actions
+          # runner uses its own executable and is unaffected by this rule.
+          $nonLoopback = @('0.0.0.0-126.255.255.255', '128.0.0.0-255.255.255.255', '::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff')
+          $null = New-NetFirewallRule -Name $ruleName -DisplayName 'TavernSprint test Node only' -Direction Outbound -Action Block -Profile Any -Program $testNode -RemoteAddress $nonLoopback
+          try {
+            Invoke-TestNode tools/offline-network-probe.mjs isolated
+            Invoke-TestNode tools/verify-offline-install.mjs offline-host offline-dist
+          } finally {
+            Remove-NetFirewallRule -Name $ruleName
+          }
+          Invoke-TestNode tools/offline-network-probe.mjs online
   offline-candidate-summary:
     name: Offline ZIP candidate scope
     needs: [offline-packages, offline-desktop-candidates]
@@ -260,7 +301,7 @@ jobs:
       - name: Record outstanding release acceptance
         run: |
           cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
-          These ZIPs are test candidates, not release approval. CI tests the final ZIPs on Linux with external networking disabled and runs single-version host tests on Windows and macOS.
+          These ZIPs are test candidates, not release approval. CI runs single-version host tests on Linux, Windows and macOS with external networking blocked for the test host.
 
-          Before publication, verify the same ZIPs with external networking disabled on Windows and macOS, in real Termux environments, and alongside a second real compatible version for the A→B→A test. The Android ELF audit is not a Termux test.
+          Before publication, verify the same ZIPs with external networking disabled in real Termux environments, and alongside a second real compatible version for the A→B→A test. The Android ELF audit is not a Termux test.
           SUMMARY

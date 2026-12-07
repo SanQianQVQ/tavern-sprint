@@ -100,7 +100,8 @@ async function freePort() {
 }
 
 let running, output = '', stage = 'preflight';
-const runtimeEnv = process.platform === 'win32' ? process.env : { ...process.env, PATH:path.join(root, 'no-system-tools') };
+const runtimeEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'PATH'));
+runtimeEnv.PATH = path.join(root, 'no-system-tools');
 const run = (script, ...args) => exec(process.execPath, [script, root, ...args], { cwd:root, timeout:30000, env:runtimeEnv });
 async function start() {
     const port = await freePort();
