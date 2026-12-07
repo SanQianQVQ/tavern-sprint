@@ -275,7 +275,8 @@ jobs:
           $probeDir = Join-Path $env:RUNNER_TEMP 'tavern-sprint-offline-node'
           $null = New-Item -ItemType Directory -Path $probeDir
           $testNode = Join-Path $probeDir 'node.exe'
-          Copy-Item (Get-Command node.exe -CommandType Application).Source $testNode
+          $runnerNode = (Get-Command node.exe -CommandType Application).Source
+          Copy-Item $runnerNode $testNode
           function Invoke-TestNode {
             & $testNode @args
             if ($LASTEXITCODE -ne 0) { throw "Offline verification failed (Node exit $LASTEXITCODE)" }
@@ -288,6 +289,10 @@ jobs:
           $null = New-NetFirewallRule -Name $ruleName -DisplayName 'TavernSprint test Node only' -Direction Outbound -Action Block -Profile Any -Program $testNode -RemoteAddress $nonLoopback
           try {
             Invoke-TestNode tools/offline-network-probe.mjs isolated
+            # Rule is still active: a failed control probe means the target
+            # was unavailable, not that the test executable was isolated.
+            & $runnerNode tools/offline-network-probe.mjs online
+            if ($LASTEXITCODE -ne 0) { throw "Public TCP control probe failed with the firewall rule active" }
             Invoke-TestNode tools/verify-offline-install.mjs offline-host offline-dist
           } finally {
             Remove-NetFirewallRule -Name $ruleName
@@ -301,7 +306,7 @@ jobs:
       - name: Record outstanding release acceptance
         run: |
           cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
-          These ZIPs are test candidates, not release approval. CI runs single-version host tests on Linux, Windows and macOS with external networking blocked for the test host.
+          These ZIPs are test candidates, not release approval. CI runs single-version host tests with external networking blocked on Linux and macOS. On Windows, the firewall check demonstrates that the dedicated test Node executable cannot reach the public TCP target while an unrestricted control can. This does not test a fully disconnected Windows system.
 
-          Before publication, verify the same ZIPs with external networking disabled in real Termux environments, and alongside a second real compatible version for the A→B→A test. The Android ELF audit is not a Termux test.
+          Before publication, verify the same ZIPs in fully disconnected Windows and real Termux environments, and alongside a second real compatible version for the A→B→A test. The Android ELF audit is not a Termux test.
           SUMMARY
