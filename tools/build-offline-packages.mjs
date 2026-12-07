@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isPublicFile } from './check-public-files.mjs';
+import { isOfflineMemberPath } from '../server/offline-files.js';
 
 const ROOT = 'tavern-sprint';
 const ROOT_FILES = ['LICENSE', 'NOTICE', 'manifest.json', 'package.json'];
@@ -41,11 +42,7 @@ function run(command, args, options = {}) {
 }
 
 function validatePath(name) {
-    if (!name.split('/').every(segment =>
-        /^[A-Za-z0-9_@-][A-Za-z0-9_.@-]*$/.test(segment) && !segment.endsWith('.') &&
-        !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(segment))) {
-        throw new BuildError('Unsafe package path');
-    }
+    if (!isOfflineMemberPath(name)) throw new BuildError('Unsafe package path');
 }
 
 function assertUniquePaths(names) {

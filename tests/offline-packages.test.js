@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { isOfflineMemberPath } from '../server/offline-files.js';
 
 const builder = fileURLToPath(new URL('../tools/build-offline-packages.mjs', import.meta.url));
 const repo = path.dirname(path.dirname(builder));
@@ -43,6 +44,13 @@ function fixture(t, platform = {platform:'linux',arch:'x64'}) {
 function build(input, output, ref = 'HEAD') {
     return spawnSync(process.execPath, [builder, ref, input, output], {cwd:repo, encoding:'utf8'});
 }
+
+test('validates portable ZIP paths before filesystem operations', () => {
+    assert.equal(isOfflineMemberPath('frontend/locales/zh-CN.json'), true);
+    for (const file of ['frontend/CON.json', 'shared/Lpt1', 'frontend/final.', 'shared/../package.json']) {
+        assert.equal(isOfflineMemberPath(file), false);
+    }
+});
 
 test('packages an exact committed pair and manifests the shipped bytes', {skip:!hasZipTools}, t => {
     const {input,output} = fixture(t);

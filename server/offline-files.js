@@ -6,14 +6,19 @@ function invalid(file) {
     return new Error('ZIP 安装文件与清单不符：' + JSON.stringify(file));
 }
 
+export function isOfflineMemberPath(relative) {
+    return relative.split('/').every(part =>
+        /^[A-Za-z0-9_@-][A-Za-z0-9_.@-]*$/.test(part) && !part.endsWith('.') &&
+        !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part));
+}
+
 export async function verifyFileTree(root, files, manifestName) {
     if (!files || typeof files !== 'object' || Array.isArray(files)) throw invalid('files');
     const expected = new Map(Object.entries(files));
     const directories = new Set(['']);
     for (const [relative, info] of expected) {
         const parts = relative.split('/');
-        if (relative === manifestName || parts.some(part =>
-            !part || part === '.' || part === '..' || /[\\:<>|?*"\x00-\x1f]|[. ]$/.test(part)) ||
+        if (relative === manifestName || !isOfflineMemberPath(relative) ||
             !Number.isSafeInteger(info?.size) || info.size < 0 ||
             typeof info.executable !== 'boolean' || typeof info.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(info.sha256)) {
             throw invalid(relative);

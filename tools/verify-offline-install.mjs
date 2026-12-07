@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { brotliDecompressSync, zstdDecompressSync } from 'node:zlib';
-import { verifyInstalledFiles } from '../server/offline-install.js';
+import { isOfflineMemberPath, verifyInstalledFiles } from '../server/offline-files.js';
 
 const exec = promisify(execFile);
 const [host, archiveA, archiveB] = process.argv.slice(2);
@@ -41,7 +41,7 @@ async function archiveMembers(archive) {
         assert.ok(detail[index].startsWith('-') && detail[index].endsWith(' ' + name), 'Only regular ZIP members are allowed');
         const segments = name.split('/');
         assert.equal(segments.shift(), 'tavern-sprint');
-        assert.ok(segments.length && segments.every(part => /^[a-z0-9_@-][a-z0-9_.@-]*$/i.test(part) && !part.endsWith('.')));
+        assert.ok(isOfflineMemberPath(segments.join('/')), 'Invalid ZIP member path');
         let prefix = 'tavern-sprint';
         for (const segment of segments) {
             prefix += '/' + segment;
