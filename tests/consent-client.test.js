@@ -241,3 +241,22 @@ test('first active server consent offers onboarding after APP_READY without acti
         assert.equal(w.__tavernSprintConsentAccepted,false);
     } finally { dom.window.close(); }
 });
+
+test('a fresh consent response with a different scope retires an already active page session', async t=>{
+    const {bootConsent}=await import('../frontend/consent-bootstrap.js');
+    const {createI18n}=await import('../frontend/i18n.js');
+    const dom=new JSDOM('<body></body>',{url:'https://st.test/'}),w=dom.window;
+    t.after(()=>w.close());
+    w[Symbol.for('tavernSprint.i18n')]=createI18n({globals:w,loadLocale:async()=>({})});
+    w.fetch=async()=>assert.fail('unexpected fetch');
+    w.SillyTavern={getContext:()=>({extensionSettings:{}})};
+    let account='alice',activations=0;
+    await bootConsent({globals:w,read:async()=>({...accepted,scope:account,mode:'server'}),suspend:async()=>({reloadRequired:false}),activate:async()=>{activations++;}});
+    assert.equal(activations,1);
+    account='bob';
+    w.document.querySelector('.ts-consent-retry').click();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(activations,1);
+    assert.equal(w[Symbol.for('tavern-sprint.extension-session')]?.signal.aborted,true);
+    assert.match(w.document.body.textContent,/账号已变化/);
+});

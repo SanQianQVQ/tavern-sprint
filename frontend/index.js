@@ -1,3 +1,4 @@
+import { checkConsentAccount, invalidateExtensionSession } from './consent.js';
 import { installDebugLog } from './debug-log.js';
 import { compactStatus, createSectionNavigation, installTheme, installLayout, iconMarkup } from './workbench.js';
 import { installChatProgressPreference } from './chat-progress-preference.js';
@@ -51,6 +52,18 @@ function readCapabilities(activationSettled = false) {
     return applyStartupOwnership(result, globalThis);
 }
 const bootProviders = { ...providers };
+let appliedServerProviders = server?.providers;
+let appliedServerCapabilities = server?.capabilities;
+let savedServerProviders = server?.configuredProviders ?? appliedServerProviders;
+let serverConfigScope = server?.privateData?.scope;
+let serverConfigWriteRevision = 0;
+function confirmServerConfig(result) {
+    if (!result?.providers || !result.capabilities) return false;
+    appliedServerProviders = result.providers;
+    appliedServerCapabilities = result.capabilities;
+    savedServerProviders = appliedServerProviders;
+    return true;
+}
 const bootCore = server?.core || [];
 let activationSettled = false;
 let replacingRuntime = false;
@@ -102,7 +115,7 @@ watchManagementIdentity();
 // Diagnostics contain counters only, never chat messages, settings payloads or secrets.
 Object.assign(globalThis.tavernSprint ??= {}, { snapshot: () => runtime.snapshot(), early: () => globalThis.__tavernSprintEarly });
 globalThis[Symbol.for('tavern-sprint.extension-status')] = id => projectExtensionStatus(globalThis, id, {
-    providers, bootProviders,
+    providers, bootProviders, appliedServerProviders, appliedServerCapabilities, savedServerProviders,
     capabilities:server?.capabilities?.[id] ? applyStartupOwnership({[id]:cacheCapability(id,server.capabilities[id])},globalThis) : capabilities,
     runtime:runtime.snapshot(), requestedProvider:runtime.requestedProvider(id), server, activeUpload,
     uploadHandlers:id === 'uploadCompression' ? runtime.uploadHandlers() : null,
@@ -288,7 +301,19 @@ function activateCacheView(id) {
     if (activeTab !== 'ts-tab-cache') return;
     const expanded = layoutController.value === 'flat';
     if (expanded || id === 'ts-cache-resources') {
-        if (!cachePanel) { cacheManager = createCacheManager({i18n,globals:globalThis,getHeaders:()=>context.getRequestHeaders()}); cachePanel = createCachePanel({i18n,container:panel.querySelector('.ts-cache-inventory'),manager:cacheManager,toastr:globalThis.toastr,signal:managementLifetime.signal}); }
+        if (!cachePanel) {
+            cacheManager = createCacheManager({i18n,globals:globalThis,getExpectedScope:()=>serverConfigScope,getHeaders:()=>context.getRequestHeaders(),
+                prepareConfigConfirmation:() => {
+                    const revision = serverConfigWriteRevision;
+                    return config => {
+                        if (revision !== serverConfigWriteRevision) return;
+                        serverConfigScope ||= config.privateData.scope;
+                        confirmServerConfig(config);
+                    };
+                },
+            });
+            cachePanel = createCachePanel({i18n,container:panel.querySelector('.ts-cache-inventory'),manager:cacheManager,toastr:globalThis.toastr,signal:managementLifetime.signal});
+        }
         void cachePanel.open();
     } else cachePanel?.close();
     if (expanded || id === 'ts-cache-cdn') {
@@ -475,6 +500,8 @@ globalThis.addEventListener('tavern-sprint:onboarding-saved', event => {
     if (!server || saved.scope !== globalThis.__tavernSprintConsent?.scope) return;
     const previous = providers;
     providers = saved.providers;
+    serverConfigWriteRevision++;
+    savedServerProviders = providers;
     server.providers = providers;
     if (saved.uploadCompression) server.uploadCompression = saved.uploadCompression;
     if (saved.compression) server.compression = saved.compression;
@@ -513,7 +540,8 @@ panel.querySelector('.ts-save').addEventListener('click', async event => {
     const savingMaintenance = activeTab === 'ts-tab-maintenance';
     const area = panel.querySelector(savingPerformance ? '.ts-features' : '.ts-cache-features');
     const selected = { ...providers, ...Object.fromEntries((savingMaintenance ? [] : [...area.querySelectorAll('select[data-feature]')]).map(select=>[select.dataset.feature,select.value])) };
-    const signal = runtime.configurationSignal;
+    const session = globalThis[Symbol.for('tavern-sprint.extension-session')] ??= new AbortController();
+    const signal = AbortSignal.any([runtime.configurationSignal,session.signal]);
     const savingCache = activeTab === 'ts-tab-cache';
     const mvuRefreshMode = savingCache ? draftMvuRefreshMode : savedMvuRefreshMode;
     let updatePolicy = savingMaintenance ? selectedUpdatePolicy() : savedUpdatePolicy;
@@ -557,6 +585,18 @@ panel.querySelector('.ts-save').addEventListener('click', async event => {
                 remoteWritten = true;
                 const result = await response.json();
                 signal.throwIfAborted();
+                checkConsentAccount(globalThis,globalThis.__tavernSprintConsent,result?.consent);
+                const scope = result?.privateData?.scope;
+                if (typeof scope === 'string' && scope) {
+                    if (typeof serverConfigScope === 'string' && serverConfigScope && scope !== serverConfigScope) {
+                        const error = new Error(t('用户身份已变化，请刷新页面后重试'));
+                        invalidateExtensionSession(globalThis,error);
+                        throw error;
+                    }
+                    serverConfigScope = scope;
+                }
+                // The server has already configured its live handlers even if a later native save fails.
+                if (confirmServerConfig(result)) serverConfigWriteRevision++;
                 if (Object.keys(FEATURES).some(name => result?.providers?.[name] !== selected[name])) throw new Error(t('服务器未确认全部所选提供者；请检查功能兼容状态后重试'));
                 server = result;
             }
@@ -567,7 +607,7 @@ panel.querySelector('.ts-save').addEventListener('click', async event => {
                 signal.throwIfAborted();
             }
             if (updateServer?.isAdmin && updatePolicyChanged) {
-                updateServer = await updateClient().savePolicy(updatePolicy);
+                updateServer = await updateClient(signal).savePolicy(updatePolicy);
                 signal.throwIfAborted();
                 if (updateServer.policy?.checkEnabled !== updatePolicy.checkEnabled || updateServer.policy?.autoUpdate !== updatePolicy.autoUpdate) throw new Error(t('服务器未确认更新策略'));
             }
@@ -773,7 +813,7 @@ checkToggle.checked = savedUpdatePolicy.checkEnabled;
 autoToggle.checked = savedUpdatePolicy.autoUpdate;
 syncUpdateButtons();
 function selectedUpdatePolicy() { return { checkEnabled: checkToggle.checked, autoUpdate: checkToggle.checked && autoToggle.checked }; }
-function updateClient() { return createUpdateClient({ target: updateTarget, fetchImpl: (...args) => fetch(...args), getHeaders: () => context.getRequestHeaders(), getFrontendCapabilities: () => updateServer?.capabilities?.frontend, signal: runtime.configurationSignal }); }
+function updateClient(signal = runtime.configurationSignal) { return createUpdateClient({ target: updateTarget, fetchImpl: (...args) => fetch(...args), getHeaders: () => context.getRequestHeaders(), getFrontendCapabilities: () => updateServer?.capabilities?.frontend, signal }); }
 function updateMessage(message, error = false, tone = 'running') {
     i18n.bindText(panel.querySelector('.ts-update-status'), () => typeof message === 'function' ? message() : t(message));
     panel.querySelector('.ts-update-status').dataset.tone = error ? 'error' : tone;

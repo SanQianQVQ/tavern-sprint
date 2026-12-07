@@ -1,10 +1,11 @@
 import { getI18n } from './i18n.js';
+import { checkConsentAccount, invalidateExtensionSession } from './consent.js';
 import { createPrivateStore } from './private-store.js';
 import { installAssetCache } from './asset-cache.js';
 import { CACHE_CATEGORIES, effectivePolicy, policyKey, privateKey, validatePolicy, emptyOperation } from './cache-policy.js';
 
 /** One authenticated facade for the two independently partitioned browser stores. */
-export function createCacheManager({ globals = globalThis, getHeaders = () => ({ 'Content-Type': 'application/json' }), i18n = getI18n(globals) } = {}) {
+export function createCacheManager({ globals = globalThis, getHeaders = () => ({ 'Content-Type': 'application/json' }), i18n = getI18n(globals), getExpectedScope, prepareConfigConfirmation } = {}) {
     const t = i18n.t;
     let store, scope, closed = false;
     const lifetime = new AbortController();
@@ -12,6 +13,7 @@ export function createCacheManager({ globals = globalThis, getHeaders = () => ({
     const check = signal => { if (closed) throw new DOMException('缓存管理已关闭', 'AbortError'); signal?.throwIfAborted(); };
     async function identity(signal) {
         check(signal);
+        const confirm = prepareConfigConfirmation?.();
         const response = await globals.fetch('/api/plugins/tavern-sprint/config', { cache: 'no-store', signal: signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal });
         if (!response.ok) {
             const error = new Error(`无法确认当前用户身份 (${response.status})，未操作本地缓存`);
@@ -19,11 +21,23 @@ export function createCacheManager({ globals = globalThis, getHeaders = () => ({
             throw error;
         }
         const config = await response.json(); check(signal);
+        checkConsentAccount(globals, globals.__tavernSprintConsent, config.consent);
         const current = config.privateData?.scope;
-        if (typeof current !== 'string' || !current || (scope && current !== scope)) throw new Error('用户身份已变化，请重新打开缓存管理');
+        if (typeof current !== 'string' || !current) throw new Error('用户身份已变化，请重新打开缓存管理');
+        const expected = getExpectedScope?.();
+        if ((scope && current !== scope) || (typeof expected === 'string' && expected && current !== expected)) {
+            const error = new Error('用户身份已变化，请重新打开缓存管理');
+            invalidateExtensionSession(globals, error);
+            throw error;
+        }
+        const runtime = globals.__tavernSprintPrivateData?.snapshot();
+        if (runtime?.active && runtime.scope !== current) {
+            const error = new Error('用户身份已变化，请刷新页面后管理缓存');
+            if (typeof runtime.scope === 'string' && runtime.scope) invalidateExtensionSession(globals, error);
+            throw error;
+        }
         scope = current;
-        const runtime = globals.__tavernSprintPrivateData;
-        if (runtime?.snapshot().active && runtime.snapshot().scope !== scope) throw new Error('用户身份已变化，请刷新页面后管理缓存');
+        confirm?.(config);
         return config;
     }
     async function assets(action, options = {}) {

@@ -1,5 +1,5 @@
 import { getI18n } from './i18n.js';
-import { installExtensionApi, readConsent, acceptConsent, acceptDeployment, suspendConsentWorker, stopConsentFeatures, hasCurrentConsent } from './consent.js';
+import { installExtensionApi, checkConsentAccount, readConsent, acceptConsent, acceptDeployment, suspendConsentWorker, stopConsentFeatures, hasCurrentConsent } from './consent.js';
 import { createConsentUi } from './consent-ui.js';
 
 export async function bootConsent({ globals = globalThis, document = globals.document, activate = () => import('./index.js'), read = readConsent, suspend = suspendConsentWorker, loadOnboarding = () => import('./onboarding.js') } = {}) {
@@ -40,8 +40,8 @@ export async function bootConsent({ globals = globalThis, document = globals.doc
         const {createRecoveryUi}=await import('./recovery.js');
         recovery ||= createRecoveryUi({document,i18n,fetchImpl:globals.fetch.bind(globals),getHeaders:()=>context.getRequestHeaders()});
         await recovery.open();
-    },onRetryDeployment:async()=>{await acceptDeployment({state,context,fetchImpl:globals.fetch.bind(globals)});await check();},onReload:()=>globals.location.reload(),onAccept:async()=>{
-        try { state = await acceptConsent({state,context,fetchImpl:globals.fetch.bind(globals)}); }
+    },onRetryDeployment:async()=>{await acceptDeployment({state,context,globals,fetchImpl:globals.fetch.bind(globals)});await check();},onReload:()=>globals.location.reload(),onAccept:async()=>{
+        try { state = await acceptConsent({state,context,globals,fetchImpl:globals.fetch.bind(globals)}); }
         catch (error) { ui.setState({recoveryAvailable:state.isAdmin === true,deploymentRequired:state.mode === 'server' && !state.deploymentAccepted && state.isAdmin === true});throw error; }
         // Native startup consumers have already chosen their providers. A fresh
         // navigation is the only boundary that can safely enable all features.
@@ -56,6 +56,7 @@ export async function bootConsent({ globals = globalThis, document = globals.doc
                 if (globals.__tavernSprintPlan) requiresReload ||= !hasCurrentConsent((await globals.__tavernSprintPlan.catch(() => null))?.consent);
             }
             state = await read({context,fetchImpl:globals.fetch.bind(globals)});
+            checkConsentAccount(globals,globals.__tavernSprintConsent,state);
             if (state.accepted) {
                 if (state.mode === 'server' && state.activation?.state !== 'active') {
                     requiresReload = true;

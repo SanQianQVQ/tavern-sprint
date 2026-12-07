@@ -21,6 +21,16 @@ test('manager reports true private inventory and unavailable SW without claiming
     scope = 'bob'; await assert.rejects(manager.summary(), /身份/);
 });
 
+test('an inventory response without a scope is rejected without invalidating the account', async t => {
+    const globals = {fetch:async () => Response.json({providers:{chatIndex:'tavern'}})};
+    let confirmed = false;
+    const manager = management.createCacheManager({globals, getExpectedScope:()=>'alice', prepareConfigConfirmation:()=>()=>{confirmed=true;}});
+    t.after(() => manager.dispose());
+    await assert.rejects(manager.summary(), /身份/);
+    assert.equal(confirmed,false);
+    assert.equal(globals[Symbol.for('tavern-sprint.extension-session')],undefined);
+});
+
 test('manager exposes category policy overrides, field sources and validates CDN labels', async t => {
     const indexedDB = new IDBFactory();
     const manager = management.createCacheManager({ globals: { indexedDB, fetch: async () => Response.json({ privateData: { scope: 'alice' }, providers: {} }) } });

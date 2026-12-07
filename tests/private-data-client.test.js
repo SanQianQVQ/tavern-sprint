@@ -399,3 +399,45 @@ test('existing cross-tab private cache identity notice prevents a stale in-memor
     notify({data:{type:'identity-change'}});
     await assert.rejects(api.readPreset('openai','old'),{code:'UNSUPPORTED'});
 });
+
+test('server-confirmed identity change retires old public reads and task handles without a broadcast', async t => {
+    const {installExtensionApi} = await import('../frontend/consent.js');
+    const {createExtensionInitApi} = await import('../frontend/extension-init-tasks.js');
+    const identity = error => error.code === 'PRIVATE_CACHE_IDENTITY_CHANGED' && error.status === 409 && /用户身份已变化/.test(error.message);
+    for (const source of ['world','entity','versions']) await t.test(source,async t => {
+        const env = await environment(t);
+        const headers = () => ({'Content-Type':'application/json'});
+        const {globals,runtime} = env.install({__tavernSprintConsent:{},__tavernSprintConsentAccepted:true,
+            SillyTavern:{getContext:()=>({getRequestHeaders:headers,getPresetManager:()=>({getCompletionPresetByName:()=>({name:'resident preset'})})})},
+            quickReplyApi:{loadSet(){}},__tavernSprintQuickReplies:{readNamedSnapshot:()=>({name:'resident QR'})},
+            [Symbol.for('tavern-sprint.runtime')]:{configurationSignal:new AbortController().signal},
+            [Symbol.for('tavern-sprint.extension-status')]:()=>({state:'active'}),
+        });
+        globals.tavernSprintInit = createExtensionInitApi({planPromise:{providers:{extensionInitTasks:'tavern'},capabilities:{extensionInitTasks:{supported:true}}}});
+        const api = installExtensionApi(globals);
+        assert.equal((await api.readPreset('openai','P')).name,'resident preset');
+        assert.equal((await api.readQuickReplySet('Q')).name,'resident QR');
+        const task = api.registerPanel({id:'old',mount:()=>assert.fail('old panel mounted')});
+        await env.write('in-flight',{entries:{private:'old account'}});
+        let ready, release;
+        const started = new Promise(resolve=>{ready=resolve;});
+        const paused = new Promise(resolve=>{release=resolve;});
+        env.after(async (path,body)=>{if(path.endsWith('/world') && body.name==='in-flight'){ready();await paused;}});
+        const pending = api.readWorldBook('in-flight'); const rejected = assert.rejects(pending);
+        await started;
+        env.user.profile = {handle:'bob',created:2};
+        try {
+            if (source === 'world') await assert.rejects(api.readWorldBook('trigger'),identity);
+            if (source === 'entity') {
+                const response = await globals.fetch('/api/plugins/tavern-sprint/catalog/entities/openai/get',{method:'POST',headers:headers(),body:'{"id":"P.json"}'});
+                assert.equal(response.status,409); assert.equal((await response.json()).code,'PRIVATE_CACHE_IDENTITY_CHANGED');
+            }
+            if (source === 'versions') await assert.rejects(runtime.beforeWorldPhase(new Map([['book',{}]]),headers()), error=>error.code==='PRIVATE_CACHE_IDENTITY_CHANGED' && error.status===409);
+        } finally { release(); }
+        await rejected;
+        await assert.rejects(api.readPreset('openai','P'),{code:'UNSUPPORTED'});
+        await assert.rejects(api.readQuickReplySet('Q'),{code:'UNSUPPORTED'});
+        assert.equal((await api.getStatus('worldCache')).state,'unknown');
+        await assert.rejects(task.open(),{name:'AbortError'});
+    });
+});

@@ -88,24 +88,29 @@ test('hot providers, pending companion detection and existing route evidence kee
     state.requestedProvider = 'tavern';
     state.runtime.capabilities.saveQueue = {supported:false,pending:true};
     assert.deepEqual(project({},'saveQueue',state), {id:'saveQueue',selected:'tavern',supported:null,state:'pending',effective:null});
-    state.providers.worldNames = state.bootProviders.worldNames = 'tavern';
-    state.capabilities.worldNames = {supported:true};
-    const origin = 'https://tavern.test:8443', path = '/api/plugins/tavern-sprint/world-names';
-    const entries = [{name:'https://tavern.test'+path,responseStatus:200}];
-    const globals = {location:{origin},performance:{getEntriesByName:(url,type) => {
-        assert.equal(type,'resource'); return entries.filter(entry => entry.name === url);
-    }}};
-    assert.equal(project(globals,'worldNames',state).state,'ready');
-    entries.push({name:origin+path,responseStatus:200,redirectStart:7,redirectEnd:9});
-    assert.equal(project(globals,'worldNames',state).state,'ready');
-    entries.push({name:origin+path,responseStatus:200,redirectStart:0,redirectEnd:0,workerStart:0});
-    assert.equal(project(globals,'worldNames',state).effective,'tavern');
-    globals.navigator = {serviceWorker:{controller:{}}};
-    assert.equal(project(globals,'worldNames',state).state,'ready');
-    globals.navigator.serviceWorker.controller = null;
-    entries.at(-1).workerStart = 1;
-    assert.equal(project(globals,'worldNames',state).state,'ready');
     assert.equal(project({},'cdn',{cdn:{enabled:true,supported:false,headersActive:false}}).state,'unavailable');
+});
+
+test('world name handler confirmation cannot assert a particular request was optimized', async () => {
+    const {projectExtensionStatus:project} = await import('../frontend/config.js');
+    const id = 'worldNames';
+    const capabilities = {[id]:{supported:true}};
+    const appliedServerProviders = {[id]:'tavern'};
+    const origin = 'https://tavern.test';
+    const globals = {location:{origin},navigator:{serviceWorker:{controller:{}}},
+        performance:{getEntriesByName:()=>assert.fail('the configured handler cannot prove a request outcome')}};
+    const state = {providers:{[id]:'native'},bootProviders:{[id]:'native'},appliedServerProviders,appliedServerCapabilities:capabilities,savedServerProviders:appliedServerProviders,capabilities,runtime:{}};
+    assert.deepEqual(project(globals,id,state), {id,selected:'tavern',supported:true,effective:'tavern',state:'ready'});
+});
+
+test('a normalized server configuration uses the supported provider instead of a rejected local choice', async () => {
+    const {projectExtensionStatus:project} = await import('../frontend/config.js');
+    const id = 'characterWorker';
+    const capabilities = {[id]:{supported:true}};
+    const appliedServerProviders = {[id]:'native'};
+    const appliedServerCapabilities = {[id]:{supported:false,requiresRestart:true}};
+    const state = {providers:{[id]:'tavern'},bootProviders:{[id]:'tavern'},appliedServerProviders,appliedServerCapabilities,savedServerProviders:appliedServerProviders,capabilities,runtime:{}};
+    assert.deepEqual(project({},id,state), {id,selected:'native',supported:false,effective:'native',state:'inactive'});
 });
 
 test('startup response owner distinguishes direct QR reads from redirects and native fallback under a worker', async () => {

@@ -122,14 +122,17 @@ export function statusTone(state) {
     return 'off';
 }
 
-export function projectExtensionStatus(globals, id, {providers,bootProviders,capabilities,runtime,server,activeUpload,uploadHandlers,uploadSupported,cdn,preload,requestedProvider}) {
+export function projectExtensionStatus(globals, id, {providers,bootProviders,capabilities,runtime,server,activeUpload,uploadHandlers,uploadSupported,cdn,preload,requestedProvider,appliedServerProviders,appliedServerCapabilities,savedServerProviders}) {
     const status = {id, selected:null, supported:null, effective:null, state:'unknown'};
     if (Object.hasOwn(FEATURES,id)) {
-        const selected = providers[id] ?? null, boot = bootProviders[id];
+        const live = ['chatIndex','characterWorker','heavyTaskBudget','worldNames'].includes(id);
+        const selected = savedServerProviders?.[id] ?? providers[id] ?? null;
         const frontend = !FEATURES[id].server;
         const hot = ['saveQueue','lazyAvatars','chatRendering'].includes(id);
-        const current = hot ? requestedProvider : boot;
-        const capability = { ...(capabilities[id] || {}), ...(frontend ? runtime.capabilities?.[id] : {}) };
+        // The name route reads stored settings per request; the other live handlers use registered state.
+        const confirmed = live ? (id === 'worldNames' ? savedServerProviders : appliedServerProviders)?.[id] : undefined;
+        const current = confirmed ?? (hot ? requestedProvider : bootProviders[id]);
+        const capability = { ...(capabilities[id] || {}), ...(frontend ? runtime.capabilities?.[id] : live ? appliedServerCapabilities?.[id] : {}) };
         if (runtime.companionReloadRequired && ['saveQueue','settingsStreaming','quickReplyRead','presetLazy','quickReplyLazy'].includes(id)) capability.companionReloadRequired = true;
         // Observe this page independently of a saved choice that may only apply after reload.
         const external = Object.entries(capability.providerAvailability || {}).find(([,v]) => v.active)?.[0];
@@ -138,11 +141,8 @@ export function projectExtensionStatus(globals, id, {providers,bootProviders,cap
         let effective = frontend && !unconfirmed ? runtime.providers?.[id] : external;
         if (unconfirmed && !external) state = capability.pending ? 'pending' : 'unchecked';
         if (state === 'ready' && globals[Symbol.for('tavern-sprint.startup-read-status')]?.[id] === true) state = 'active';
-        if (state === 'ready' && id === 'worldNames' && globals.location && !globals.navigator?.serviceWorker?.controller) {
-            const address = new URL('/api/plugins/tavern-sprint' + observedRoutes.worldNames, globals.location.origin).href;
-            if (globals.performance?.getEntriesByName?.(address,'resource')?.some(entry => entry.responseStatus >= 200 && entry.responseStatus < 300
-                && entry.workerStart === 0 && entry.redirectStart === 0 && entry.redirectEnd === 0)) state = 'active';
-        }
+        // An installed handler is ready to receive requests, not evidence of any particular optimized response.
+        if (state === 'ready' && confirmed === 'tavern' && capability.supported === true) effective = 'tavern';
         if (ASSET_CACHE_FEATURES.includes(id) && ['active','reload'].includes(state)) {
             // The shared worker reports a connection, not a per-extension preparation result.
             state = state === 'reload' ? 'reload' : 'ready';
@@ -153,7 +153,8 @@ export function projectExtensionStatus(globals, id, {providers,bootProviders,cap
         if (id === 'extensionInitTasks' && globals.tavernSprintInit?.snapshot?.().enabled) effective = 'tavern';
         if (!effective && state === 'active') effective = 'tavern';
         if (!effective && current === 'native' && state === 'inactive') effective = 'native';
-        if (capability.companionReloadRequired || selected !== current) state = 'reload';
+        if (capability.companionReloadRequired) state = 'reload';
+        else if (selected !== current) state = live ? 'pending' : 'reload';
         return {id, selected, supported:unconfirmed ? null : capability.supported ?? null, state, effective:effective ?? null};
     }
     if (id === 'cdn') return !cdn ? status : {...status, selected:cdn.enabled, supported:cdn.supported, effective:cdn.headersActive ? 'tavern' : null,

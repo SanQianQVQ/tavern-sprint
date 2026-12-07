@@ -1,3 +1,5 @@
+import { invalidateExtensionSession } from './consent.js';
+
 const API = '/api/plugins/tavern-sprint/onboarding';
 const SAVE_FAILED = '无法保存优化设置，请检查连接后重试。';
 const STALE = '优化配置已变化，请核对后再确认。';
@@ -53,7 +55,17 @@ export async function offerOnboarding({
     loadNative = () => import('/script.js'), createUi,
 }) {
     const lifetime = new globals.AbortController();
-    const { signal } = lifetime;
+    const page = globals[Symbol.for('tavern-sprint.extension-session')] ??= new globals.AbortController();
+    const signal = globals.AbortSignal.any([lifetime.signal,page.signal]);
+    const accountChanged = () => {
+        const error = Object.assign(new Error(ACCOUNT_CHANGED), {code:'ONBOARDING_SCOPE_CHANGED',status:409});
+        invalidateExtensionSession(globals,error);
+        throw error;
+    };
+    function checkScope(result) {
+        if (typeof scope !== 'string' || !scope || typeof result?.scope !== 'string' || !result.scope) throw new Error(SAVE_FAILED);
+        if (result.scope !== scope) accountChanged();
+    }
     const abort = () => lifetime.abort();
     globals.addEventListener('pagehide', abort, { once:true, signal });
     const runtimeSignal = globals[Symbol.for('tavern-sprint.runtime')]?.configurationSignal;
@@ -70,6 +82,7 @@ export async function offerOnboarding({
         if (!response.ok) {
             const problem = await response.json().catch(()=>null);
             signal.throwIfAborted();
+            if (response.status === 409 && problem?.code === 'ONBOARDING_SCOPE_CHANGED') accountChanged();
             throw Object.assign(new Error(problem?.code === 'ONBOARDING_PARTIAL' ? PARTIAL : SAVE_FAILED), {status:response.status});
         }
         const result = await response.json();
@@ -79,7 +92,7 @@ export async function offerOnboarding({
 
     const read = async (forApply = false) => {
         const snapshot = await request(forApply ? '?forApply=1' : '');
-        if (snapshot.scope !== scope) throw new Error(ACCOUNT_CHANGED);
+        checkScope(snapshot);
         return snapshot;
     };
 
@@ -143,7 +156,8 @@ export async function offerOnboarding({
                 });
                 const saved = await request('/apply', {scope,expectedProviders:fresh.providers,changes,
                     ...(Object.values(transfers).some(Boolean) && {transfers})});
-                if (saved.scope !== scope || Object.entries(changes).some(([key,value])=>saved.providers?.[key] !== value)
+                checkScope(saved);
+                if (Object.entries(changes).some(([key,value])=>saved.providers?.[key] !== value)
                     || (transfers.upload && (!saved.uploadCompression?.configured || saved.uploadCompression.policy?.mode === 'native'))
                     || (transfers.takeOverChat && !saved.uploadCompression?.policy?.takeOverChat)
                     || (transfers.download && !saved.compression?.configured)) {
@@ -171,7 +185,7 @@ export async function offerOnboarding({
         return true;
     } catch (error) {
         // An older server has no onboarding route. Do not interfere with its existing consent flow.
-        if (!signal.aborted && error.status !== 404) throw error;
+        if ((page.signal.aborted && error === page.signal.reason) || (!signal.aborted && error.status !== 404)) throw error;
     } finally {
         if (!shown) abort();
     }

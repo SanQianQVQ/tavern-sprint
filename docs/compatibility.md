@@ -12,27 +12,23 @@
 
 用 `getStatus(id)` 查询本页的实际处理方和可用性。`selected` 是已保存的选择，`effective` 是有依据的当前处理方，`supported` 表示当前环境是否支持，`state` 区分就绪、运行、待刷新等状态。值为 `null` 表示尚未确认或不适用；未知能力 ID 返回 `null`。Worker 已连接不代表某次资源读取命中。
 
+聊天索引、角色工作线程和重任务并发预算的处理方，按本页收到的服务端生效确认更新。世界书名称精简按已保存的策略处理后续请求；API 报告处理方，不确认某次请求是否走了精简路径。Service Worker 下转回原生接口不算命中。
+
 把不影响原生启动时序的工作交给 `registerPanel(options)` 或 `runBatch(options)`。它们复用原有 [任务调度契约](startup-experiments.md#扩展开发者把可延迟的界面交给插件)，保留清理、取消和失败行为。仍由扩展负责实时监听、配置迁移、生成流程及确定何时可以注册。已有的 `tavernSprintInit` v1 调用可以继续使用。
 
 主动读取按已知键请求一项正文，不会切换当前选择、保存内容或执行脚本。`readCharacter(avatar)` 按角色头像标识返回酒馆的完整角色卡；`readWorldBook(name)` 读取保存版，不包含本页草稿；`readPreset(apiId, name)` 使用酒馆已注册的预设管理器，按名称读取快照。快速回复开启按需模式后，`readQuickReplySet(name)` 返回独立的集合快照；在完整模式下继续使用酒馆已有的集合接口。参见[正文与加载模式](data-loading.md)。
 
-需要保存版世界书时，可以在已有的原生单项读取旁接入 API。仅在 API 不可用时使用原路径；实际读取失败时保留错误：
+需要保存版世界书时，可以在已有的原生单项读取旁接入 API。没有兼容版本时使用原路径；已调用 API 后保留其错误：
 
 ```js
 async function readSavedWorldBook(name) {
     const api = globalThis.tavernSprint?.api;
-    if (api?.version === 1) {
-        try {
-            return await api.readWorldBook(name);
-        } catch (error) {
-            if (error.code !== 'UNSUPPORTED') throw error;
-        }
-    }
+    if (api?.version === 1) return api.readWorldBook(name);
     return readNativeSavedWorldBook(name);
 }
 ```
 
-`readNativeSavedWorldBook` 是扩展原有的保存版单项读取。不要在失败后改用完整设置接口，也不要把草稿读取当成等价回退。本页授权撤销或确认身份已变化后，旧操作不会返回结果。在其他标签页切换账号后，刷新本页再调用 API；未启用相关缓存时，本页可能收不到跨标签通知。
+`readNativeSavedWorldBook` 是扩展原有的保存版单项读取。不要在失败后改用完整设置接口，也不要把草稿读取当成等价回退。授权撤销或确认身份已变化后，旧操作不会交付数据。若由服务端确认身份变化，触发读取会保留明确的身份错误。在其他标签页切换账号后，刷新本页再调用 API；未启用相关缓存时，本页可能收不到跨标签通知。
 
 ## 选择谁处理
 
