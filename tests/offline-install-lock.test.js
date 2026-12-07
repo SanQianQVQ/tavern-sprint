@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { verifyInstalledFiles } from '../server/offline-install.js';
+import { productionDependencyFiles } from '../tools/offline-package-dependencies.mjs';
 
 const exec = promisify(execFile);
 const repository = fileURLToPath(new URL('../', import.meta.url));
@@ -114,8 +115,17 @@ test('offline candidate, host runner and manual tools use one permanent kernel g
         await fs.copyFile(input, path.join(staged, helper));
         await fs.chmod(path.join(staged, helper), 0o755);
     } else {
-        for (const name of ['fs-ext-extra-prebuilt', 'nan']) {
-            await fs.cp(path.join(repository, 'node_modules', name), path.join(staged, 'node_modules', name), {recursive:true});
+        const lock = JSON.parse(await fs.readFile(path.join(repository, 'package-lock.json'), 'utf8'));
+        const dependencies = productionDependencyFiles(lock.packages);
+        assert.ok(dependencies, 'test fixture requires an approved production dependency closure');
+        const addon = 'binaries/fs-ext-' + process.platform + '-' + process.arch + '-node-abi' + process.versions.modules + '.node';
+        dependencies['fs-ext-extra-prebuilt'] = [...dependencies['fs-ext-extra-prebuilt'], addon];
+        for (const [name, files] of Object.entries(dependencies)) {
+            for (const file of files) {
+                const relative = path.join('node_modules', name, file);
+                await fs.mkdir(path.dirname(path.join(staged, relative)), {recursive:true});
+                await fs.copyFile(path.join(repository, relative), path.join(staged, relative));
+            }
         }
     }
     await refreshManifest();
