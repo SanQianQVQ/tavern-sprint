@@ -1,3 +1,4 @@
+import { invalidateExtensionSession } from './consent.js';
 import { createPrivateStore } from './private-store.js';
 import { emptyOperation, privateKey } from './cache-policy.js';
 
@@ -54,13 +55,26 @@ export function installPrivateDataCache({ globals = globalThis, plan, fetchImpl 
         }
         if (broadcast) channel?.postMessage({ type: 'world-write', scope, name });
     }
+    function confirmedMismatch(response, failure, message = '用户身份已变化，请刷新酒馆页面；未读取旧账号缓存') {
+        if (response.status !== 409 || failure?.code !== 'PRIVATE_CACHE_IDENTITY_CHANGED') return;
+        const error = Object.assign(new Error(message), {status:response.status, code:failure.code});
+        invalidateExtensionSession(globals,error);
+        return error;
+    }
     channel?.addEventListener('message', event => {
         if (!active) return;
-        if (event.data?.type === 'identity-change') { void runtime.dispose({ purge: true }); return; }
+        if (event.data?.type === 'identity-change') {
+            invalidateExtensionSession(globals); void runtime.dispose({ purge:true }); return;
+        }
         if (event.data?.type === 'world-write' && event.data.scope === scope) invalidate(event.data.name);
     });
     function verifyScope(response) {
-        if (response.headers.get('X-TavernSprint-Scope') !== scope) throw new Error('用户身份已变化，请刷新酒馆页面；未读取旧账号缓存');
+        const received = response.headers.get('X-TavernSprint-Scope');
+        if (received !== scope) {
+            const error = new Error('用户身份已变化，请刷新酒馆页面；未读取旧账号缓存');
+            if (received) invalidateExtensionSession(globals,error);
+            throw error;
+        }
     }
     async function readBody(kind, body, options, signal, attempt = 0) {
         const current = () => { check(); signal.throwIfAborted(); };
@@ -75,8 +89,13 @@ export function installPrivateDataCache({ globals = globalThis, plan, fetchImpl 
             body: JSON.stringify({ ...body, scope, ...(cached ? { cachedRevision: cached.revision } : {}) }) });
         current();
         if (!response.ok) {
-            if (kind !== 'world') return { response };
+            if (kind !== 'world') {
+                if (response.status === 409) confirmedMismatch(response, await response.clone().json().catch(() => null));
+                return { response };
+            }
             const failure = await response.json().catch(() => null); current();
+            const mismatch = confirmedMismatch(response, failure);
+            if (mismatch) throw mismatch;
             if (response.status === 409 && failure?.code === 'WORLD_CHANGED' && attempt < 2) return readBody(kind, body, options, signal, attempt + 1);
             const message = failure?.code === 'PRIVATE_CACHE_IDENTITY_CHANGED'
                 ? '用户身份已变化，请刷新酒馆页面；未读取旧账号缓存'
@@ -104,18 +123,15 @@ export function installPrivateDataCache({ globals = globalThis, plan, fetchImpl 
             if (attempt >= 2) throw new Error('世界书在读取期间持续变化，请完成编辑后重试');
             return readBody(kind, body, options, signal, attempt + 1);
         }
-        // Management refresh updates disk only; the resident object still carries its
-        // previous revision until the native loader replaces it.
-        if (kind === 'world' && !options.refresh) revisions.set(body.name, revision);
         let stored = false;
         if (revision && response.status !== 204) {
             const writing = persist(key, { text, revision }, observedEpoch, inspection.token);
             if (options.refresh) stored = await writing;
         }
         if (!revision) await local(() => store.remove(scope, key));
-        return { text, stored };
+        return { text, stored, revision, observedEpoch };
     }
-    function consume(job, signal) {
+    function consume(job, signal, residentName) {
         return new Promise((resolve, reject) => {
             const consumer = {};
             const cleanup = () => { job.consumers.delete(consumer); signal?.removeEventListener('abort', cancel); };
@@ -128,6 +144,8 @@ export function installPrivateDataCache({ globals = globalThis, plan, fetchImpl 
             job.promise.then(result => {
                 cleanup();
                 if (signal?.aborted) { reject(signal.reason); return; }
+                // Only the native loading path can associate these bytes with a resident world.
+                if (residentName !== undefined && result.observedEpoch === epoch) revisions.set(residentName, result.revision);
                 resolve(result.response ? result.response.clone() : new Response(result.text, { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' } }));
             }, error => { cleanup(); reject(error); });
         });
@@ -138,7 +156,7 @@ export function installPrivateDataCache({ globals = globalThis, plan, fetchImpl 
         if (!active || method !== 'POST' || url.origin !== globals.location.origin || url.search || url.hash) return fetchImpl(input, init);
         if (IDENTITY.has(url.pathname)) {
             const response = await fetchImpl(input, init);
-            if (response.ok) { channel?.postMessage({ type: 'identity-change' }); void runtime.dispose({ purge: true }); }
+            if (response.ok) { channel?.postMessage({ type: 'identity-change' }); invalidateExtensionSession(globals); void runtime.dispose({ purge:true }); }
             return response;
         }
         let kind;
@@ -176,6 +194,9 @@ export function installPrivateDataCache({ globals = globalThis, plan, fetchImpl 
         if (!body || typeof body !== 'object' || (kind === 'world' && (typeof body.name !== 'string' || Object.keys(body).some(key => key !== 'name')))
             || (kind === 'entity' && Object.keys(body).some(key => !['id', 'revision'].includes(key)))) return fetchImpl(input, init);
         if (entity) body = { ...body, collection: entity[1] };
+        return requestBody(kind, body, options, kind === 'world' ? body.name : undefined);
+    }
+    function requestBody(kind, body, options, residentName) {
         const key = JSON.stringify([kind, body, [...new Headers(options.headers)].sort(), options.credentials]);
         options.signal?.throwIfAborted();
         let job = pending.get(key);
@@ -192,10 +213,15 @@ export function installPrivateDataCache({ globals = globalThis, plan, fetchImpl 
             const clear = () => { if (pending.get(key) === job) pending.delete(key); };
             job.promise.then(clear, clear);
         }
-        return consume(job, options.signal);
+        return consume(job, options.signal, residentName);
     }
     const runtime = {
         fetch,
+        async readSavedWorld(name, headers, signal) {
+            check();
+            const response = await requestBody('world', { name }, { headers, signal });
+            return response.json();
+        },
         markWorldDraft(name) { if (active && worldEnabled) drafts.set(name, ++draftSequence); },
         hasWorldDraft(name) { return active && worldEnabled && drafts.has(name); },
         async beforeWorldPhase(cache, headers) {
@@ -209,7 +235,11 @@ export function installPrivateDataCache({ globals = globalThis, plan, fetchImpl 
                 for (let offset = 0; offset < keys.length; offset += 512) {
                     const response = await fetchImpl(`${API}/versions`, { method: 'POST', headers, cache: 'no-store', signal: lifetime.signal, body: JSON.stringify({ scope, names: keys.slice(offset, offset + 512) }) });
                     check();
-                    if (!response.ok) throw new Error(`世界书版本确认失败 (${response.status})，未使用可能过期的正文`);
+                    if (!response.ok) {
+                        const message = `世界书版本确认失败 (${response.status})，未使用可能过期的正文`;
+                        const mismatch = response.status === 409 && confirmedMismatch(response, await response.json().catch(() => null), message);
+                        throw mismatch || new Error(message);
+                    }
                     verifyScope(response);
                     const data = await response.json(); check(); metrics.versionChecks++;
                     if (!Array.isArray(data.versions) || data.versions.length !== Math.min(512, keys.length - offset)) throw new Error('世界书版本响应不完整');

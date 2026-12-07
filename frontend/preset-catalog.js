@@ -11,6 +11,12 @@ const ALIASES = { novel: 'novelai', kobold: 'koboldai', koboldhorde: 'koboldai',
 const collectionFor = api => ALIASES[api] || api;
 const descriptor = value => value?.__tavernSprintPreset;
 
+function decodeBody(collection, value) {
+    const body = MODEL_FIELDS[collection] ? JSON.parse(value) : value;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('预设正文不是有效对象');
+    return body;
+}
+
 export function disposePresetCatalog() {
     globalThis.__tavernSprintPresetCatalog?.dispose();
     delete globalThis.__tavernSprintPresetCatalog;
@@ -73,8 +79,7 @@ export async function activatePresetCatalog(data, { client, maxBytes = 32 * 1024
             signal?.throwIfAborted();
             body = canonical.get(value);
             if (!body) {
-                body = MODEL_FIELDS[declaration.collection] ? JSON.parse(result.body) : result.body;
-                if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('预设正文不是有效对象');
+                body = decodeBody(declaration.collection,result.body);
                 const baseline = JSON.stringify(body);
                 const entry = { declaration: value, arrays: new Set(), baseline, bytes: baseline.length * 4, users: 0, dirty: false };
                 resident.set(body, entry); bodies.set(body, entry); canonical.set(value, body);
@@ -211,6 +216,18 @@ export async function activatePresetCatalog(data, { client, maxBytes = 32 * 1024
                     if (Object.hasOwn(saved, 'activation_regex')) entry.declaration.activation_regex = saved.activation_regex;
                 }
             }
+        },
+        async readNamedSnapshot(manager, name, signal) {
+            check();
+            const { presets, preset_names } = manager.getPresetList();
+            const index = Array.isArray(preset_names) ? preset_names.indexOf(name)
+                : Object.hasOwn(preset_names, name) ? preset_names[name] : -1;
+            const value = presets[index];
+            const declaration = descriptor(value);
+            if (!declaration) return structuredClone(value);
+            const result = await client.get(declaration.collection, declaration.id, {signal});
+            check();
+            return decodeBody(declaration.collection,result.body);
         },
         async byName(manager, name) {
             const { presets, preset_names } = manager.getPresetList();

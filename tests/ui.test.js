@@ -13,6 +13,9 @@ import * as runtime from '../frontend/runtime.js';
 import * as updates from '../frontend/updates.js';
 import { installResourceProvenance } from '../frontend/resource-provenance.js';
 import { createCachePanel } from '../frontend/cache-panel.js';
+import { createCacheManager } from '../frontend/cache-manager.js';
+import { checkConsentAccount, installExtensionApi, invalidateExtensionSession } from '../frontend/consent.js';
+import { TERMS_VERSION } from '../shared/terms.js';
 import { createCdnPanel } from '../frontend/cdn-panel.js';
 import { createDiagnostics } from '../frontend/diagnostics.js';
 import { cacheCapability } from '../frontend/cache-capabilities.js';
@@ -23,7 +26,7 @@ import { createChatUploadOwnership, chatUploadCompanion } from '../frontend/comp
 import { browserUploadEncodings } from '../frontend/upload-compression.js';
 import { applyStartupOwnership, reconcileCharacterOwnership, reconcileSettingsOwnership, reconcileToolkitOwnership, captureCompanionOwnership, settingsOwnershipTarget } from '../frontend/startup.js';
 
-async function mount({ indexedDB, browserCache = false, frontendVersion = null, serverVersion, language = 'zh-CN', preference, compression, providers = {}, configuredProviders, bridge, early = true, fastConfigResponse, requestResponse, nativeSave, nativeAvailable = true, legacyNative = false, appReady = false, appReadyAlready = false, core = [], assetRuntime, earlyWork, extensionSettings = {} } = {}) {
+async function mount({ indexedDB, privateData, realCacheManager = false, browserCache = false, frontendVersion = null, serverVersion, language = 'zh-CN', preference, compression, providers = {}, configuredProviders, bridge, early = true, fastConfigResponse, requestResponse, nativeSave, nativeAvailable = true, legacyNative = false, appReady = false, appReadyAlready = false, core = [], assetRuntime, earlyWork, extensionSettings = {} } = {}) {
     const dom = new JSDOM('<head></head><body><div id="extensions_settings2"></div><div id="chat"></div><div id="character_template"><img></div><div id="user_avatar_template"><img></div><div id="inline_avatar_template"><img></div></body>', {url:'http://localhost/',runScripts:'outside-only'});
     if (bridge && typeof bridge.settingsAccelerationEnabled === 'boolean' && !bridge.setSettingsAccelerationEnabled) bridge.setSettingsAccelerationEnabled = function (enabled) { this.settingsAccelerationEnabled = enabled; if (!enabled) this.lazyThemeLoadingEnabled = false; };
     dom.window.localStorage.setItem('language', language);
@@ -32,9 +35,19 @@ async function mount({ indexedDB, browserCache = false, frontendVersion = null, 
     const w = dom.window, calls = [], listeners = new Map(), toasts = [], idle = [];
     if (appReady) { w.requestIdleCallback = callback => { idle.push(callback); return idle.length; }; w.cancelIdleCallback = () => {}; }
     Object.assign(w,{Request,Response,Headers,structuredClone,indexedDB,CSS:{supports:()=>true},__baibaokuEarlyBridge:bridge});
+    // The evaluated workbench is in jsdom, while imported runtimes supply Node signals.
+    const any = w.AbortSignal.any.bind(w.AbortSignal);
+    w.AbortSignal.any = signals => any(signals.map(signal => {
+        if (signal instanceof w.AbortSignal) return signal;
+        const controller = new w.AbortController();
+        const abort = () => controller.abort(signal.reason);
+        if (signal.aborted) abort();
+        else signal.addEventListener('abort',abort,{once:true});
+        return controller.signal;
+    }));
     Object.defineProperty(w.HTMLImageElement.prototype,'loading',{configurable:true,value:'eager'});
     if (browserCache) { Object.assign(w,{isSecureContext:true,caches:{}}); Object.defineProperty(w.navigator,'serviceWorker',{value:browserCache.service || {},configurable:true}); if (browserCache.MessageChannel) w.MessageChannel=browserCache.MessageChannel; }
-    const payload = {version:serverVersion,compression,core,...(configuredProviders?{configuredProviders}:{}),providers:{...features.defaultProviders(),...providers},baseline:'1.19.1',capabilities:Object.fromEntries(Object.entries(features.FEATURES).filter(([,v])=>v.server).map(([k])=>[k,{supported:true,reason:''}]))};
+    const payload = {version:serverVersion,compression,core,privateData,...(configuredProviders?{configuredProviders}:{}),providers:{...features.defaultProviders(),...providers},baseline:'1.19.1',capabilities:Object.fromEntries(Object.entries(features.FEATURES).filter(([,v])=>v.server).map(([k])=>[k,{supported:true,reason:''}]))};
     w.fetch=async (url, options) => { if (url instanceof Request) { options = { method: url.method, headers: Object.fromEntries(url.headers), body: await url.clone().text(), signal: url.signal }; url = new URL(url.url).pathname; } calls.push({url,options}); if (requestResponse) { const result = requestResponse(url, options); if (result) return result; } if (url.endsWith('/updates/status')) return Response.json({policy:{checkEnabled:true,autoUpdate:false},isAdmin:true,server:{currentVersion:'0.1.1'},capabilities:{canCheck:true,canStage:true}}); if (url.endsWith('/updates/policy')) return Response.json({policy:JSON.parse(options.body),isAdmin:true,server:{currentVersion:'0.1.1'},capabilities:{canCheck:true,canStage:true}}); return url.includes('fast-config') && fastConfigResponse ? fastConfigResponse() : Response.json(url.includes('fast-config') ? {ok:true,data:JSON.parse(options.body)} : url.endsWith('/config') && options?.method === 'POST' ? {...payload,providers:JSON.parse(options.body).providers} : url === '/api/settings/save' ? {result:'ok'} : payload); };
     if(early) w.__tavernSprintPlan=Promise.resolve(payload);
     w.__tavernSprintAssetCache=assetRuntime?{snapshot:()=>({active:true,sourceTracking:false}),...assetRuntime}:undefined;w.__tavernSprintEarly=earlyWork;
@@ -53,15 +66,21 @@ async function mount({ indexedDB, browserCache = false, frontendVersion = null, 
         }
     } } : {};
     if (legacyNative) { w.__native.saveSettings = () => w.__nativeSave(); w.__nativeSave = w.__native.tavernSprintSaveSettingsConfirmed.bind(null, new AbortController().signal); delete w.__native.tavernSprintSaveSettingsConfirmed; }
-    w.__testDeps={installDebugLog:()=>installDebugLog(w),...workbench,installChatProgressPreference:options=>installChatProgressPreference({...options,globals:w,i18n:localization}),installTheme:options=>workbench.installTheme({...options,globals:w}),installLayout:options=>workbench.installLayout({...options,globals:w}),installResourceProvenance:options=>installResourceProvenance({...options,globals:w}),getI18n:()=>localization,LANGUAGES,createCachePanel,createCdnPanel,createCacheManager:()=>({summary:async()=>({categories:[],entries:0,bytes:0}),dispose(){}}),createDiagnostics: options => createDiagnostics({...options,globals:w}),cacheCapability:(name,capability)=>cacheCapability(name,capability,w),createConnectionMonitor,assetCacheRequested,installAssetCache:options=>installAssetCache({...options,globals:w}),...features,...config,...runtime,...updates,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,captureCompanionOwnership:providers=>captureCompanionOwnership(providers,{globals:w}),reconcileToolkitOwnership:providers=>reconcileToolkitOwnership(providers,{globals:w}),settingsOwnershipTarget,installRuntime: options => runtime.installRuntime({...options,globals:w,document:w.document})};
+    let mountedCacheManager;
+    w.__testDeps={checkConsentAccount,invalidateExtensionSession,installDebugLog:()=>installDebugLog(w),...workbench,installChatProgressPreference:options=>installChatProgressPreference({...options,globals:w,i18n:localization}),installTheme:options=>workbench.installTheme({...options,globals:w}),installLayout:options=>workbench.installLayout({...options,globals:w}),installResourceProvenance:options=>installResourceProvenance({...options,globals:w}),getI18n:()=>localization,LANGUAGES,createCachePanel,createCdnPanel,createCacheManager:realCacheManager ? options => mountedCacheManager = createCacheManager(options) : ()=>({summary:async()=>({categories:[],entries:0,bytes:0}),dispose(){}}),createDiagnostics: options => createDiagnostics({...options,globals:w}),cacheCapability:(name,capability)=>cacheCapability(name,capability,w),createConnectionMonitor,assetCacheRequested,installAssetCache:options=>installAssetCache({...options,globals:w}),...features,...config,...runtime,...updates,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,captureCompanionOwnership:providers=>captureCompanionOwnership(providers,{globals:w}),reconcileToolkitOwnership:providers=>reconcileToolkitOwnership(providers,{globals:w}),settingsOwnershipTarget,installRuntime: options => runtime.installRuntime({...options,globals:w,document:w.document})};
     Object.assign(w.__testDeps,{installTransferPanel,transferPanelMarkup,createChatUploadOwnership,chatUploadCompanion,browserUploadEncodings});
     w.__registry={findExtension:()=>null,getExtensionManifest:()=>frontendVersion ? {version:frontendVersion} : null,extensionTypes:{'third-party/tavern-sprint':'local'}};
     let source=await fs.readFile(new URL('../frontend/index.js',import.meta.url),'utf8');
     source=source.replace(/^import .+;\n/gm,'').replace("await import('/scripts/extensions.js')",'globalThis.__registry').replace("await import('/script.js')", 'globalThis.__native').replaceAll('import.meta.url', '"http://localhost/scripts/extensions/third-party/tavern-sprint/frontend/index.js"');
-    await w.eval(`(async()=>{const {installDebugLog,installChatProgressPreference,compactStatus,createSectionNavigation,installTheme,installLayout,iconMarkup,installResourceProvenance,getI18n,LANGUAGES,createCachePanel,createCdnPanel,createCacheManager,createDiagnostics,statusTone,cacheCapability,createConnectionMonitor,assetCacheRequested,installAssetCache,ASSET_CACHE_FEATURES,FEATURES,defaultProviders,normalizeProviders,providerOptions,featureStatus,extensionUpdateTarget,createUpdateClient,waitForUpdateReadiness,detectCapabilities,installRuntime,installCompanionControls,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,reconcileToolkitOwnership,captureCompanionOwnership,settingsOwnershipTarget,installTransferPanel,transferPanelMarkup,createChatUploadOwnership,chatUploadCompanion,browserUploadEncodings}=globalThis.__testDeps;\n${source}\nawait languageInitialization;\n})()`);
-    return {w,calls,listeners,context,toasts,localization,runIdle:()=>idle.shift()?.(),dispose:()=>dom.window.close()};
+    await w.eval(`(async()=>{const {checkConsentAccount,invalidateExtensionSession,installDebugLog,installChatProgressPreference,compactStatus,createSectionNavigation,installTheme,installLayout,iconMarkup,installResourceProvenance,getI18n,LANGUAGES,createCachePanel,createCdnPanel,createCacheManager,createDiagnostics,statusTone,cacheCapability,createConnectionMonitor,assetCacheRequested,installAssetCache,ASSET_CACHE_FEATURES,FEATURES,defaultProviders,normalizeProviders,providerOptions,featureStatus,projectExtensionStatus,extensionUpdateTarget,createUpdateClient,waitForUpdateReadiness,detectCapabilities,installRuntime,installCompanionControls,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,reconcileToolkitOwnership,captureCompanionOwnership,settingsOwnershipTarget,installTransferPanel,transferPanelMarkup,createChatUploadOwnership,chatUploadCompanion,browserUploadEncodings}=globalThis.__testDeps;\n${source}\nawait languageInitialization;\n})()`);
+    return {w,calls,listeners,context,toasts,localization,get cacheManager(){return mountedCacheManager;},runIdle:()=>idle.shift()?.(),dispose:()=>{void mountedCacheManager?.dispose();dom.window.close();}};
 }
 const flush = () => new Promise(resolve=>setImmediate(resolve));
+function assertSaveAccountChanged(env) {
+    const expected = env.localization.t('用户身份已变化，请刷新页面后重试');
+    assert.deepEqual(env.toasts.at(-1), {type:'error', message:expected});
+    assert.equal(env.w.document.querySelector('.ts-feedback').textContent,expected);
+}
 
 const previewRelease = { id: 42, tag: 'v0.1.31-beta.1', version: '0.1.31-beta.1', channel: 'preview', commit: 'a'.repeat(40) };
 const stableRelease = { id: 41, tag: 'v0.1.30', version: '0.1.30', channel: 'stable', commit: 'b'.repeat(40) };
@@ -485,6 +504,164 @@ test('a successful HTTP response with different TavernSprint providers is not fu
     assert.equal(env.calls.filter(call => call.url === '/api/settings/save').length, 0);
 });
 
+test('extension status follows confirmed server handlers even if native settings subsequently fail to save', async t => {
+    let failNativeSave = false;
+    const env = await mount({ nativeSave() { if (failNativeSave) throw new Error('blocked native save'); } }); t.after(env.dispose);
+    const names = ['chatIndex','characterWorker','heavyTaskBudget','worldNames'];
+    const statuses = expected => {
+        const calls = env.calls.length;
+        for (const id of names) assert.deepEqual(env.w[Symbol.for('tavern-sprint.extension-status')](id), { id, supported:true, ...expected });
+        assert.equal(env.calls.length,calls);
+    };
+    const choose = provider => {
+        for (const id of names) env.w.document.querySelector('#ts-'+id).value = provider;
+        env.w.document.querySelector('.ts-save').click();
+    };
+    statuses({selected:'native',effective:'native',state:'inactive'});
+    choose('tavern'); await flush();
+    assert.equal(env.toasts.at(-1).type,'success');
+    statuses({selected:'tavern',effective:'tavern',state:'ready'});
+
+    failNativeSave = true;
+    env.w.document.querySelector('#ts-quickReplyLazy').value = 'tavern';
+    choose('native'); await flush();
+    assert.equal(env.toasts.at(-1).type,'error');
+    assert.match(env.toasts.at(-1).message,/部分服务器配置可能已保存，请在刷新前重试/);
+    assert.equal(env.w.document.querySelector('.ts-feedback').textContent,env.toasts.at(-1).message);
+    statuses({selected:'native',effective:'native',state:'inactive'});
+    assert.deepEqual(env.w[Symbol.for('tavern-sprint.extension-status')]('quickReplyLazy'), {
+        id:'quickReplyLazy',selected:'tavern',supported:true,effective:'native',state:'reload',
+    });
+});
+
+test('extension status distinguishes persisted onboarding choices from registered server handlers', async t => {
+    const env = await mount(); t.after(env.dispose);
+    env.w.__tavernSprintConsent = {scope:'account'};
+    const providers = {...features.defaultProviders(),chatIndex:'tavern',worldNames:'tavern'};
+    env.w.dispatchEvent(new env.w.CustomEvent('tavern-sprint:onboarding-saved',{detail:{scope:'account',providers}}));
+    const status = env.w[Symbol.for('tavern-sprint.extension-status')];
+    const calls = env.calls.length;
+    assert.deepEqual(status('chatIndex'),{id:'chatIndex',selected:'tavern',supported:true,effective:'native',state:'pending'});
+    assert.deepEqual(status('worldNames'),{id:'worldNames',selected:'tavern',supported:true,effective:'tavern',state:'ready'});
+    assert.equal(env.calls.length,calls);
+});
+
+test('existing inventory refresh confirms onboarding registrations but cannot replace a newer save', async t => {
+    const providers = {...features.defaultProviders(),chatIndex:'tavern'};
+    const capabilities = {chatIndex:{supported:true}};
+    let hold, release;
+    const env = await mount({
+        indexedDB:new IDBFactory(), privateData:{scope:'account'}, realCacheManager:true,
+        requestResponse(url,options) {
+            if (!url.endsWith('/config')) return;
+            if (options?.method === 'POST') return Response.json({
+                providers:JSON.parse(options.body).providers, capabilities, consent:{scope:'consent account',version:TERMS_VERSION},
+            });
+            const response = Response.json({privateData:{scope:'account'},providers,capabilities});
+            return hold ? new Promise(resolve=>{release = () => resolve(response);}) : response;
+        },
+    }); t.after(env.dispose);
+    const {w} = env;
+    w.__tavernSprintConsent = {scope:'consent account',version:TERMS_VERSION,accepted:true,deploymentAccepted:true,activation:{state:'active'}};
+    const api = installExtensionApi(w);
+    w.dispatchEvent(new w.CustomEvent('tavern-sprint:onboarding-saved',{detail:{scope:'consent account',providers}}));
+    assert.equal((await api.getStatus('chatIndex')).state,'pending');
+    w.document.querySelector('#ts-tab-cache').click();
+    await flush();
+    assert.deepEqual(await api.getStatus('chatIndex'),{id:'chatIndex',selected:'tavern',supported:true,effective:'tavern',state:'ready'});
+    w.document.querySelector('#ts-tab-performance').click();
+
+    hold = true;
+    const old = env.cacheManager.summary();
+    w.document.querySelector('#ts-chatIndex').value = 'native';
+    w.document.querySelector('.ts-save').click();
+    await flush();
+    assert.equal(env.toasts.at(-1).type,'success');
+    release();
+    await old;
+    assert.deepEqual(await api.getStatus('chatIndex'),{id:'chatIndex',selected:'native',supported:true,effective:'native',state:'inactive'});
+});
+
+test('different confirmed inventory or save scope blocks old resident reads and does not adopt providers', async t => {
+    for (const [method, proof] of [['GET','privateData'],['POST','privateData'],['GET','consent'],['POST','consent']]) {
+        const providers = {...features.defaultProviders(),chatIndex:'tavern'};
+        const env = await mount({
+            indexedDB:new IDBFactory(), privateData:{scope:'original'}, realCacheManager:true, language:proof === 'consent' ? 'en' : 'zh-CN',
+            requestResponse(url,options) {
+                if (url.endsWith('/config') && (options?.method || 'GET') === method) {
+                    const privateData = {scope:proof === 'privateData' ? 'different' : 'original'};
+                    const consent = proof === 'consent' ? {scope:'other consent',version:TERMS_VERSION} : undefined;
+                    return Response.json({privateData,consent,providers,capabilities:{chatIndex:{supported:true}}});
+                }
+            },
+        }); t.after(env.dispose);
+        const {w,context} = env;
+        w.__tavernSprintConsent = proof === 'consent'
+            ? {scope:'original consent',version:TERMS_VERSION,accepted:true,deploymentAccepted:true,activation:{state:'active'}}
+            : {};
+        context.getPresetManager = () => ({getCompletionPresetByName:()=>({name:'old preset'})});
+        const api = installExtensionApi(w);
+        assert.deepEqual(await api.readPreset('openai','old preset'),{name:'old preset'});
+        if (method === 'GET') w.document.querySelector('#ts-tab-cache').click();
+        else {
+            w.document.querySelector('#ts-chatIndex').value = 'tavern';
+            w.document.querySelector('.ts-save').click();
+        }
+        await flush();
+        if (method === 'POST') assertSaveAccountChanged(env);
+        assert.equal((await api.getStatus('chatIndex')).state,'unknown',method + ' ' + proof);
+        assert.equal(w[Symbol.for('tavern-sprint.extension-status')]('chatIndex').selected,'native');
+        await assert.rejects(api.readPreset('openai','old preset'),{code:'UNSUPPORTED'});
+        assert.equal(env.calls.filter(call=>call.url.endsWith('/config')).length,1);
+        assert.ok(!env.calls.some(call=>call.url === '/api/settings/save'));
+        const calls = env.calls.length;
+        w.document.querySelector('.ts-save').click();
+        await flush();
+        assert.equal(env.calls.length,calls, 'a retired page cannot retry a save');
+        assertSaveAccountChanged(env);
+    }
+});
+
+test('uncertain account transition asks to refresh without claiming a confirmed switch or making a save request', async t => {
+    const env = await mount(); t.after(env.dispose);
+    const {w} = env;
+    invalidateExtensionSession(w);
+    const calls = env.calls.length;
+    w.document.querySelector('.ts-save').click();
+    await flush();
+    const expected = env.localization.t('配置运行环境已关闭，请刷新后重试');
+    assert.deepEqual(env.toasts.at(-1),{type:'error',message:expected});
+    assert.equal(w.document.querySelector('.ts-feedback').textContent,expected);
+    assert.equal(env.calls.length,calls);
+});
+
+test('inventory confirming a different account aborts a concurrent configuration save before its writes', async t => {
+    let scope = 'original', finishStatus;
+    const env = await mount({
+        indexedDB:new IDBFactory(), privateData:{scope}, realCacheManager:true,
+        requestResponse(url,options) {
+            if (url.endsWith('/config') && options?.method !== 'POST') {
+                return Response.json({privateData:{scope},providers:features.defaultProviders(),capabilities:{}});
+            }
+            if (url.endsWith('/updates/status')) return new Promise(resolve => { finishStatus = resolve; });
+        },
+    }); t.after(env.dispose);
+    const {w} = env;
+    w.document.querySelector('#ts-tab-cache').click();
+    await flush();
+    w.document.querySelector('#ts-tab-performance').click();
+    w.document.querySelector('#ts-chatIndex').value = 'tavern';
+    w.document.querySelector('.ts-save').click();
+    await flush();
+    assert.equal(typeof finishStatus,'function');
+    scope = 'different';
+    await assert.rejects(env.cacheManager.summary(), /身份/);
+    finishStatus(Response.json(pairedStatus()));
+    await flush();
+    assert.equal(env.calls.filter(call=>call.options?.method === 'POST').length,0);
+    assertSaveAccountChanged(env);
+});
+
 test('frontend-only installations keep native saving and confirm separate requests on consecutive saves', async t => {
     const env = await mount({ early: false, legacyNative: true, requestResponse: (url, options) => url.endsWith('/config') && options?.method !== 'POST' ? new Response('', { status: 404 }) : undefined }); t.after(env.dispose);
     env.context.extensionSettings.otherUnsaved = { preserved: true };
@@ -544,6 +721,45 @@ test('update switches are separate and persist through a confirmed native save',
     assert.equal(env.w.document.querySelector('.ts-feedback').textContent,'策略已保存');
     assert.equal(env.w.document.querySelector('.ts-feedback').dataset.tone,'running');
     assert.ok(env.toasts.some(toast=>toast.type==='success'));
+});
+
+test('inventory confirming a different account aborts an in-flight policy save without native save or companion rollback', async t => {
+    let scope = 'original', releasePolicy;
+    const bridge = {installed:true,settingsAccelerationEnabled:true,lazyThemeLoadingEnabled:true};
+    const env = await mount({
+        indexedDB:new IDBFactory(), privateData:{scope}, realCacheManager:true, bridge,
+        requestResponse(url,options) {
+            if (url.endsWith('/config') && options?.method !== 'POST') {
+                return Response.json({privateData:{scope},providers:features.defaultProviders(),capabilities:{}});
+            }
+            if (url.endsWith('/updates/policy')) return new Promise(resolve => {
+                releasePolicy = () => resolve(Response.json({policy:JSON.parse(options.body)}));
+            });
+        },
+    }); t.after(env.dispose);
+    const {w} = env;
+    w.document.querySelector('#ts-tab-cache').click();
+    await flush();
+    w.document.querySelector('#ts-tab-maintenance').click();
+    await flush();
+    const check = w.document.querySelector('.ts-update-check-enabled');
+    check.checked = false;
+    check.dispatchEvent(new w.Event('change',{bubbles:true}));
+    w.document.querySelector('.ts-save').click();
+    await flush();
+    const policyRequest = env.calls.find(call=>call.url.endsWith('/updates/policy'));
+    assert.equal(policyRequest.options.signal.aborted,false);
+    assert.equal(bridge.settingsAccelerationEnabled,false);
+
+    scope = 'different';
+    await assert.rejects(env.cacheManager.summary(), /身份/);
+    releasePolicy();
+    await flush();
+    assert.equal(policyRequest.options.signal.aborted,true);
+    assertSaveAccountChanged(env);
+    assert.ok(!env.calls.some(call=>call.url === '/api/settings/save'));
+    assert.equal(bridge.settingsAccelerationEnabled,false);
+    assert.equal(bridge.lazyThemeLoadingEnabled,false);
 });
 
 test('update policy rejection keeps choices and cannot emit a successful settings toast', async t => {

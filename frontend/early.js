@@ -1,4 +1,4 @@
-import { hasCurrentConsent, suspendConsentWorker } from './consent.js';
+import { installExtensionApi, hasCurrentConsent, suspendConsentWorker } from './consent.js';
 import { ASSET_CACHE_FEATURES } from '../shared/features.js';
 import { installExtensionInitApi } from './extension-init-tasks.js';
 import { cacheCapability } from './cache-capabilities.js';
@@ -42,6 +42,7 @@ async function preloadLinks(urls, document, concurrency, style = false) {
 export const preloadModules = (urls, document, concurrency = 4) => preloadLinks(urls, document, concurrency);
 export const preloadStyles = (urls, document, concurrency = 2) => preloadLinks(urls, document, concurrency, true);
 export function startPreloading(document, fetchImpl = globalThis.fetch, { globals = globalThis, importModule = url => import(url) } = {}) {
+    installExtensionApi(globals);
     // Synchronous settings handlers retain native behavior until this page's plan is ready.
     globals.__tavernSprintConsentAccepted = false;
     globals.__tavernSprintActiveApiStatus = false;

@@ -112,6 +112,8 @@ https://github.com/SanQianQVQ/tavern-sprint
 
 ## 开发与贡献
 
+开发酒馆扩展时，可通过[统一接入 API](docs/compatibility.md#扩展开发者接入-tavernsprint)发现优化能力、查询当前处理方，或登记可延迟的任务。
+
 欢迎提交问题、修复和翻译。开发环境运行 `npm ci --ignore-scripts`、`npm test`；宿主集成测试与语言包说明见[开发与测试](docs/maintenance.md#开发与测试)。
 
 ## 许可证

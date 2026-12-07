@@ -110,3 +110,33 @@ test('failed startup releases a prepared future body while its disposed runtime 
  `;
  await promisify(execFile)(process.execPath,['--expose-gc','--input-type=module','-e',script]);
 });
+
+test('named extension reads leave declarations in place and return an independent body for resident edits', async t => {
+    t.after(api.disposePresetCatalog);
+    const client=source(), data={settings:'{}',tavernSprintLazyPresets:true};
+    const runtime=await api.activatePresetCatalog(data,{client});
+    const manager={getPresetList:()=>({presets:data.openai_settings,preset_names:data.openai_setting_names})};
+    const declaration=data.openai_settings[0];
+    assert.equal((await runtime.readNamedSnapshot(manager,'A')).name, 'A');
+    assert.equal(data.openai_settings[0],declaration);
+    assert.equal(await runtime.readNamedSnapshot(manager,'missing'),undefined);
+    assert.deepEqual(client.reads,[['openai','A.json']]);
+    await runtime.read(declaration,data.openai_settings);
+    data.openai_settings[0].temperature=0.8;
+    const body=await runtime.readNamedSnapshot(manager,'A');
+    assert.equal(body.temperature,0.8);
+    body.temperature=1;
+    assert.equal(data.openai_settings[0].temperature,0.8);
+});
+
+test('named snapshots and native hydration both reject non-object preset files', async t => {
+    t.after(api.disposePresetCatalog);
+    const client=source(), data={settings:'{}',tavernSprintLazyPresets:true};
+    const runtime=await api.activatePresetCatalog(data,{client});
+    const manager={getPresetList:()=>({presets:data.openai_settings,preset_names:data.openai_setting_names})};
+    for (const body of ['null','[]']) {
+        client.get = async () => ({body});
+        await assert.rejects(runtime.byName(manager,'A'), /预设正文不是有效对象/);
+        await assert.rejects(runtime.readNamedSnapshot(manager,'A'), /预设正文不是有效对象/);
+    }
+});

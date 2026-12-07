@@ -85,19 +85,43 @@ export async function activateQuickReplyCatalog({ client, QuickReplySet, QuickRe
         let done = false;
         return () => { if (done) return; done=true; state.pins--; state.used=++clock; if(state.deleted&&!state.pins){for(const qr of set.qrList){clearDom(qr);markUnloaded(qr);}states.delete(set);} evict(); };
     }
+    function decodeSet(set, response) {
+        check();
+        if (set.isDeleted) throw fail('集合已删除');
+        const body = migrateQuickReplySet(response.body);
+        if (body.name !== set.name || !Array.isArray(body.qrList)) throw fail('集合正文与目录不一致，请刷新');
+        return body;
+    }
+    function decodeEntry(props) {
+        const entry = QuickReply.from(props);
+        if (typeof entry.message !== 'string') throw fail('快速回复 message 必须是文本');
+        return entry;
+    }
+    async function readNamedSnapshot(name, signal) {
+        check();
+        const set = QuickReplySet.get(name);
+        if (!set) throw Object.assign(fail('集合不存在'), {status:404});
+        const state = stateOf(set);
+        if (!state || state.loaded) return JSON.parse(JSON.stringify(set));
+        const response = await client.get('quickreplies', state.id, {revision:state.revision, signal:AbortSignal.any([signal,controller.signal])});
+        const body = decodeSet(set, response);
+        if (state.loaded) return JSON.parse(JSON.stringify(set));
+        // Project through native serializers without installing or pinning bodies in the registry.
+        const snapshot = Object.create(set);
+        for (const key of fields) if (key !== 'scope' && Object.hasOwn(body,key)) snapshot[key] = body[key];
+        snapshot.qrList = body.qrList.map(decodeEntry);
+        return JSON.parse(JSON.stringify(snapshot));
+    }
     async function hydrate(set) {
         check(); const state = stateOf(set);
         if (!state || state.loaded) return set;
         if (!state.loading) state.loading = (async()=>{
             const response = await client.get('quickreplies', state.id, { revision:state.revision, signal:controller.signal });
-            check(); if (set.isDeleted) throw fail('集合已删除');
-            const body = migrateQuickReplySet(response.body);
-            if (body.name !== set.name || !Array.isArray(body.qrList)) throw fail('集合正文与目录不一致，请刷新');
+            const body = decodeSet(set,response);
             // Stage every entry before touching live identities. Native permits duplicate IDs;
             // match their occurrences in order rather than collapsing them into one object.
             const staged=body.qrList.map(props=>{
-                const fresh=QuickReply.from(props);
-                if(typeof fresh.message!=='string')throw fail('快速回复 message 必须是文本');
+                const fresh=decodeEntry(props);
                 return {fresh,data:QuickReply.prototype.toJSON.call(fresh)};
             });
             const existing=new Map();
@@ -361,7 +385,7 @@ export async function activateQuickReplyCatalog({ client, QuickReplySet, QuickRe
             return menu;
         }catch(error){release();onError(error);throw error;}
     }
-    const runtime={check,syncColor,changeColor,clearColor,withSet,withQr,preview,openContext,owner,
+    const runtime={check,readNamedSnapshot,syncColor,changeColor,clearColor,withSet,withQr,preview,openContext,owner,
         snapshot(){const values=[...states.values()];return {sets:values.length,loadedSets:values.filter(x=>x.loaded).length,bodyBytes:values.reduce((n,s)=>n+(s.loaded?s.set.qrList.reduce((size,qr)=>size+bodyBytes(qr),0):0),0),pinnedSets:values.filter(x=>x.pins).length,dirtySets:values.filter(x=>x.dirty).length};},
         dispose(){if(closed)return;closed=true;controller.abort();for(const abort of executions.keys())abort?.abort('Account changed or page left',true);for(const token of selection.values())token.release?.();selection.clear();for(const release of hovers.values())release();hovers.clear();for(const menu of menus)menu.hide();for(const clean of cleanup)clean();for(const set of states.keys())for(const qr of set.qrList){qr.abortController?.abort?.();qr.editorPopup?.completeCancelled?.();}},
     };

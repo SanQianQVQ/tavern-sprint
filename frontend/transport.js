@@ -323,6 +323,10 @@ export function createTransport({ fetch: originalFetch, origin, enabled = {}, me
         fetch,
         confirmSettingsSave,
         configureUploadCompression,
+        uploadHandlers: () => ({
+            chat:active && !identityChanging && upload.owns('/api/chats/save'),
+            settings:active && !identityChanging && upload.owns('/api/settings/save'),
+        }),
         snapshot: () => ({ pendingSaves: saves.length + Number(runningSave), inflightReads: reads.size, prefetchedReads: prefetched.size, identityChanging }),
         dispose() {
             if (disposed) return disposed;

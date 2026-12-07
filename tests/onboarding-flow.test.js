@@ -49,7 +49,7 @@ function setup(t, {offered=false, claimed=true, library=false}={}) {
             },
         });
     };
-    return {open, state, status, apply: (selected=[]) => handlers.onApply(selected)};
+    return {globals, open, state, status, apply: (selected=[]) => handlers.onApply(selected)};
 }
 
 test('an account that was already offered, or lost the cross-tab claim, never shows the dialog', async t => {
@@ -106,4 +106,23 @@ test('failed onboarding restores the selected BaiBaoKu settings on disk and in t
     assert.equal(state.fastConfig.lazyThemeLoadingEnabled,false);
     assert.equal(state.fastConfig.characterListAccelerationEnabled,true);
     assert.equal(status.providers.settingsStreaming,'native');
+});
+
+test('onboarding identity evidence retires the session without restoring the previous account into its replacement', async t => {
+    for (const phase of ['get','claim','apply-code','apply-scope','missing']) await t.test(phase,async t=>{
+        const {globals,open,apply,state}=setup(t,{library:true});
+        const original=globals.fetch;
+        globals.fetch=async (url,init)=>{
+            if (phase==='get' && url.endsWith('/onboarding')) return Response.json({scope:'bob'});
+            if (phase==='claim' && url.endsWith('/claim') || phase==='apply-code' && url.endsWith('/apply')) return Response.json({code:'ONBOARDING_SCOPE_CHANGED'},{status:409});
+            if (url.endsWith('/apply')) return Response.json(phase==='missing' ? {} : {scope:'bob'});
+            return original(url,init);
+        };
+        const run=async()=>{await open();if (state.shown) await apply(['settings']);};
+        if (phase==='missing') await assert.rejects(run(),/无法保存/);
+        else await assert.rejects(run(),error=>error.code==='ONBOARDING_SCOPE_CHANGED' && /账号已变化/.test(error.message));
+        assert.equal(Boolean(globals[Symbol.for('tavern-sprint.extension-session')]?.signal.aborted),phase!=='missing');
+        const writes=state.requests.filter(r=>r.endpoint==='fast-config'&&r.body);
+        assert.equal(writes.length,phase==='missing' ? 2 : phase.startsWith('apply') ? 1 : 0);
+    });
 });
