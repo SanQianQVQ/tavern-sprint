@@ -124,25 +124,44 @@ panel.innerHTML = `<div class="inline-drawer"><div class="inline-drawer-toggle i
     <p class="ts-note">启用聊天历史分批加载后生效。即时切换，仅保存在当前浏览器。</p><p class="ts-note ts-chat-progress-feedback" role="status"></p>
     </section><section class="ts-updates">
       <div class="ts-page-head"><h3 tabindex="-1">版本与更新</h3><button type="button" class="menu_button ts-check-update">检查更新</button></div>
-      <div class="ts-running-channel" hidden><span>正在运行</span><strong class="ts-running-channel-name"></strong></div>
-      <div class="ts-update-summary"><div data-component="frontend"><strong class="ts-component-name">${iconMarkup('frontend')}<span>前端</span></strong><bdi class="ts-maintenance-frontend-version"></bdi><span class="ts-maintenance-frontend-state" role="status"></span></div><div data-component="server"><strong class="ts-component-name">${iconMarkup('server')}<span>服务端</span></strong><bdi class="ts-maintenance-server-version"></bdi><span class="ts-maintenance-server-state" role="status"></span></div></div>
+      <div class="ts-update-summary">
+        <div class="ts-running-channel" hidden><span>正在运行</span><strong class="ts-running-channel-name"></strong></div>
+        <div data-component="frontend"><strong class="ts-component-name">${iconMarkup('frontend')}<span>前端</span></strong><bdi class="ts-maintenance-frontend-version"></bdi><span class="ts-maintenance-frontend-state" role="status"></span></div>
+        <div data-component="server"><strong class="ts-component-name">${iconMarkup('server')}<span>服务端</span></strong><bdi class="ts-maintenance-server-version"></bdi><span class="ts-maintenance-server-state" role="status"></span></div>
+      </div>
       <div class="ts-pair-updates" hidden>
-        <div class="ts-pair-selection"><label for="ts-update-channel">更新通道</label><select id="ts-update-channel" class="text_pole" aria-describedby="ts-update-channel-impact"><option value="stable">正式版</option><option value="preview">测试版</option></select></div>
+        <div class="ts-pair-selection"><h4 id="ts-update-channel-title">更新通道</h4>
+          <fieldset id="ts-update-channel" aria-labelledby="ts-update-channel-title" aria-describedby="ts-update-channel-impact">
+            <label><input name="ts-update-channel" type="radio" value="stable" checked><span>正式版</span></label>
+            <label><input name="ts-update-channel" type="radio" value="preview"><span>测试版</span></label>
+          </fieldset>
+        </div>
         <p class="ts-note" id="ts-update-channel-impact"></p>
-        <div class="ts-pair-target"><div><div class="ts-pair-target-title" role="status"><strong class="ts-pair-target-name"></strong><bdi class="ts-pair-target-version" hidden></bdi></div><p class="ts-note ts-pair-target-note"></p></div><button type="button" class="menu_button ts-pair-primary ts-pair-install" aria-controls="ts-pair-confirm" hidden></button></div>
-        <section id="ts-pair-confirm" class="ts-pair-confirm" aria-labelledby="ts-pair-confirm-title" hidden>
-          <strong id="ts-pair-confirm-title"></strong><p class="ts-note">前端和服务端将一起准备并在下次重启时安装。这会影响此酒馆部署。</p>
-          <div class="ts-update-actions"><button type="button" class="menu_button ts-pair-dismiss">取消</button><button type="button" class="menu_button ts-pair-primary ts-pair-prepare">确认并准备</button></div>
-        </section>
-        <div class="ts-pair-status" hidden><div role="status"><strong class="ts-pair-status-title"></strong><p class="ts-note ts-pair-status-note"></p></div><button type="button" class="menu_button ts-pair-cancel" hidden>取消暂存</button></div>
+        <div class="ts-pair-slot">
+          <div class="ts-pair-target">
+            <div class="ts-pair-target-copy" role="status">
+              <strong class="ts-pair-target-name" id="ts-pair-target-name"></strong>
+              <div class="ts-pair-release" hidden><strong class="ts-pair-target-channel"></strong><bdi class="ts-pair-target-version"></bdi></div>
+            </div>
+            <button type="button" class="menu_button ts-pair-primary ts-pair-install" aria-controls="ts-pair-confirm" hidden></button>
+            <button type="button" class="menu_button ts-pair-cancel" hidden>取消暂存</button>
+          </div>
+          <p class="ts-note ts-pair-target-note"></p>
+          <section id="ts-pair-confirm" class="ts-pair-confirm" aria-labelledby="ts-pair-target-name" hidden>
+            <p class="ts-note">前端和服务端将一起准备并在下次重启时安装。这会影响此酒馆部署。</p>
+            <div class="ts-update-actions"><button type="button" class="menu_button ts-pair-dismiss">取消</button><button type="button" class="menu_button ts-pair-primary ts-pair-prepare">确认并暂存</button></div>
+          </section>
+          <ol class="ts-pair-restart" hidden><li>保存聊天</li><li>重启酒馆</li><li>刷新页面</li></ol>
+          <p class="ts-note ts-pair-status" role="status" hidden></p>
+        </div>
       </div>
       <p class="ts-update-status" role="status" aria-live="polite">尚未检查远端</p>
       <div class="ts-update-operation"><div><h4>更新前端</h4><p class="ts-note">下载后刷新页面生效。</p><p class="ts-note ts-frontend-update-reason" hidden></p></div><button type="button" class="menu_button ts-install-update">更新前端</button></div>
       <div class="ts-update-operation"><div><h4>准备服务端更新</h4><p class="ts-note">准备完成后，重启酒馆安装。</p><p class="ts-note ts-server-update-reason" hidden></p></div><button type="button" class="menu_button ts-stage-update">准备服务端更新</button></div>
-      <section class="ts-update-policy"><h4>自动更新</h4><div class="ts-update-policy-controls">
+      <section class="ts-update-policy"><div class="ts-update-policy-line"><h4>自动更新</h4><div class="ts-update-policy-controls">
       <label class="checkbox_label"><input type="checkbox" class="ts-update-check-enabled">自动检测更新</label>
       <label class="checkbox_label"><input type="checkbox" class="ts-update-auto-enabled"><span class="ts-update-auto-label"></span></label>
-      </div><p class="ts-note">不会自动刷新页面或重启酒馆；关闭检测时也会关闭自动下载。</p></section>
+      </div></div><p class="ts-note">不会自动刷新页面或重启酒馆；关闭检测时也会关闭自动下载。</p></section>
 
     </section></section>
     <section id="ts-panel-runtime" role="tabpanel" aria-labelledby="ts-tab-runtime" hidden></section>
@@ -612,7 +631,11 @@ let frontendUpdateState = 'unchecked';
 let frontendDownloaded = false;
 let serverUpdateFailed = false;
 let requestedChannel, checkedPair, reviewedPair, pairFeedback;
-const channelSelect = panel.querySelector('#ts-update-channel');
+const channelChoices = panel.querySelector('#ts-update-channel');
+const channelInputs = [...channelChoices.querySelectorAll('input')];
+function showUpdateChannel(channel) {
+    for (const input of channelInputs) input.checked = input.value === channel;
+}
 const checkToggle = panel.querySelector('.ts-update-check-enabled');
 const autoToggle = panel.querySelector('.ts-update-auto-enabled');
 const pairPanel = panel.querySelector('.ts-pair-updates');
@@ -651,46 +674,53 @@ function syncPairedUpdates(unavailable) {
     const runningName = running.querySelector('.ts-running-channel-name');
     runningName.dataset.channel = paired.channel;
     i18n.bindText(runningName, () => channelName(paired.channel));
-    channelSelect.value = channel;
-    channelSelect.disabled = unavailable || staged || !updateServer.isAdmin || !updateTarget;
+    showUpdateChannel(channel);
+    channelChoices.disabled = unavailable || staged || !updateServer.isAdmin || !updateTarget;
     i18n.bindText(pairPanel.querySelector('#ts-update-channel-impact'), () => !updateServer.isAdmin
         ? t('只有管理员可以更改更新通道和策略。')
-        : channel === 'preview' ? t('测试版仅手动安装。切换会影响整个酒馆部署。') : t('默认只检查正式版更新。'));
+        : staged ? t('取消暂存后可切换通道。')
+            : channel === 'preview' ? t('测试版仅手动安装。切换会影响整个酒馆部署。') : t('默认只检查正式版更新。'));
 
-    const targetName = pairPanel.querySelector('.ts-pair-target-name');
-    const targetVersion = pairPanel.querySelector('.ts-pair-target-version');
-    i18n.bindText(targetName, () => staged ? t('已暂存目标版本')
-        : checked?.current ? t`已是最新${channelName(channel)}`
-            : release ? t`可安装${channelName(channel)}`
-                : checked ? t('没有可安装的版本') : t('尚未检查远端'));
-    targetVersion.hidden = !release || (!staged && checked?.current === true);
-    targetVersion.textContent = release?.version || '';
-    i18n.bindText(pairPanel.querySelector('.ts-pair-target-note'), () => !updateTarget
-        ? t('无法确认前端安装目录，请通过酒馆扩展管理器检查更新')
-        : !staged && updateServer.isAdmin && updateServer.capabilities?.canPair !== true
-            ? t(updateServer.capabilities?.canPairReason || '当前部署无法准备前后端更新')
-            : canInstall && returning ? t('前端和服务端一起返回正式版。') : '');
-    installPairButton.hidden = !canInstall || Boolean(reviewedPair);
+    const reviewing = Boolean(reviewedPair && canInstall);
+    const feedback = pairFeedback || (paired.state === 'failed'
+        ? { tone: 'error', title: '更新失败，前后端已恢复', note: paired.message }
+        : paired.message ? { tone: 'running', title: '前后端更新已安装', note: paired.message } : null);
+    const operation = pairFeedback?.tone === 'error' || pairFeedback?.tone === 'processing' ? pairFeedback : null;
+    const primary = !staged && (operation || (!release && !checked?.current && feedback));
+    const slot = pairPanel.querySelector('.ts-pair-slot');
+    slot.dataset.pairState = staged ? 'staged' : primary?.tone || (checked?.current ? 'current' : '');
+    i18n.bindText(slot.querySelector('.ts-pair-target-name'), () => {
+        if (staged) return t('待重启');
+        if (primary) return t(primary.title);
+        if (reviewing) return t(returning ? '返回正式版' : '确认更新前后端');
+        if (checked?.current) return t`已是最新${channelName(channel)}`;
+        if (release) return t(returning ? '返回正式版' : '可安装版本');
+        return t(checked ? '没有可安装的版本' : '尚未检查远端');
+    });
+    slot.querySelector('.ts-pair-release').hidden = !release || Boolean(primary) || (!staged && checked?.current === true);
+    i18n.bindText(slot.querySelector('.ts-pair-target-channel'), () => release ? channelName(release.channel) : '');
+    slot.querySelector('.ts-pair-target-version').textContent = release?.version || '';
+    i18n.bindText(slot.querySelector('.ts-pair-target-note'), () => {
+        if (operation) return t(operation.note || '');
+        if (staged) return '';
+        if (!updateTarget) return t('无法确认前端安装目录，请通过酒馆扩展管理器检查更新');
+        if (updateServer.isAdmin && updateServer.capabilities?.canPair !== true) {
+            return t(updateServer.capabilities?.canPairReason || '当前部署无法准备前后端更新');
+        }
+        return primary?.note ? t(primary.note) : '';
+    });
+    installPairButton.hidden = !canInstall || reviewing || Boolean(operation);
     installPairButton.disabled = unavailable;
     i18n.bindText(installPairButton, () => t(returning ? '返回正式版' : '更新前后端'));
-    pairPanel.querySelector('.ts-pair-confirm').hidden = !reviewedPair || !canInstall;
-    i18n.bindText(pairPanel.querySelector('#ts-pair-confirm-title'), () => {
-        if (!reviewedPair) return '';
-        const version = `\u2066${reviewedPair.version}\u2069`;
-        if (returning) return t`返回正式版 ${version}`;
-        return t`确认安装${channelName(channel)} ${version}`;
-    });
-    preparePairButton.disabled = pairPanel.querySelector('.ts-pair-dismiss').disabled = unavailable;
+    slot.querySelector('.ts-pair-confirm').hidden = !reviewing || Boolean(operation);
+    preparePairButton.disabled = slot.querySelector('.ts-pair-dismiss').disabled = unavailable;
+    slot.querySelector('.ts-pair-restart').hidden = !staged;
 
-    const status = pairPanel.querySelector('.ts-pair-status');
-    const feedback = pairFeedback?.tone === 'error' || pairFeedback?.tone === 'processing' ? pairFeedback
-        : staged ? { tone: 'warning', title: '前后端已暂存', note: '正在运行的版本没有改变。保存聊天，按原方式重启酒馆，再刷新页面。' }
-        : pairFeedback || (paired.state === 'failed' ? { tone: 'error', title: '更新失败，前后端已恢复', note: paired.message }
-            : paired.message ? { tone: 'running', title: '前后端更新已安装', note: paired.message } : null);
-    status.hidden = !feedback;
-    status.dataset.statusTone = feedback?.tone || '';
-    i18n.bindText(status.querySelector('.ts-pair-status-title'), () => t(feedback?.title));
-    i18n.bindText(status.querySelector('.ts-pair-status-note'), () => t(feedback?.note));
+    const status = slot.querySelector('.ts-pair-status');
+    const secondary = feedback && !primary && (staged ? operation : feedback);
+    status.hidden = !secondary;
+    status.dataset.statusTone = secondary?.tone || '';
+    i18n.bindText(status, () => secondary ? [t(secondary.title), secondary === operation ? '' : t(secondary.note || '')].filter(Boolean).join(' · ') : '');
     cancelPairButton.hidden = !staged || !updateServer.isAdmin;
     cancelPairButton.disabled = unavailable;
 }
@@ -720,6 +750,7 @@ function syncUpdateButtons() {
     const frontend = updateServer?.capabilities?.frontend;
     const canCheckFrontend = Boolean(updateTarget) && frontend?.canCheck !== false;
     const canCheckServer = !updateServer || updateServer.capabilities?.canCheck === true;
+    panel.querySelector('.ts-updates').toggleAttribute('data-paired', Boolean(paired));
     panel.querySelector('.ts-check-update').disabled = unavailable || (paired ? !pairCheckAllowed() : !canCheckFrontend && !canCheckServer);
     panel.querySelector('.ts-install-update').disabled = Boolean(paired) || unavailable || !canCheckFrontend || frontend?.canUpdate === false;
     panel.querySelector('.ts-stage-update').disabled = Boolean(paired) || unavailable || Boolean(updateServer && !updateServer.capabilities?.canStage);
@@ -821,13 +852,17 @@ async function checkSelectedPair() {
         await readUpdateStatus();
     }
     checkedPair = checked;
-    pairFeedback = checked.candidate && !checked.current
-        ? { tone: 'running', title: '检查完成', note: '已核对目标版本，尚未安装。' } : undefined;
+    pairFeedback = undefined;
 }
-channelSelect.addEventListener('change', () => {
-    if (channelSelect.disabled) { if (updateServer?.paired) channelSelect.value = selectedChannel(); return; }
-    requestedChannel = channelSelect.value;
-    void updateAction(checkSelectedPair);
+channelChoices.addEventListener('change', event => {
+    if (!updateServer?.paired) return;
+    if (channelChoices.disabled) { showUpdateChannel(selectedChannel()); return; }
+    requestedChannel = event.target.value;
+    void updateAction(checkSelectedPair).then(() => {
+        if (document.activeElement === document.body && !channelChoices.disabled) {
+            channelInputs.find(input => input.checked)?.focus();
+        }
+    });
 });
 installPairButton.addEventListener('click', () => {
     if (updateBusy || saving) return;
@@ -869,7 +904,7 @@ cancelPairButton.addEventListener('click', () => {
         requestedChannel = reviewedPair = undefined;
         checkedPair = null;
         pairFeedback = { tone: 'running', title: '已取消暂存', note: '前端和服务端继续运行原版本。' };
-    }).then(() => (channelSelect.disabled ? cancelPairButton : channelSelect).focus());
+    }).then(() => (channelChoices.disabled ? cancelPairButton : channelInputs.find(input => input.checked))?.focus());
 });
 panel.querySelector('.ts-check-update').addEventListener('click', () => void updateAction(async () => {
     const state = !updateServer || updateServer.paired ? await readUpdateStatus() : updateServer;

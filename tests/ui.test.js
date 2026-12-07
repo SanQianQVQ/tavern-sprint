@@ -73,6 +73,13 @@ function pairedStatus({ channel = 'stable', release = null, pending, message, ad
     };
 }
 
+function selectUpdateChannel(document, value) {
+    const input = document.querySelector(`#ts-update-channel input[value="${value}"]`);
+    input.checked = true;
+    input.dispatchEvent(new document.defaultView.Event('change', { bubbles: true }));
+}
+const currentUpdateChannel = document => document.querySelector('#ts-update-channel input:checked')?.value;
+
 test('paired maintenance reviews and prepares the preview, then cancels without changing either installed version', async t => {
     let pending;
     const env = await mount({ frontendVersion: '0.1.28', serverVersion: '0.1.27', requestResponse(url) {
@@ -85,30 +92,37 @@ test('paired maintenance reviews and prepares the preview, then cancels without 
     const read = selector => env.w.document.querySelector(selector);
     read('#ts-tab-maintenance').click(); await flush();
     const channel = read('#ts-update-channel');
-    assert.equal(channel.value, 'stable');
+    assert.equal(currentUpdateChannel(env.w.document), 'stable');
     assert.equal(read('.ts-install-update').disabled, true);
     assert.equal(read('.ts-stage-update').disabled, true);
-    channel.value = 'preview'; channel.dispatchEvent(new env.w.Event('change')); await flush();
+    selectUpdateChannel(env.w.document, 'preview'); await flush();
     assert.equal(read('.ts-pair-target-version').textContent, previewRelease.version);
     assert.equal(read('.ts-pair-install').textContent, '更新前后端');
     read('.ts-pair-install').click();
     assert.equal(read('.ts-pair-confirm').hidden, false);
-    assert.match(read('.ts-pair-confirm').textContent, /0\.1\.31-beta\.1/);
+    assert.equal(read('.ts-pair-target-version').textContent, previewRelease.version);
     assert.equal(env.w.document.activeElement, read('.ts-pair-prepare'));
     assert.equal(env.calls.some(call => call.url.endsWith('/pair/prepare')), false);
     read('.ts-pair-prepare').click(); await flush();
     assert.equal(read('.ts-maintenance-frontend-version').textContent, '0.1.28');
     assert.equal(read('.ts-maintenance-server-version').textContent, '0.1.27');
     assert.equal(read('.ts-running-channel-name').textContent, '正式版');
-    assert.match(read('.ts-pair-status').textContent, /原方式重启酒馆，再刷新/);
+    const slot = read('.ts-pair-slot');
+    assert.equal(slot.dataset.pairState, 'staged');
+    assert.equal(slot.querySelector('.ts-pair-target-name').textContent, '待重启');
+    assert.equal(slot.querySelector('.ts-pair-target-version').textContent, previewRelease.version);
+    assert.deepEqual([...slot.querySelectorAll('.ts-pair-restart li')].map(node => node.textContent), ['保存聊天', '重启酒馆', '刷新页面']);
+    assert.equal(slot.querySelector('.ts-pair-restart').hidden, false);
+    assert.equal(read('.ts-update-check-enabled').disabled, true);
     assert.equal(channel.disabled, true);
     assert.equal(read('.ts-pair-cancel').hidden, false);
     const prepare = env.calls.find(call => call.url.endsWith('/pair/prepare'));
     assert.deepEqual(JSON.parse(prepare.options.body), { extensionName: 'tavern-sprint', global: false, channel: 'preview', releaseId: previewRelease.id, commit: previewRelease.commit });
     read('.ts-pair-cancel').click(); await flush();
-    assert.equal(channel.value, 'stable');
+    assert.equal(currentUpdateChannel(env.w.document), 'stable');
     assert.equal(read('.ts-pair-cancel').hidden, true);
-    assert.match(read('.ts-pair-status').textContent, /已取消暂存/);
+    assert.equal(read('.ts-pair-target-name').textContent, '已取消暂存');
+    assert.equal(read('.ts-pair-restart').hidden, true);
     assert.equal(read('.ts-pair-install').hidden, true);
     assert.equal(env.calls.some(call => /\/(frontend\/update|updates\/stage)$/.test(call.url)), false);
 });
@@ -121,15 +135,15 @@ test('a non-admin can view the actual pair without changing channels or update p
     const read = selector => env.w.document.querySelector(selector);
     read('#ts-tab-maintenance').click(); await flush();
     const channel = read('#ts-update-channel');
-    assert.equal(channel.value, 'preview');
+    assert.equal(currentUpdateChannel(env.w.document), 'preview');
     assert.equal(read('.ts-running-channel-name').textContent, '测试版');
     assert.equal(channel.disabled, true);
     assert.equal(read('.ts-pair-install').hidden, true);
     assert.equal(read('.ts-update-check-enabled').disabled, true);
     assert.equal(read('.ts-check-update').disabled, true);
-    channel.value = 'stable'; channel.dispatchEvent(new env.w.Event('change'));
+    selectUpdateChannel(env.w.document, 'stable');
     read('.ts-check-update').click(); await flush();
-    assert.equal(channel.value, 'preview');
+    assert.equal(currentUpdateChannel(env.w.document), 'preview');
     assert.equal(env.calls.some(call => call.url.includes('/pair/')), false);
 });
 
@@ -146,12 +160,12 @@ test('a restored preview shows its active versions and can retry returning to st
     t.after(env.dispose);
     const read = selector => env.w.document.querySelector(selector);
     read('#ts-tab-maintenance').click(); await flush();
-    assert.match(read('.ts-pair-status').textContent, /previous versions.*Release install failed/);
+    assert.match(read('.ts-pair-slot').textContent, /previous versions[\s\S]*Release install failed/);
     const channel = read('#ts-update-channel');
-    channel.value = 'stable'; channel.dispatchEvent(new env.w.Event('change')); await flush();
+    selectUpdateChannel(env.w.document, 'stable'); await flush();
     assert.equal(read('.ts-pair-install').textContent, 'Return to stable');
     read('.ts-pair-install').click(); read('.ts-pair-prepare').click(); await flush();
-    assert.match(read('.ts-pair-status').textContent, /Release not available/);
+    assert.match(read('.ts-pair-target-note').textContent, /Release not available/);
     read('.ts-check-update').click(); await flush();
     read('.ts-pair-install').click(); read('.ts-pair-prepare').click(); await flush();
     assert.equal(prepareAttempts, 2);
@@ -173,9 +187,8 @@ test('checking a manually restored stable pair clears the old preview channel wi
     t.after(env.dispose);
     const read = selector => env.w.document.querySelector(selector);
     read('#ts-tab-maintenance').click(); await flush();
-    const channel = read('#ts-update-channel');
-    assert.equal(channel.value, 'preview');
-    channel.value = 'stable'; channel.dispatchEvent(new env.w.Event('change')); await flush();
+    assert.equal(currentUpdateChannel(env.w.document), 'preview');
+    selectUpdateChannel(env.w.document, 'stable'); await flush();
     assert.equal(read('.ts-running-channel-name').textContent, '正式版');
     assert.equal(read('.ts-pair-target-name').textContent, '已是最新正式版');
     assert.equal(read('.ts-pair-status').hidden, true);
