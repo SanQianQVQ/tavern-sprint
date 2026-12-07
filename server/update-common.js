@@ -5,6 +5,9 @@ import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 
 export const UPDATE_ORIGIN = 'https://github.com/SanQianQVQ/tavern-sprint.git';
+export const PAIR_PENDING = 'pending-pair.json';
+export const PAIR_STATE = 'pair-state.json';
+export const PAIR_JOURNAL = 'pair-transaction.json';
 const officialOrigin=url=>/^https:\/\/github\.com\/sanqianqvq\/tavern-sprint(?:\.git)?\/?$/i.test(url);
 export const runCommand = promisify(execFile);
 export const updateDirectory = root => path.join(root,'.tavern-sprint-updates');

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { IDBFactory } from 'fake-indexeddb';
 import { installPrivateDataCache } from '../frontend/private-data.js';
+import { createCacheManager } from '../frontend/cache-manager.js';
 import { createPrivateStore } from '../frontend/private-store.js';
 import { createPrivateDataService, privateDataScope } from '../server/private-data.js';
 import { installPrivateDataPatch } from '../server/private-data-patch.js';
@@ -26,6 +27,7 @@ async function environment(t) {
         const pathname = new URL(url, 'https://tavern.test').pathname;
         const body = options.body ? JSON.parse(options.body) : input instanceof Request ? await input.clone().json() : {};
         calls.push({ pathname, body }); await before(pathname, body, options.signal);
+        if (pathname === '/api/plugins/tavern-sprint/config') return Response.json({ privateData: { scope: await privateDataScope(user) } });
         if (pathname === '/api/users/logout' || pathname === '/api/users/login') return Response.json({ ok: true });
         if (pathname === '/api/worldinfo/delete') {
             await fs.rm(path.join(user.directories.worlds, `${body.name}.json`));
@@ -55,6 +57,40 @@ async function environment(t) {
     return { root, user, scope, indexedDB, calls, notices, install, service, before: fn => { before = fn; }, after: fn => { after = fn; }, write: (name, data) => fs.writeFile(path.join(user.directories.worlds, `${name}.json`), JSON.stringify(data)) };
 }
 const read = (globals, name, signal) => globals.fetch('/api/worldinfo/get', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }), signal });
+
+test('atomic settings saves do not change the account scope when birthtime falls back to ctime', async t => {
+    const stat = fs.stat;
+    t.mock.method(fs, 'stat', async (file, options) => {
+        const result = await stat(file, options);
+        if (options?.bigint && result.isDirectory()) result.birthtimeNs = result.ctimeNs;
+        return result;
+    });
+    const env = await environment(t), { globals, runtime } = env.install();
+    const management = createCacheManager({ globals });
+    t.after(() => management.dispose());
+    await env.write('world', { entries: { value: 'current lore' } });
+    await fs.writeFile(path.join(env.user.directories.openAI_Settings, 'default.json'), '{"prompt":"current preset"}');
+    const readPreset = () => globals.fetch('/api/plugins/tavern-sprint/catalog/entities/openai/get', {
+        method: 'POST', body: JSON.stringify({ id: 'default.json' }),
+    });
+    assert.equal((await (await readPreset()).json()).body, '{"prompt":"current preset"}');
+    await runtime.stats();
+
+    const settings = path.join(env.root, 'settings.json');
+    await fs.writeFile(`${settings}.tmp`, '{}');
+    await fs.rename(`${settings}.tmp`, settings);
+
+    assert.deepEqual((await management.list({ categoryId: 'worlds' })).items, []);
+    const world = await (await read(globals, 'world')).json();
+    assert.equal(world.entries.value, 'current lore');
+    await runtime.stats();
+    assert.deepEqual((await management.list({ categoryId: 'worlds' })).items.map(item => item.label), ['world']);
+    const cache = new Map([['world', world]]);
+    await runtime.beforeWorldPhase(cache, {});
+    assert.equal(cache.get('world'), world);
+    assert.equal((await (await readPreset()).json()).body, '{"prompt":"current preset"}');
+    assert.equal(runtime.snapshot().persistentHits, 1);
+});
 
 test('8 MiB world refresh hits persistent storage with a bodyless revision response and detects external changes', async t => {
     const env = await environment(t), content = 'large world '.repeat(720000);
@@ -279,13 +315,24 @@ test('manual refresh verifies and writes new private bytes but leaves unsaved wo
     assert.equal(JSON.parse((await management.get(env.scope, 'world:a')).text).entries.value, 'new'); await management.close();
 });
 
-test('management refresh cannot certify an older resident world as the freshly downloaded revision', async t => {
+test('management refresh invalidates a resident world even when filesystem metadata has not changed', async t => {
     const env = await environment(t), { globals, runtime } = env.install(); await env.write('a', { entries: { value: 'old' } });
+    // An in-place, same-size write can share a filesystem timestamp with the original.
+    env.after((pathname, body, result) => {
+        if (pathname.endsWith('/world') && result.revision) {
+            result.revision = 'same-stamp';
+            result.unchanged = body.cachedRevision === result.revision;
+        }
+        if (pathname.endsWith('/versions')) result.text = JSON.stringify({ versions: body.names.map(name => ({ name, revision: 'same-stamp' })) });
+    });
     const cache = new Map([['a', await (await read(globals, 'a')).json()]]); await runtime.beforeWorldPhase(cache, {});
+    assert.equal(cache.get('a').entries.value, 'old');
     await env.write('a', { entries: { value: 'new' } });
-    await runtime.refreshItem(JSON.stringify(['world', 'a']), { 'Content-Type': 'application/json' });
+    const refresh = await runtime.refreshItem(JSON.stringify(['world', 'a']), { 'Content-Type': 'application/json' });
+    assert.equal(refresh.updatedEntries, 1);
     assert.equal(cache.get('a').entries.value, 'old');
     await runtime.beforeWorldPhase(cache, {}); assert.equal(cache.has('a'), false);
+    assert.equal((await (await read(globals, 'a')).json()).entries.value, 'new');
 });
 
 test('editing one world preserves another world body, revision, TTL timestamp and persistent hit', async t => {

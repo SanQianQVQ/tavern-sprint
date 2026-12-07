@@ -76,3 +76,24 @@ test('known missing Git skips automatic frontend checks and gives manual actions
     const result=await client.automatic({checkEnabled:true,autoUpdate:true});assert.equal(result.unavailable,true);assert.equal(result.reason,reason);
     await assert.rejects(client.checkFrontend(),error=>error.message===reason);
 });
+
+test('paired checks never prepare and preparation submits the exact reviewed release identity', async () => {
+    const target = { extensionName: 'renamed', global: true };
+    const release = { id: 42, tag: 'v0.1.31-beta.1', version: '0.1.31-beta.1', channel: 'preview', commit: 'a'.repeat(40) };
+    const calls = [];
+    const client = module.createUpdateClient({ target, getHeaders: () => ({ 'X-CSRF-Token': 'test' }), fetchImpl: async (url, options) => {
+        calls.push([url.split('/updates')[1], JSON.parse(options.body), options.headers['X-CSRF-Token']]);
+        if (url.endsWith('/pair/check')) return Response.json({ candidate: release, current: false });
+        if (url.endsWith('/pair/prepare')) return Response.json({ error: 'Release withdrawn' }, { status: 409 });
+        return Response.json({ paired: { state: 'idle' } });
+    } });
+    assert.deepEqual(await client.checkPair('preview'), { candidate: release, current: false });
+    assert.equal(calls.length, 1);
+    await assert.rejects(client.preparePair(release), { message: 'Release withdrawn', status: 409 });
+    await client.cancelPair();
+    assert.deepEqual(calls, [
+        ['/pair/check', { ...target, channel: 'preview' }, 'test'],
+        ['/pair/prepare', { ...target, channel: 'preview', releaseId: 42, commit: release.commit }, 'test'],
+        ['/pair/cancel', {}, 'test'],
+    ]);
+});

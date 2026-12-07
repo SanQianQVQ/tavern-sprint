@@ -1,16 +1,17 @@
-import { createFrontendUpdater } from './update-frontend.js';
+import { createFrontendUpdater, resolveFrontendUpdateTarget } from './update-frontend.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { UPDATE_ORIGIN,runCommand,runOfficialGit,installStagedDependencies,readJson,writeJson,ensureUpdateDirectory,updateDirectory,updateError,explainUpdateError,commandOptions,inspectRepository,updateFiles } from './update-common.js';
 import { updatePatchStatus } from './update-patch.js';
+import { createPairUpdater } from './update-pair-service.js';
 
 const packageRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const DEFAULT_POLICY={checkEnabled:true,autoUpdate:false};
 const CHECK_INTERVAL=6*60*60*1000;
 function requireAdmin(user) {if(!user?.profile?.admin)throw updateError('仅管理员可以更改服务器更新策略或暂存服务器更新',403);}
-export async function createUpdateService(root,{pluginRoot=packageRoot,runner=runCommand}={}) {
+export async function createUpdateService(root,{pluginRoot=packageRoot,runner=runCommand,fetchImpl,accountsEnabled,getDataRoot}={}) {
     root=await fs.realpath(root);pluginRoot=await fs.realpath(pluginRoot);
     const directory=updateDirectory(root);
     let policy={...DEFAULT_POLICY},saved={},storageIssue='';
@@ -21,8 +22,16 @@ export async function createUpdateService(root,{pluginRoot=packageRoot,runner=ru
     }catch(error){storageIssue=`更新存储不可用 (${error.code||error.message})；修复酒馆目录权限后重启`;}
 
     const pkg=await readJson(path.join(pluginRoot,'package.json'));
+    const compatibility=await readJson(path.join(pluginRoot,'server/update-release.json'),null);
     const controller=new AbortController();
     const frontend=createFrontendUpdater(root,{serverRoot:pluginRoot,runner});
+    const bridge=compatibility?.pairProtocol===1;
+    const patchStatus=()=>updatePatchStatus(root,{pluginRoot});
+    const pair=bridge ? createPairUpdater(root,{
+        directory,pluginRoot,packageVersion:pkg.version,compatibility,runner,fetchImpl,signal:controller.signal,
+        extensionTarget:(user,input)=>resolveFrontendUpdateTarget(root,pluginRoot,user,input),checkPatch:patchStatus,
+        accountsEnabled,getDataRoot,
+    }) : null;
     let busy=null,timer=null,closed=false,policyWrites=Promise.resolve();
     let repository=null,repositoryIssue='',gitIssue='',npmIssue='';
     async function failure(error) {
@@ -48,10 +57,25 @@ export async function createUpdateService(root,{pluginRoot=packageRoot,runner=ru
     server.updateAvailable=Boolean(server.latestCommit&&server.latestCommit!==server.currentCommit);
     const persist=async()=>writeJson(path.join(directory,'state.json'),server);
     async function status(user) {
-        const patch=await updatePatchStatus(root,{pluginRoot});
+        const patch=await patchStatus();
         const pending=storageIssue?null:await readJson(path.join(directory,'pending.json'),null);
         const visible=pending?{...server,state:'staged',stagedCommit:pending.commit,requiresRestart:true}:server;
-        return {policy:{...policy},isAdmin:Boolean(user?.profile?.admin),server:{...visible},capabilities:{canCheck:!closed&&!storageIssue&&!gitIssue&&!repositoryIssue,canStage:!closed&&!storageIssue&&!gitIssue&&Boolean(user?.profile?.admin)&&!repositoryIssue&&!npmIssue&&!repository?.dirty&&patch.supported,frontend:{canCheck:!closed&&!gitIssue,canUpdate:!closed&&!gitIssue,reason:gitIssue},reason:storageIssue||repositoryIssue||npmIssue||(repository?.dirty?'插件目录有未提交修改；可以检测，处理本地修改后才能安装':'')||patch.reason}};
+        const available=!closed&&!storageIssue&&!gitIssue&&!repositoryIssue;
+        const isAdmin=user?.profile?.admin===true;
+        const clean=!npmIssue&&!repository?.dirty;
+        const reason=storageIssue||repositoryIssue||gitIssue||npmIssue||(repository?.dirty?'插件目录有未提交修改；可以检测，处理本地修改后才能安装':'');
+        const selected=pair&&!storageIssue?await pair.status():null;
+        return {
+            policy:{...policy},isAdmin,server:{...visible},
+            ...(bridge?{paired:selected||{channel:'stable',release:null,state:'idle'}}:{}),
+            capabilities:{
+                canCheck:available,canStage:!bridge&&available&&isAdmin&&clean&&patch.supported,
+                frontend:{canCheck:!closed&&!gitIssue,canUpdate:!bridge&&!closed&&!gitIssue,reason:gitIssue},
+                reason:reason||patch.reason,
+                canPair:bridge&&available&&isAdmin&&clean&&patch.pairedSupported===true&&!pending,
+                canPairReason:!isAdmin?'仅管理员可以更新前后端':reason||patch.pairedReason||(pending?'请先完成已暂存的服务端更新':''),
+            },
+        };
     }
     function exclusive(action) {
         if(closed)return Promise.reject(updateError('更新服务已关闭',503));
@@ -113,13 +137,31 @@ export async function createUpdateService(root,{pluginRoot=packageRoot,runner=ru
         }catch(error){error=await failure(error);server.state='failed';server.message=error.message;await persist();throw error;}
         finally {if(staging)await fs.rm(staging,{recursive:true,force:true});}
     }
-    async function check(user) {await exclusive(checkUnlocked);return status(user);}
-    async function stage(user) {requireAdmin(user);await exclusive(stageUnlocked);return status(user);}
+    const requireLegacy=()=>{if(bridge)throw updateError('当前版本需要同时更新前后端。请使用新版维护页；无法进入时请按手动更新说明恢复');};
+    async function check(user) {requireLegacy();await exclusive(checkUnlocked);return status(user);}
+    async function stage(user) {requireAdmin(user);requireLegacy();await exclusive(stageUnlocked);return status(user);}
+    async function withPair(action) {
+        if(!pair)throw updateError('当前安装不支持前后端更新通道',503);
+        try {return await exclusive(()=>action(pair));}catch(error){throw await failure(error);}
+    }
     function schedule(delay=CHECK_INTERVAL) {
         clearTimeout(timer);
         if(closed||storageIssue||repositoryIssue||gitIssue||!policy.checkEnabled)return;
         timer=setTimeout(async()=>{
-            try {await exclusive(async()=>{await checkUnlocked();if(policy.checkEnabled&&policy.autoUpdate&&!npmIssue&&server.updateAvailable&&server.latestCommit!==server.failedCommit)await stageUnlocked(true,true);});}
+            try {await exclusive(async()=>{
+                if(pair) {
+                    const candidate=await pair.checkScheduled();
+                    if(candidate&&policy.checkEnabled&&policy.autoUpdate&&!npmIssue) {
+                        await pair.prepare(null,candidate,{automatic:true,beforeQueue:action=>{
+                            const queued=policyWrites.catch(()=>{}).then(()=>policy.checkEnabled&&policy.autoUpdate?action():undefined);
+                            policyWrites=queued;return queued;
+                        }});
+                    }
+                } else {
+                    await checkUnlocked();
+                    if(policy.checkEnabled&&policy.autoUpdate&&!npmIssue&&server.updateAvailable&&server.latestCommit!==server.failedCommit)await stageUnlocked(true,true);
+                }
+            });}
             catch(error){if(!closed)console.warn('[TavernSprint update]',error.message);}
             finally {schedule();}
         },delay);timer.unref?.();
@@ -137,12 +179,17 @@ export async function createUpdateService(root,{pluginRoot=packageRoot,runner=ru
         policyWrites=write;return write;
     }
     async function frontendAction(method,user,input) {
+        requireLegacy();
         if(gitIssue)throw Object.assign(updateError(gitIssue,503),{code:'GIT_UNAVAILABLE'});
         try{return await frontend[method](user,input);}catch(error){throw await failure(error);}
     }
     function start() {schedule(60_000);}
     async function dispose() {closed=true;clearTimeout(timer);controller.abort();await busy?.catch(()=>{});await policyWrites.catch(()=>{});await frontend.dispose();}
-    return {status,check,stage,setPolicy,start,dispose,checkFrontend:(user,input)=>frontendAction('check',user,input),updateFrontend:(user,input)=>frontendAction('update',user,input)};
+    return {status,check,stage,setPolicy,start,dispose,checkFrontend:(user,input)=>frontendAction('check',user,input),updateFrontend:(user,input)=>frontendAction('update',user,input),
+        checkPair:(user,input)=>withPair(manager=>manager.check(user,input)),
+        async preparePair(user,input) {requireAdmin(user);await withPair(manager=>manager.prepare(user,input));return status(user);},
+        async cancelPair(user) {requireAdmin(user);await withPair(manager=>manager.cancel(user));return status(user);},
+    };
 }
 const updateRoute=handler=>async(req,res)=>{try{res.json(await handler(req));}catch(error){res.status(error.status||500).json({error:error.message,...(error.code?{code:error.code}:{})});}};
 
@@ -164,4 +211,7 @@ export function mountUpdateRoutes(router,service) {
     router.post('/updates/check',route(req=>service.check(req.user)));
     router.post('/updates/stage',route(req=>service.stage(req.user)));
     router.post('/updates/policy',route(req=>service.setPolicy(req.user,req.body)));
+    router.post('/updates/pair/check',route(req=>service.checkPair(req.user,req.body)));
+    router.post('/updates/pair/prepare',route(req=>service.preparePair(req.user,req.body)));
+    router.post('/updates/pair/cancel',route(req=>service.cancelPair(req.user)));
 }

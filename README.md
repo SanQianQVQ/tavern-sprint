@@ -2,7 +2,7 @@
 
 让 SillyTavern 更快启动、切换角色和加载资源。通过索引、按需读取与本地缓存，减少重复读取、传输和解析。
 
-**服务器插件 + 前端扩展** · 适配 SillyTavern 1.19.1 · Node.js 20+
+**服务器插件 + 前端扩展** · 适配 SillyTavern 1.19.1 · Node.js 20.3.0 或更新版本
 
 [安装](#安装) · [性能实测](#性能实测) · [开始使用](#开始使用) · [使用文档](#使用文档) · [Releases](https://github.com/SanQianQVQ/tavern-sprint/releases)
 
@@ -47,9 +47,11 @@ enableServerPlugins: true
 ```sh
 git clone https://github.com/SanQianQVQ/tavern-sprint.git plugins/tavern-sprint
 cd plugins/tavern-sprint
-npm ci --omit=dev
+npm ci --omit=dev --ignore-scripts
 node tools/prepare-startup.js ../..
 ```
+
+这条 `npm ci` 命令只用于 TavernSprint：它照常安装锁定的依赖，但跳过 npm 安装脚本。macOS 和 Windows 仍会安装随包提供的预编译锁模块；Linux 和 Android 使用系统 `flock`。
 
 完成后按原方式启动酒馆。准备命令安装源码适配与更新支持；首次使用的条款确认在网页完成。
 
@@ -97,7 +99,7 @@ https://github.com/SanQianQVQ/tavern-sprint
 
 ## 更新与卸载
 
-在「维护」中更新前端、准备服务端更新，再按原方式重启酒馆并重新打开页面。前后端应使用相同版本；有效的条款确认会继续保留。资源 Worker 提示等待更新时，保存工作，关闭本站旧页面后重新打开。
+管理员在「维护」选择「更新前后端」，待更新暂存后按原方式重启酒馆并刷新页面。默认走正式版；需要验证修复时，可手动切换测试版并在验证后返回正式版。有效的条款确认会继续保留。资源 Worker 提示等待更新时，保存工作，关闭本站旧页面后重新打开。[面板更新与通道说明](docs/maintenance.md#在维护里一起更新前后端)
 
 更新提示历史分叉或无法快进时，按[重新安装流程](docs/maintenance.md#历史分叉或无法快进时重新安装)处理。**手动更新或卸载前，先停止酒馆并用旧版本还原源码适配。** [更新与卸载步骤](docs/maintenance.md#手动更新与卸载) · [版本发布说明](https://github.com/SanQianQVQ/tavern-sprint/releases)
 
@@ -110,7 +112,7 @@ https://github.com/SanQianQVQ/tavern-sprint
 
 ## 开发与贡献
 
-欢迎提交问题、修复和翻译。开发环境运行 `npm ci`、`npm test`；宿主集成测试与语言包说明见[开发与测试](docs/maintenance.md#开发与测试)。
+欢迎提交问题、修复和翻译。开发环境运行 `npm ci --ignore-scripts`、`npm test`；宿主集成测试与语言包说明见[开发与测试](docs/maintenance.md#开发与测试)。
 
 ## 许可证
 

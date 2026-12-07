@@ -3,14 +3,13 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { readJson, writeJson } from './update-common.js';
+import { usesSystemFlock } from './update-lock.js';
 
 // Native libraries must not live inside a runner that can be renamed/replaced
 // while they are loaded (notably Windows). Keep immutable dependency bundles;
 // old runners and recovery snapshots continue to refer to their own bundle.
 export async function prepareLockDependencies(directory) {
-    // Linux uses the system flock command, including musl installations where
-    // the optional native package has no usable prebuild.
-    if (process.platform === 'linux') return null;
+    if (usesSystemFlock) return null;
     const packages = new Map();
     async function visit(name, from) {
         const require = createRequire(from);

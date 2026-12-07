@@ -12,7 +12,7 @@
 ## 回归验证
 
 ```sh
-npm ci
+npm ci --ignore-scripts
 node --test tests/macro-text-patch.test.js
 ```
 

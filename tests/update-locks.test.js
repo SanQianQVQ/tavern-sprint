@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { once } from 'node:events';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { installUpdatePatches } from '../server/update-patch.js';
+import { usesSystemFlock } from '../server/update-lock.js';
 
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL('../tools/apply-update.js', import.meta.url));
@@ -143,7 +144,7 @@ await (await import(${JSON.stringify(transaction)})).applyPendingUpdate(process.
 test('old bootstrap is reported as requiring preparation; repeated prepare reuses immutable dependencies', async t => {
     const f = await fixture(t);
     const { updatePatchStatus } = await import('../server/update-patch.js');
-    const dependencies = async () => process.platform === 'linux' ? null : JSON.parse(await fs.readFile(path.join(f.directory, 'lock-dependencies.json')));
+    const dependencies = async () => usesSystemFlock ? null : JSON.parse(await fs.readFile(path.join(f.directory, 'lock-dependencies.json')));
     const first = await dependencies();
     await fs.writeFile(path.join(f.directory, 'bootstrap.mjs'), '// old PID-only bootstrap');
     assert.equal((await updatePatchStatus(f.root, {pluginRoot:f.pluginRoot})).supported, false);
@@ -243,6 +244,45 @@ test('Linux preparation reports a missing flock command before replacing a worki
     assert.equal(JSON.parse(result.stdout).supported, false);
     assert.match(JSON.parse(result.stdout).reason, /ENOENT/);
     assert.equal(await fs.readFile(path.join(f.directory, 'bootstrap.mjs'), 'utf8'), bootstrap);
+});
+
+test('Android preparation explains how to provide flock when it is not in PATH', async t => {
+    const f = await fixture(t);
+    const emptyPath = path.join(f.root, 'empty-bin');
+    await fs.mkdir(emptyPath);
+    const module = new URL('../server/update-patch.js', import.meta.url).href;
+    const program = `Object.defineProperty(process, 'platform', {value:'android'});
+        const {installUpdatePatches} = await import(${JSON.stringify(module)});
+        console.log(JSON.stringify(await installUpdatePatches(process.cwd(), {pluginRoot:'plugins/tavern-sprint'})));`;
+    const {stdout} = await exec(process.execPath, ['--input-type=module','-e',program], {cwd:f.root,env:{...process.env,PATH:emptyPath}});
+    const result = JSON.parse(stdout);
+    assert.equal(result.supported, false);
+    assert.match(result.reason, /flock.*pkg install util-linux/);
+});
+
+test('Android preparation and copied startup runner share the system flock without a native bundle', {skip:!['linux','android'].includes(process.platform)}, async t => {
+    const f = await fixture(t);
+    const patches = new URL('../server/update-patch.js', import.meta.url).href;
+    const lock = new URL('../server/update-lock.js', import.meta.url).href;
+    const program = `
+        import assert from 'node:assert/strict';
+        import fs from 'node:fs/promises';
+        import path from 'node:path';
+        import {pathToFileURL} from 'node:url';
+        Object.defineProperty(process, 'platform', {value:'android'});
+        const root = process.cwd(), pluginPath = 'plugins/tavern-sprint';
+        const directory = path.join(root, '.tavern-sprint-updates');
+        const {installUpdatePatches} = await import(${JSON.stringify(patches)});
+        const result = await installUpdatePatches(root, {pluginRoot:pluginPath});
+        assert.equal(result.supported, true, result.reason);
+        await assert.rejects(fs.access(path.join(directory, 'lock-dependencies.json')), {code:'ENOENT'});
+        const {beforeServerStart} = await import(pathToFileURL(path.join(directory, 'bootstrap.mjs')));
+        await beforeServerStart(pluginPath);
+        const {acquireUpdateLock,hasRuntimeUpdateLease} = await import(${JSON.stringify(lock)});
+        assert.equal(hasRuntimeUpdateLease(root), true);
+        assert.throws(() => acquireUpdateLock(root), {code:'UPDATE_LOCK_BUSY'});
+    `;
+    await exec(process.execPath, ['--input-type=module','-e',program], {cwd:f.root});
 });
 
 
