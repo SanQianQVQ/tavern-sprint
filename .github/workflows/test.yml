@@ -1,5 +1,5 @@
 name: Test
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
@@ -47,3 +47,167 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: node --test tests/update-locks.test.js
+  offline-addons:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15-intel, macos-15, windows-2025, windows-11-arm]
+        target:
+          - { node: '20.3.0', abi: 115 }
+          - { node: '21.7.3', abi: 120 }
+          - { node: '22.23.2', abi: 127 }
+          - { node: '23.11.1', abi: 131 }
+          - { node: '24.15.0', abi: 137 }
+          - { node: '25.9.0', abi: 141 }
+          - { node: '26.0.0', abi: 147 }
+        include:
+          - { runner: macos-15-intel, platform: darwin, arch: x64 }
+          - { runner: macos-15, platform: darwin, arch: arm64 }
+          - { runner: windows-2025, platform: win32, arch: x64 }
+          - { runner: windows-11-arm, platform: win32, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.2'
+          architecture: ${{ matrix.arch }}
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - uses: actions/checkout@v4
+        if: matrix.platform == 'win32'
+        with:
+          repository: adamziel/fs-ext-prebuilt
+          ref: a018671674b8304255ea7e93a0a226161f3f6fbc
+          path: upstream-addon
+          persist-credentials: false
+      - name: Rebuild Windows binding without PE debug metadata
+        if: matrix.platform == 'win32'
+        shell: pwsh
+        env:
+          TARGET_NODE: ${{ matrix.target.node }}
+          TARGET_ARCH: ${{ matrix.arch }}
+          _LINK_: /DEBUG:NONE
+        run: |
+          node tools/offline-native-addon.mjs prepare-win32 upstream-addon addon-build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location addon-build
+          node patch-nan-v8-14.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm exec --yes --package=node-gyp@13.1.0 -- node-gyp rebuild --target=$env:TARGET_NODE --arch=$env:TARGET_ARCH --directory="$PWD" *> "$env:RUNNER_TEMP/native-build.log"
+          if ($LASTEXITCODE -ne 0) { throw "Windows addon compilation failed for Node $env:TARGET_NODE ($env:TARGET_ARCH)" }
+          Pop-Location
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.target.node }}
+          architecture: ${{ matrix.arch }}
+      - name: Audit and run lock tests with only the matching binding
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          TARGET_ARCH: ${{ matrix.arch }}
+          TARGET_ABI: ${{ matrix.target.abi }}
+        run: |
+          if [ "$PLATFORM" = win32 ]; then
+            set -- addon-build/build/Release/fs_ext.node
+          else
+            set --
+          fi
+          node tools/offline-native-addon.mjs stage "$PLATFORM" "$TARGET_ARCH" "$TARGET_ABI" native-input "$@"
+          node --test tests/update-locks.test.js
+      - uses: actions/upload-artifact@v4
+        with:
+          name: offline-native-${{ matrix.platform }}-${{ matrix.arch }}-${{ matrix.target.abi }}
+          path: native-input
+          if-no-files-found: error
+  offline-flock:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, platform: linux, arch: x64 }
+          - { runner: ubuntu-24.04-arm, platform: linux, arch: arm64 }
+          - { runner: ubuntu-24.04, platform: android, arch: x64 }
+          - { runner: ubuntu-24.04, platform: android, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.2'
+      - name: Provision Android NDK
+        if: matrix.platform == 'android'
+        run: sdkmanager --install 'ndk;28.2.13676358'
+      - name: Build and audit flock with corresponding sources and licenses
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: node tools/offline-native-flock.mjs build "$PLATFORM" "$TARGET_ARCH" native-input
+      - name: Exercise inherited file descriptor locking on glibc and musl
+        if: matrix.platform == 'linux'
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          for image in node:22.23.2-bookworm-slim node:22.23.2-alpine; do
+            docker pull "$image"
+            docker run --rm --network none -v "$PWD:/source:ro" "$image" \
+              node /source/tools/offline-native-flock.mjs check "/source/native-input/native-lock/linux-$TARGET_ARCH/flock"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: offline-native-${{ matrix.platform }}-${{ matrix.arch }}
+          path: native-input
+          if-no-files-found: error
+  offline-packages:
+    needs: [offline-addons, offline-flock]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.2'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: offline-native-*
+          path: offline-native-results
+      - name: Build offline ZIPs from the checked-out revision
+        run: |
+          ref=HEAD
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then ref="$GITHUB_REF"; fi
+          node tools/offline-native-collect.mjs offline-native-results native-input
+          node tools/build-offline-packages.mjs "$ref" native-input offline-dist
+      - uses: actions/checkout@v4
+        with:
+          repository: SillyTavern/SillyTavern
+          ref: 82b64a45c34facbc98ff4b9f33c067d3ccab6a17
+          path: offline-host-source
+          persist-credentials: false
+      - name: Install host dependencies online and verify the ZIPs offline
+        run: |
+          for variant in bookworm-slim alpine; do
+            base="node:22.23.2-$variant"
+            image="tavern-sprint-offline-check:$variant"
+            host="$RUNNER_TEMP/offline-host-$variant"
+            mkdir "$host"
+            git -C offline-host-source archive HEAD | tar -x -C "$host"
+            if [ "$variant" = alpine ]; then
+              install='apk add --no-cache unzip'
+            else
+              install='apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/*'
+            fi
+            printf 'FROM %s\nRUN %s\n' "$base" "$install" | docker build --tag "$image" -
+            docker run --rm -v "$host:/host" -w /host "$image" npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+            docker run --rm --network none -v "$host:/host" -v "$PWD:/source:ro" "$image" \
+              node /source/tools/verify-offline-install.mjs /host /source/offline-dist
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: offline-packages
+          path: offline-dist
+          if-no-files-found: error

@@ -2,14 +2,26 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { readJson, writeJson } from './update-common.js';
-import { usesSystemFlock } from './update-lock.js';
+import { lockInstallManifest, packagedFlock, usesSystemFlock } from './update-lock.js';
+
+const nativeEntry = 'node_modules/fs-ext-extra-prebuilt/dist/fs-ext.js';
 
 // Native libraries must not live inside a runner that can be renamed/replaced
 // while they are loaded (notably Windows). Keep immutable dependency bundles;
 // old runners and recovery snapshots continue to refer to their own bundle.
 export async function prepareLockDependencies(directory) {
-    if (usesSystemFlock) return null;
+    const manifest = lockInstallManifest();
+    if (usesSystemFlock) {
+        if (!manifest) return null;
+        const identity = manifest.files[packagedFlock]?.sha256;
+        if (!identity) throw new Error('服务器 ZIP 的安装清单缺少 flock 制品');
+        return prepareBundle(directory, packagedFlock, {helper:identity}, async target => {
+            await fs.copyFile(fileURLToPath(new URL('../' + packagedFlock, import.meta.url)), target);
+            await fs.chmod(target, 0o755);
+        });
+    }
     const packages = new Map();
     async function visit(name, from) {
         const require = createRequire(from);
@@ -32,21 +44,38 @@ export async function prepareLockDependencies(directory) {
     }
     await visit('fs-ext-extra-prebuilt', import.meta.url);
     const versions = Object.fromEntries([...packages].sort(([a], [b]) => a.localeCompare(b)).map(([name, pkg]) => [name, pkg.version]));
+    const packagePaths = [...packages.keys()].map(name => 'node_modules/' + name + '/');
+    const assets = manifest && Object.fromEntries(Object.entries(manifest.files)
+        .filter(([file]) => packagePaths.some(prefix => file.startsWith(prefix)))
+        .sort(([a], [b]) => a.localeCompare(b)).map(([file, entry]) => [file, entry.sha256]));
+    if (assets && !assets[nativeEntry]) throw new Error('服务器 ZIP 的安装清单缺少原生锁制品');
+    const identity = manifest ? {versions, assets} : {versions};
+    return prepareBundle(directory, nativeEntry, identity, async (_entry, bundle) => {
+        for (const [name, pkg] of packages) {
+            await fs.cp(pkg.source, path.join(bundle, 'node_modules', name), {recursive:true, dereference:true});
+        }
+    });
+}
+
+async function prepareBundle(directory, entry, identity, populate) {
     const recordFile = path.join(directory, 'lock-dependencies.json');
     const previous = await readJson(recordFile, null);
-    if (previous && /^lock-deps-[\w-]+$/.test(previous.directory) && JSON.stringify(previous.versions) === JSON.stringify(versions)) {
-        await fs.access(path.join(directory, previous.directory, 'node_modules/fs-ext-extra-prebuilt/dist/fs-ext.js'));
-        return previous.directory;
+    if (previous && /^lock-deps-[\w-]+$/.test(previous.directory)) {
+        const {directory:bundle, ...previousIdentity} = previous;
+        if (JSON.stringify(previousIdentity) === JSON.stringify(identity)) {
+            await fs.access(path.join(directory, bundle, entry));
+            return '../../' + bundle + '/' + entry;
+        }
     }
     const bundle = `lock-deps-${randomUUID()}`;
-    const target = path.join(directory, bundle, 'node_modules');
-    await fs.mkdir(target, {recursive:true});
+    const target = path.join(directory, bundle);
     try {
-        for (const [name, pkg] of packages) await fs.cp(pkg.source, path.join(target, name), {recursive:true, dereference:true});
-        await writeJson(recordFile, {directory:bundle, versions});
+        await fs.mkdir(path.dirname(path.join(target, entry)), {recursive:true});
+        await populate(path.join(target, entry), target);
+        await writeJson(recordFile, {directory:bundle, ...identity});
     } catch (error) {
         await fs.rm(path.join(directory, bundle), {recursive:true, force:true});
         throw error;
     }
-    return bundle;
+    return '../../' + bundle + '/' + entry;
 }

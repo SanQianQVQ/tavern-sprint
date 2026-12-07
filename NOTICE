@@ -48,9 +48,10 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-The optional browser upload encoders are unmodified web builds of
+The optional browser upload encoders are web builds of
 brotli-wasm 3.0.1 (https://github.com/httptoolkit/brotli-wasm/tree/v3.0.1)
 and @bokuweb/zstd-wasm 0.0.27 (https://github.com/bokuweb/zstd-wasm).
+Brotli's diagnostic source paths are relative; its codec and wrapper are unchanged.
 License notices for the wrappers, underlying Brotli and Zstandard codecs,
 and Emscripten runtime are in frontend/vendor/brotli-wasm and
 frontend/vendor/zstd-wasm.

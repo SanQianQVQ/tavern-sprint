@@ -3,17 +3,51 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
+// The startup runner substitutes a path to its immutable host-side bundle.
+const runnerLock = null;
+let offlineInstall;
+
 const runtimeLeases = globalThis[Symbol.for('TavernSprint.runtimeUpdateLeases')] ??= new Map();
 
 export const usesSystemFlock = process.platform === 'linux' || process.platform === 'android';
 
+export const packagedFlock = `native-lock/${process.platform}-${process.arch}/flock`;
+
+export function lockInstallManifest() {
+    if (offlineInstall !== undefined) return offlineInstall;
+    let manifest;
+    try { manifest = JSON.parse(fs.readFileSync(new URL('../install-manifest.json', import.meta.url), 'utf8')); }
+    catch (error) {
+        if (error.code === 'ENOENT') return offlineInstall = null;
+        throw error;
+    }
+    if (manifest?.schemaVersion !== 1 || manifest.component !== 'backend' ||
+        !Array.isArray(manifest.platforms) || !manifest.files || typeof manifest.files !== 'object') {
+        throw new Error('无法识别服务器 ZIP 安装清单；请重新解压官方服务器 ZIP');
+    }
+    const abi = Number(process.versions.modules);
+    const supported = manifest.platforms.some(target => target?.platform === process.platform && target.arch === process.arch &&
+        (usesSystemFlock ? target.nodeModuleAbis === undefined : Array.isArray(target.nodeModuleAbis) && target.nodeModuleAbis.includes(abi)));
+    if (!supported) throw new Error(`此服务器 ZIP 不支持当前平台 ${process.platform}/${process.arch}（Node ABI ${abi}）`);
+    return offlineInstall = manifest;
+}
+
+let systemFlock;
+function flockCommand() {
+    if (systemFlock) return systemFlock;
+    if (runnerLock === 'flock') return systemFlock = runnerLock;
+    if (runnerLock) return systemFlock = fileURLToPath(new URL(runnerLock, import.meta.url));
+    if (!lockInstallManifest()) return systemFlock = 'flock';
+    return systemFlock = fileURLToPath(new URL(`../${packagedFlock}`, import.meta.url));
+}
 export function hasRuntimeUpdateLease(root) { return runtimeLeases.has(fs.realpathSync(root)); }
 
 function tryKernelLock(fd) {
     if (!usesSystemFlock) {
-        try { require('fs-ext-extra-prebuilt').flockSync(fd, 'exnb'); return true; }
+        try { require(runnerLock || 'fs-ext-extra-prebuilt').flockSync(fd, 'exnb'); return true; }
         catch (error) {
             if (error.code === 'EAGAIN' || error.code === 'EWOULDBLOCK') return false;
             throw error;
@@ -21,7 +55,11 @@ function tryKernelLock(fd) {
     }
     // flock locks the inherited open file description, not the helper PID.
     // Our descriptor keeps ownership after the short-lived helper exits.
-    const result = spawnSync('flock', ['-n', '3'], {stdio:['ignore', 'ignore', 'pipe', fd], encoding:'utf8'});
+    const command = flockCommand();
+    const result = spawnSync(command, ['-n', '3'], {stdio:['ignore', 'ignore', 'pipe', fd], encoding:'utf8'});
+    if (result.error && command !== 'flock') {
+        throw new Error('无法运行服务器 ZIP 的 flock；请检查本机系统依赖和可执行权限，或换用支持此平台的包', {cause:result.error});
+    }
     if (result.error?.code === 'ENOENT' && process.platform === 'android') {
         throw new Error('未找到系统 flock 命令，请确认酒馆启动环境的 PATH 包含 flock；使用 Termux 时可运行 pkg install util-linux', {cause:result.error});
     }
@@ -59,23 +97,38 @@ export function checkUpdateLockSupport(root) {
     finally { fs.closeSync(fd); }
 }
 
+function rejectLegacyRecords(directory) {
+    for (const name of ['runtime.json', 'apply.json']) {
+        let previous;
+        try { previous = JSON.parse(fs.readFileSync(path.join(directory, name), 'utf8')); }
+        catch (error) { if (error.code === 'ENOENT') continue; throw error; }
+        if (previous?.version === 2) continue; // Diagnostics, not ownership.
+        // A bare PID cannot establish ownership across container namespaces,
+        // even if it equals our PID or kill(pid, 0) reports ESRCH locally.
+        throw busy(`旧版 ${name} 无法判断是否仍在运行；请先停止所有共享此酒馆目录的旧实例，再备份移走该旧记录，完成一次性内核锁迁移`);
+    }
+}
+
+function acquireProcessLock(directory) {
+    const fd = acquireKernelLock(path.join(directory, 'process.lock'), '已有酒馆或更新进程运行，请先停止该实例再操作');
+    try { rejectLegacyRecords(directory); }
+    catch (error) { fs.closeSync(fd); throw error; }
+    return fd;
+}
+
+export function acquireOfflineInstallLock(root) {
+    const fd = acquireProcessLock(path.join(root, '.tavern-sprint-updates'));
+    return () => fs.closeSync(fd);
+}
+
 // The inode is permanent. Unlinking/replacing it would let two processes lock
 // different files under the same name. The kernel releases ownership on exit,
 // including SIGKILL, independently of PID and container namespaces.
 export function acquireUpdateLock(root) {
     root = fs.realpathSync(root);
     const directory = path.join(root, '.tavern-sprint-updates');
-    const fd = acquireKernelLock(path.join(directory, 'process.lock'), '已有酒馆或更新进程运行，请先停止该实例再操作');
+    const fd = acquireProcessLock(directory);
     try {
-        for (const name of ['runtime.json', 'apply.json']) {
-            let previous;
-            try { previous = JSON.parse(fs.readFileSync(path.join(directory, name), 'utf8')); }
-            catch (error) { if (error.code === 'ENOENT') continue; throw error; }
-            if (previous?.version === 2) continue; // Diagnostics, not ownership.
-            // A bare PID cannot establish ownership across container namespaces,
-            // even if it equals our PID or kill(pid, 0) reports ESRCH locally.
-            throw busy(`旧版 ${name} 无法判断是否仍在运行；请先停止所有共享此酒馆目录的旧实例，再备份移走该旧记录，完成一次性内核锁迁移`);
-        }
         // We own the gate and have checked all legacy records before changing any.
         for (const name of ['runtime.json', 'apply.json']) fs.rmSync(path.join(directory, name), {force:true});
     } catch (error) {

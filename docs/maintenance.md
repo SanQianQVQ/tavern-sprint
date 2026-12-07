@@ -27,6 +27,13 @@
 
 ## 更新与卸载
 
+### 重装或更换离线 ZIP
+
+1. 备份酒馆数据与设置。若「维护」有待应用的更新，先取消暂存；若上次更新未完成，先用旧版完成恢复。然后停止所有使用该酒馆目录的服务实例，关闭旧浏览器页面。
+2. 在安装目录之外解压目标后端 ZIP。从酒馆根目录运行 `node staged/tavern-sprint/tools/prepare-startup.js . --check`（将 `staged/tavern-sprint` 换成实际解压目录）。检查通过后，在**旧服务器插件目录**运行 `node tools/uninstall.js ../..`，由旧版还原自己的适配。
+3. 将旧插件目录移到酒馆插件和扩展扫描目录之外保留备份，再按 [ZIP 安装步骤](../README.md#离线安装)放入新目录并运行准备命令。不要覆盖解压、删除用户数据或整个 `.tavern-sprint-updates/`。如果新版本无法启动，保留恢复记录，用新版本撤下已安装的适配，再放回旧目录并运行旧版准备命令。
+4. 启动酒馆，检查两端版本、连接和原有授权状态。指定版本时使用对应标签附件；只有明确验证过的版本组合可原地降级，同 `dataEpoch` 本身不保证可降级。
+
 ### 历史分叉或无法快进时重新安装
 
 从 0.1.0 升级，或更新时提示历史分叉、无法快进（`not possible to fast-forward`）时，重新安装插件，不要把旧提交合回官方分支。
@@ -92,11 +99,11 @@ node plugins/tavern-sprint/tools/prepare-startup.js .
 
 首次从 PID 锁版本升级时，先停止所有共享该目录的酒馆实例，按下方手动更新流程安装依赖并重新运行 `prepare-startup`。只更新插件文件不会替换宿主目录中的旧启动器。旧版仅含 `{pid}` 的记录不能可靠区分本机进程和其他容器中的进程，升级时会保留它并提示一次性迁移。确认所有旧实例已停止后，备份移走 `.tavern-sprint-updates/runtime.json` 和 `apply.json` 中仍存在的旧格式记录即可。新格式不再依赖 PID 清锁。
 
-Linux 和 Android 使用系统 `flock` 命令，通过继承的文件描述符将锁保留在酒馆进程中，不加载 Node.js 原生锁模块。Linux 上兼容 glibc 和 musl；Debian 的 util-linux 和 Alpine 的 BusyBox 均提供 `flock`，缺少该命令时可安装 util-linux。Android 请在运行酒馆的环境中用 `command -v flock` 检查；Termux 缺少该命令时运行 `pkg install util-linux`。如果旧版在 Android 上报 `Failed to load fs-ext native module`，请停服并更新服务器插件，然后从 SillyTavern 根目录运行 `node plugins/tavern-sprint/tools/prepare-startup.js .`，重新生成外置更新器后再启动。
+Linux 和 Android 通过 `flock` 将锁留在酒馆进程的文件描述符上，不加载 Node.js 原生锁模块。离线 ZIP 自带 `flock`，以下系统包说明仅适用于 Git 安装。Linux 上兼容 glibc 和 musl；Debian 的 util-linux 和 Alpine 的 BusyBox 均提供 `flock`，缺少该命令时可安装 util-linux。Android 请在运行酒馆的环境中用 `command -v flock` 检查；Termux 缺少该命令时运行 `pkg install util-linux`。如果旧版在 Android 上报 `Failed to load fs-ext native module`，请停服并更新服务器插件，然后从 SillyTavern 根目录运行 `node plugins/tavern-sprint/tools/prepare-startup.js .`，重新生成外置更新器后再启动。
 
-macOS 和 Windows 使用 `fs-ext-extra-prebuilt` 随包提供的预编译模块，安装时用 `npm ci --omit=dev --ignore-scripts` 即可。插件要求 Node.js 20.3.0 或更新版本；macOS 和 Windows 还需要该 Node 主版本有对应的预编译模块（当前覆盖 20–26）。准备工具将原生锁的运行依赖复制到 `.tavern-sprint-updates/lock-deps-*`，旧更新器和恢复快照仍可引用各自的依赖，不受插件目录替换影响。
+macOS 和 Windows 使用 `fs-ext-extra-prebuilt` 提供的预编译锁模块。离线 ZIP 已带齐支持的架构和 Node 模块；Git 安装使用 `npm ci --omit=dev --ignore-scripts`。插件要求 Node.js 20.3.0 或更新版本；macOS 和 Windows 还需要该 Node 主版本有对应的预编译模块（当前覆盖 20–26）。准备工具将原生锁的运行依赖复制到 `.tavern-sprint-updates/lock-deps-*`，旧更新器和恢复快照仍可引用各自的依赖，不受插件目录替换影响。
 
-Android 的网页更新还要求酒馆启动环境能执行 `git`、`npm`，并能把当前 Node 运行时作为独立命令再次启动。若 APK 启动器不提供这些能力，请通过原部署方式手动更新；更新失败回滚后，旧版本会继续启动。
+Android 的 Git 安装使用网页更新时，酒馆启动环境还要能执行 `git`、`npm`，并能把当前 Node 运行时作为独立命令再次启动。若 APK 启动器不提供这些能力，请通过原部署方式手动更新；更新失败回滚后，旧版本会继续启动。
 
 不要在酒馆运行、更新或恢复期间删除 `process.lock` 或更新目录；锁文件必须保留同一 inode。准备工具会先检查当前运行环境的锁能力。部署文件系统需要支持原生文件锁，不支持时会报错，不退回 PID 猜测或超时抢锁。
 

@@ -52,30 +52,15 @@ export async function updatePatchStatus(root,{pluginRoot=packageRoot}={}) {
 export async function installUpdatePatches(root,{pluginRoot=packageRoot}={}) {
     try {
         root=await fs.realpath(root);pluginRoot=await fs.realpath(pluginRoot);
-        const records=replacements(root,pluginRoot);
-        const entries=[];
-        for(const record of records) {
-            const file=path.join(root,record.file),stat=await fs.lstat(file);
-            if(!stat.isFile())throw new Error(`${record.file} 不是普通文件`);
-            const source=await fs.readFile(file,'utf8');
-            if(source.includes(record.replacement))continue;
-            const previous=record.previous&&source.includes(record.previous)?record.previous:record.original;
-            if((previous===record.original&&(source.includes('TavernSprint update startup')||source.includes('TavernSprint managed update')))||source.split(previous).length!==2)throw new Error(`${record.file} 启动结构不兼容`);
-            entries.push({file,source:source.replace(previous,record.replacement),mode:stat.mode});
-        }
-        const main=await preparePairedMain(root);
-        if(main) {
-            records.push(...main.records);
-            if(main.next!==main.source)entries.push({file:main.file,source:main.next,mode:main.mode});
-        }
+        const {records, entries, main}=await prepareUpdatePatchEntries(root,pluginRoot);
         const directory=await ensureUpdateDirectory(root);
         checkUpdateLockSupport(root);
-        const lockBundle=await prepareLockDependencies(directory);
+        const runnerLock=await prepareLockDependencies(directory) || 'flock';
         const built=path.join(directory,`runner-build-${randomUUID()}`);
         await fs.mkdir(path.join(built,'server'),{recursive:true});
         for(const name of ['update-common.js','update-transaction.js','update-pair-transaction.js','update-pair-tool.js','update-releases.js'])await fs.copyFile(path.join(packageRoot,'server',name),path.join(built,'server',name));
         const lockSource=await fs.readFile(path.join(packageRoot,'server/update-lock.js'),'utf8');
-        await fs.writeFile(path.join(built,'server/update-lock.js'),lockBundle ? lockSource.replace("'fs-ext-extra-prebuilt'",JSON.stringify(`../../${lockBundle}/node_modules/fs-ext-extra-prebuilt/dist/fs-ext.js`)) : lockSource);
+        await fs.writeFile(path.join(built,'server/update-lock.js'),lockSource.replace('const runnerLock = null;', 'const runnerLock = ' + JSON.stringify(runnerLock) + ';'));
         const apply=await fs.readFile(path.join(packageRoot,'tools/apply-update.js'),'utf8');
         await fs.writeFile(path.join(built,'apply-update.js'),apply);
         await writeJson(path.join(built,'package.json'),{type:'module'});
@@ -92,6 +77,32 @@ export async function installUpdatePatches(root,{pluginRoot=packageRoot}={}) {
         for(const entry of entries)await writeText(entry.file,entry.source,entry.mode);
         return {supported:true,reason:'',pairedSupported:Boolean(main),pairedReason:main?'':PAIR_UNSUPPORTED};
     } catch(error) {return {supported:false,reason:`无法安装更新启动适配 (${error.code||error.message})`};}
+}
+// Candidate ZIPs may still be outside plugins. Check the final install path
+// without preparing adapters or changing the running installation.
+export async function checkUpdatePatchSource(root, {staged=false}={}) {
+    root = await fs.realpath(root);
+    await prepareUpdatePatchEntries(root, staged ? path.join(root, 'plugins/tavern-sprint') : await fs.realpath(packageRoot));
+}
+
+async function prepareUpdatePatchEntries(root, pluginRoot) {
+    const records=replacements(root,pluginRoot);
+    const entries=[];
+    for(const record of records) {
+        const file=path.join(root,record.file),stat=await fs.lstat(file);
+        if(!stat.isFile())throw new Error(`${record.file} 不是普通文件`);
+        const source=await fs.readFile(file,'utf8');
+        if(source.includes(record.replacement))continue;
+        const previous=record.previous&&source.includes(record.previous)?record.previous:record.original;
+        if((previous===record.original&&(source.includes('TavernSprint update startup')||source.includes('TavernSprint managed update')))||source.split(previous).length!==2)throw new Error(`${record.file} 启动结构不兼容`);
+        entries.push({file,source:source.replace(previous,record.replacement),mode:stat.mode});
+    }
+    const main=await preparePairedMain(root);
+    if(main) {
+        records.push(...main.records);
+        if(main.next!==main.source)entries.push({file:main.file,source:main.next,mode:main.mode});
+    }
+    return {records, entries, main};
 }
 async function preparePairedMain(root) {
     const name='src/server-main.js',file=path.join(root,name);
