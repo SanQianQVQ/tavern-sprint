@@ -50,6 +50,10 @@ test('authenticated HTTP serves the complete static early module graph, includin
         }
     }
     assert.ok(seen.has(prefix + 'frontend/avatar-hints.js'));
+    assert.ok(!seen.has(prefix + 'frontend/extension-api.js'), 'discovery must not join the early static graph');
+    const api = await fetch(base + prefix + 'frontend/extension-api.js', {headers:{'x-test-user':'one'}});
+    assert.equal(api.status, 200);
+    assert.match(api.headers.get('content-type'), /javascript/);
 });
 
 test('native extension preload discovery includes the shared avatar hints dependency', async t => {

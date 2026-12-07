@@ -187,6 +187,8 @@ export function installAssetCache({globals=globalThis,document=globals.document,
             return;
         }
         if(event.data?.type==='tavern-sprint-assets-identity-changed'){
+            (globals[Symbol.for('tavern-sprint.extension-session')] ??= new AbortController()).abort();
+            globals.tavernSprintInit?.dispose?.();
             state.thumbnails=undefined;globals.clearTimeout(thumbnailTimer);
             identityChanged=true;globals.clearTimeout(timer);globals.clearTimeout(externalTimer);globals.clearTimeout(noticeTimer);
             for(const finish of [...requests])finish(new Error('用户身份已变化，缓存操作结果未确认，请刷新页面'));

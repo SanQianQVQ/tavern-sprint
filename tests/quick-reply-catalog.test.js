@@ -479,3 +479,15 @@ test('QR color lifecycle: account disposal prevents a pending control edit from 
     assert.deepEqual(errors,[]);assert.equal(h.saved.length,0);assert.equal(ui.currentQrSet.color,'#123456');
     assert.throws(()=>ui.currentQrSet.qrList[0].message,/not loaded/);ui.unrender();
 });
+
+test('named snapshot reads a cold set without replacing its registry or hydrating its neighbours', async () => {
+    const h = await setup([body('A','first'), body('B','second')]);
+    const set = h.QuickReplySet.get('A'), entries = set.qrList;
+    const snapshot = await h.runtime.readNamedSnapshot('A', new AbortController().signal);
+    assert.equal(snapshot.qrList[0].message, 'first');
+    assert.equal(set.qrList, entries);
+    assert.throws(() => entries[0].message, /not loaded/);
+    assert.deepEqual(h.reads, ['A.json']);
+    assert.deepEqual(h.calls, []);
+    h.runtime.dispose();
+});

@@ -302,5 +302,11 @@ async function readStartupNow(kind,init,{fetchImpl,planPromise=globalThis.__tave
         const activate=activatePresets || (await import('./preset-catalog.js')).activatePresetCatalog;
         await activate(data,{fetchImpl,getHeaders:()=>init.headers});
     }
+    // A worker can conceal redirects in Resource Timing. Record the completed read, not the URL request.
+    const direct = target !== read.native && !fellBack && response.redirected === false;
+    const key = Symbol.for('tavern-sprint.startup-read-status');
+    if (direct || globals[key]) {
+        (globals[key] ??= {})[kind === 'quick-replies' ? 'quickReplyRead' : read.feature] = direct;
+    }
     return {response,data};
 }

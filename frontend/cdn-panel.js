@@ -92,5 +92,5 @@ export function createCdnPanel({container,fetchImpl=globalThis.fetch,getHeaders=
         visible=false;epoch++;controller?.abort();
         for(const feedback of container.querySelectorAll('section [role=status][data-tone=processing]'))message('','off',feedback);
     }
-    signal?.addEventListener('abort',close,{once:true});sync();return {open,close,setExpanded:navigation.setExpanded};
+    signal?.addEventListener('abort',close,{once:true});sync();return {open,close,setExpanded:navigation.setExpanded,status:()=>state && ({enabled:state.config.enabled, supported:state.capabilities ? !state.storageIssue && !state.capabilities.reason : null, headersActive:state.capabilities?.headersActive, requiresRestart:state.capabilities?.requiresRestart})};
 }

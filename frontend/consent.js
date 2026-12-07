@@ -5,6 +5,44 @@ const API = '/api/plugins/tavern-sprint';
 const hasCurrentAcceptance = value => value?.version === TERMS_VERSION && value.accepted === true && value.deploymentAccepted === true && typeof value.scope === 'string' && value.scope.length > 0;
 export const hasCurrentConsent = value => hasCurrentAcceptance(value) && value.activation?.state === 'active';
 const failure = () => new Error('无法确认使用条款状态。请检查连接或请管理员升级服务端，然后重试。');
+// Shared by the early server entry and the native extension entry (including frontend-only installs).
+export function installExtensionApi(globals = globalThis) {
+    const namespace = globals.tavernSprint ??= {};
+    if (namespace.api) return namespace.api;
+    const load = () => import('./extension-api.js');
+    const unsupported = () => Object.assign(new Error('TavernSprint operation unavailable on this page'), { code:'UNSUPPORTED' });
+    const sessionKey = Symbol.for('tavern-sprint.extension-session');
+    const api = { version:1 };
+    for (const method of ['listCapabilities','getCapability','getStatus']) {
+        api[method] = async (...args) => (await load())[method](globals, ...args);
+    }
+    for (const method of ['registerPanel','runBatch']) {
+        api[method] = options => {
+            if (globals[sessionKey]?.signal.aborted || typeof globals.tavernSprintInit?.[method] !== 'function') throw unsupported();
+            return globals.tavernSprintInit[method](options);
+        };
+    }
+    for (const method of ['readCharacter','readWorldBook','readPreset','readQuickReplySet']) {
+        api[method] = async (...args) => {
+            const runtime = globals[Symbol.for('tavern-sprint.runtime')]?.configurationSignal;
+            const consent = globals.__tavernSprintConsent;
+            if (!consent || globals.__tavernSprintConsentAccepted !== true || !runtime || runtime.aborted || globals[sessionKey]?.signal.aborted) throw unsupported();
+            const page = globals[sessionKey] ??= new AbortController();
+            const signal = AbortSignal.any([runtime, page.signal]);
+            const check = () => {
+                signal.throwIfAborted();
+                if (globals.__tavernSprintConsent !== consent || !globals.__tavernSprintConsentAccepted) throw new DOMException('Session changed', 'AbortError');
+            };
+            try {
+                const implementation = await load();
+                check();
+                return await implementation[method]({globals, signal, check, unsupported}, ...args);
+            } finally { check(); }
+        };
+    }
+    return namespace.api = Object.freeze(api);
+}
+
 export async function readConsent({ fetchImpl = globalThis.fetch, context } = {}) {
     const response = await fetchImpl(`${API}/consent`, { cache:'no-store' });
     if (response.ok) {

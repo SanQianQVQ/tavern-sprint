@@ -364,3 +364,38 @@ test('named deletion invalidates one world, while an import invalidates every ca
     assert.equal(await store.get(env.scope, 'world:b'), null);
     assert.equal((await (await read(globals, 'a')).json()).entries.value, 'imported');
 });
+
+test('extension saved-world snapshot validates persistent data but never assigns a new revision to the old native resident', async t => {
+    const env = await environment(t);
+    const {globals,runtime} = env.install({
+        __tavernSprintConsent:{}, __tavernSprintConsentAccepted:true,
+        [Symbol.for('tavern-sprint.runtime')]:{configurationSignal:new AbortController().signal},
+        SillyTavern:{getContext:()=>({getRequestHeaders:()=>({'Content-Type':'application/json'})})},
+    });
+    const {installExtensionApi} = await import('../frontend/consent.js');
+    const api = installExtensionApi(globals);
+    await env.write('Book', {entries:{value:'A'}});
+    const cache = new Map([['Book', await (await read(globals,'Book')).json()]]);
+    await runtime.beforeWorldPhase(cache,{});
+    await env.write('Book', {entries:{value:'B on disk'}});
+    assert.equal((await api.readWorldBook('Book')).entries.value, 'B on disk');
+    assert.equal((await api.readWorldBook('Book')).entries.value, 'B on disk');
+    assert.ok(env.calls.at(-1).body.cachedRevision);
+    assert.equal(cache.get('Book').entries.value, 'A');
+    await runtime.beforeWorldPhase(cache,{});
+    assert.equal(cache.has('Book'), false);
+    assert.equal((await (await read(globals,'Book')).json()).entries.value,'B on disk');
+});
+
+test('existing cross-tab private cache identity notice prevents a stale in-memory preset snapshot before first read', async t => {
+    const env = await environment(t);
+    let notify;
+    class Channel { addEventListener(_type,handler){notify=handler;} close(){} }
+    const {globals} = env.install({BroadcastChannel:Channel, __tavernSprintConsent:{}, __tavernSprintConsentAccepted:true,
+        [Symbol.for('tavern-sprint.runtime')]:{configurationSignal:new AbortController().signal},
+        SillyTavern:{getContext:()=>({getPresetManager:()=>({getCompletionPresetByName:()=>({old:true})})})}});
+    const {installExtensionApi}=await import('../frontend/consent.js');
+    const api=installExtensionApi(globals);
+    notify({data:{type:'identity-change'}});
+    await assert.rejects(api.readPreset('openai','old'),{code:'UNSUPPORTED'});
+});

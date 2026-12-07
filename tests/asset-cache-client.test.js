@@ -303,3 +303,35 @@ test('a cache closed by consent revocation cannot reconnect through a late insta
  assert.equal(installAssetCache({globals:f.globals}),first);
  assert.equal(f.registered(),1);assert.equal(first.snapshot().closed,true);
 });
+
+test('worker account-change notification invalidates an in-flight extension read and hides old status', async t => {
+    const {installExtensionApi} = await import('../frontend/consent.js');
+    const f = fixture(), globals = f.globals;
+    const worker = installAssetCache({globals});
+    t.after(()=>worker.dispose());
+    await worker.ready;
+    Object.assign(globals,{__tavernSprintConsent:{},__tavernSprintConsentAccepted:true,
+        SillyTavern:{getContext:()=>({getRequestHeaders:()=>({})})},
+        [Symbol.for('tavern-sprint.runtime')]:{configurationSignal:new AbortController().signal},
+        [Symbol.for('tavern-sprint.extension-status')]:()=>({state:'active'})});
+    let release, started;
+    const waiting = new Promise(resolve=>{started=resolve;});
+    globals.fetch = async (_url,{signal}) => { started(signal); await new Promise(resolve=>{release=resolve;}); return Response.json({old:true}); };
+    const {createExtensionInitApi} = await import('../frontend/extension-init-tasks.js');
+    let settle;
+    globals.tavernSprintInit=createExtensionInitApi({globals,planPromise:new Promise(resolve=>{settle=resolve;})});
+    const api=installExtensionApi(globals);
+    const panel=api.registerPanel({id:'settings',mount:()=>assert.fail('old account panel mounted')});
+    const batch=api.runBatch({id:'history',items:[1],run:()=>assert.fail('old account batch ran')});
+    const read=api.readWorldBook('old');
+    const signal = await waiting;
+    f.listeners.get('message')({data:{type:'tavern-sprint-assets-identity-changed'}});
+    release(); settle({});
+    const rejectedRead=assert.rejects(read,{name:'AbortError'});
+    await assert.rejects(panel.open(),{name:'AbortError'});
+    await assert.rejects(batch.done,{name:'AbortError'});
+    await rejectedRead;
+    assert.equal(signal.aborted,true);
+    assert.equal((await api.getStatus('worldCache')).state,'unknown');
+    await assert.rejects(api.readWorldBook('old'),{code:'UNSUPPORTED'});
+});

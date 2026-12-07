@@ -12,7 +12,7 @@ import { applyStartupOwnership, reconcileCharacterOwnership, reconcileSettingsOw
 import { assetCacheRequested, installAssetCache } from './asset-cache.js';
 import { createConnectionMonitor } from './connection.js';
 import { ASSET_CACHE_FEATURES, FEATURES, defaultProviders } from '../shared/features.js';
-import { normalizeProviders, providerOptions, featureStatus, statusTone } from './config.js';
+import { normalizeProviders, providerOptions, featureStatus, projectExtensionStatus, statusTone } from './config.js';
 import { detectCapabilities, installRuntime, installCompanionControls } from './runtime.js';
 import { createChatUploadOwnership, chatUploadCompanion } from './companion-upload.js';
 import { transferPanelMarkup, installTransferPanel } from './transfer-panel.js';
@@ -100,7 +100,15 @@ function watchManagementIdentity() {
 }
 watchManagementIdentity();
 // Diagnostics contain counters only, never chat messages, settings payloads or secrets.
-globalThis.tavernSprint = { snapshot: () => runtime.snapshot(), early: () => globalThis.__tavernSprintEarly };
+Object.assign(globalThis.tavernSprint ??= {}, { snapshot: () => runtime.snapshot(), early: () => globalThis.__tavernSprintEarly });
+globalThis[Symbol.for('tavern-sprint.extension-status')] = id => projectExtensionStatus(globalThis, id, {
+    providers, bootProviders,
+    capabilities:server?.capabilities?.[id] ? applyStartupOwnership({[id]:cacheCapability(id,server.capabilities[id])},globalThis) : capabilities,
+    runtime:runtime.snapshot(), requestedProvider:runtime.requestedProvider(id), server, activeUpload,
+    uploadHandlers:id === 'uploadCompression' ? runtime.uploadHandlers() : null,
+    uploadSupported:id === 'uploadCompression' && activeUpload ? activeUpload.clientSupported && browserUploadEncodings(activeUpload.encodings).includes('gzip') : null,
+    cdn:cdnPanel?.status(), preload:preloadMetrics,
+});
 const panel = document.createElement('section');
 panel.id = 'tavern-sprint-settings';
 panel.innerHTML = `<div class="inline-drawer"><div class="inline-drawer-toggle inline-drawer-header"><b>酒馆性能优化 · TavernSprint</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div><div class="inline-drawer-content ts-content">

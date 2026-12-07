@@ -263,6 +263,7 @@ export function installRuntime({ providers = {}, capabilities = {}, metrics = {}
             enabled.thumbnailCache = providers.thumbnailCache === 'tavern' && capability?.supported === true;
             effective.thumbnailCache = enabled.thumbnailCache ? 'tavern' : 'native';
         },
+        requestedProvider: name => providers[name] ?? 'native',
         updateProviders(selected) {
             for (const feature of ['lazyAvatars', 'chatRendering', 'saveQueue']) providers[feature] = selected[feature] ?? 'native';
             reconcileOwnership();
@@ -270,6 +271,7 @@ export function installRuntime({ providers = {}, capabilities = {}, metrics = {}
         retryMvu: url => mvu?.retry(url) ?? false,
         configurationSignal: configurationLifetime.signal,
         configureUploadCompression: transport.configureUploadCompression,
+        uploadHandlers: transport.uploadHandlers,
         confirmSettingsSave: transport.confirmSettingsSave,
         snapshot: () => ({ active, companionReloadRequired, providers: { ...effective }, capabilities: structuredClone(current), metrics: { ...metrics }, mvu:mvu?.snapshot() ?? null, ...transport.snapshot() }),
         dispose({ preserveAvatarHints = false } = {}) {

@@ -1,5 +1,6 @@
 import { sourceText } from './i18n.js';
 import { ASSET_CACHE_FEATURES, FEATURES, defaultProviders } from '../shared/features.js';
+const observedRoutes = { characterCatalog: '/catalog/characters/query', settingsStreaming: '/startup/settings', characterStreaming: '/startup/characters', quickReplyRead: '/quick-replies', worldNames: '/world-names' };
 export const PROVIDER_LABELS = { tavern: 'TavernSprint', native: '酒馆默认（不接管）', baibaoku: '柏宝库', baibaixiang: '柏宝箱' };
 export function normalizeProviders(input, capabilities) {
     const result = defaultProviders();
@@ -106,7 +107,7 @@ export function featureStatus({ name, draft, saved, boot, capability = {}, runti
         if (phase?.failed > 0) return { state: 'unavailable', label: t('部分预加载失败') };
         if (phase?.requested > 0) return { state: 'active', label: t('本页已执行预加载') };
     }
-    const route = { characterCatalog: '/catalog/characters/query', settingsStreaming: '/startup/settings', characterStreaming: '/startup/characters', quickReplyRead: '/quick-replies', worldNames: '/world-names' }[name];
+    const route = observedRoutes[name];
     if (route && resources.some(entry => {
         try { return new URL(entry.name).pathname === `/api/plugins/tavern-sprint${route}` && entry.responseStatus >= 200 && entry.responseStatus < 300; } catch { return false; }
     })) return { state: 'active', label: t('本页已调用优化接口') };
@@ -119,4 +120,62 @@ export function statusTone(state) {
     if (['unsaved','restart','reload','pending','checking','processing'].includes(state)) return 'processing';
     if (['unavailable','offline','error','auth','missing'].includes(state)) return 'error';
     return 'off';
+}
+
+export function projectExtensionStatus(globals, id, {providers,bootProviders,capabilities,runtime,server,activeUpload,uploadHandlers,uploadSupported,cdn,preload,requestedProvider}) {
+    const status = {id, selected:null, supported:null, effective:null, state:'unknown'};
+    if (Object.hasOwn(FEATURES,id)) {
+        const selected = providers[id] ?? null, boot = bootProviders[id];
+        const frontend = !FEATURES[id].server;
+        const hot = ['saveQueue','lazyAvatars','chatRendering'].includes(id);
+        const current = hot ? requestedProvider : boot;
+        const capability = { ...(capabilities[id] || {}), ...(frontend ? runtime.capabilities?.[id] : {}) };
+        if (runtime.companionReloadRequired && ['saveQueue','settingsStreaming','quickReplyRead','presetLazy','quickReplyLazy'].includes(id)) capability.companionReloadRequired = true;
+        // Observe this page independently of a saved choice that may only apply after reload.
+        const external = Object.entries(capability.providerAvailability || {}).find(([,v]) => v.active)?.[0];
+        let {state} = featureStatus({name:id,draft:current,saved:current,boot:current,capability:{...capability,companionReloadRequired:false},runtime,globals,preload});
+        const unconfirmed = capability.pending || capability.checked === false;
+        let effective = frontend && !unconfirmed ? runtime.providers?.[id] : external;
+        if (unconfirmed && !external) state = capability.pending ? 'pending' : 'unchecked';
+        if (state === 'ready' && globals[Symbol.for('tavern-sprint.startup-read-status')]?.[id] === true) state = 'active';
+        if (state === 'ready' && id === 'worldNames' && globals.location && !globals.navigator?.serviceWorker?.controller) {
+            const address = new URL('/api/plugins/tavern-sprint' + observedRoutes.worldNames, globals.location.origin).href;
+            if (globals.performance?.getEntriesByName?.(address,'resource')?.some(entry => entry.responseStatus >= 200 && entry.responseStatus < 300
+                && entry.workerStart === 0 && entry.redirectStart === 0 && entry.redirectEnd === 0)) state = 'active';
+        }
+        if (ASSET_CACHE_FEATURES.includes(id) && ['active','reload'].includes(state)) {
+            // The shared worker reports a connection, not a per-extension preparation result.
+            state = state === 'reload' ? 'reload' : 'ready';
+        }
+        if (['activeApiStatus','chatDepth','markdownSpanScan'].includes(id) && globals['__tavernSprint'+id[0].toUpperCase()+id.slice(1)] === true) {
+            state = 'active'; effective = 'tavern';
+        }
+        if (id === 'extensionInitTasks' && globals.tavernSprintInit?.snapshot?.().enabled) effective = 'tavern';
+        if (!effective && state === 'active') effective = 'tavern';
+        if (!effective && current === 'native' && state === 'inactive') effective = 'native';
+        if (capability.companionReloadRequired || selected !== current) state = 'reload';
+        return {id, selected, supported:unconfirmed ? null : capability.supported ?? null, state, effective:effective ?? null};
+    }
+    if (id === 'cdn') return !cdn ? status : {...status, selected:cdn.enabled, supported:cdn.supported, effective:cdn.headersActive ? 'tavern' : null,
+        state:cdn.requiresRestart ? 'restart' : cdn.supported === false ? 'unavailable' : cdn.headersActive ? 'active' : cdn.enabled ? 'ready' : 'inactive'};
+    if (id === 'uploadCompression' && server?.uploadCompression) {
+        const saved = server.uploadCompression;
+        // Both policies originate from the server's normalized transfer contract.
+        const changed = JSON.stringify(saved.policy) !== JSON.stringify(activeUpload?.policy)
+            || (saved.policy.mode !== 'native' && saved.configured !== activeUpload?.configured);
+        const supported = saved.supported && uploadSupported;
+        const chat = uploadHandlers?.chat ? 'tavern' : null, settings = uploadHandlers?.settings ? 'tavern' : null;
+        return {...status, selected:saved.configured ? saved.policy.mode : null, supported:supported ?? null,
+            effective:chat && settings ? 'tavern' : null, handlers:{chat,settings},
+            state:saved.requiresRestart ? 'restart' : changed ? 'reload' : !supported ? 'unavailable' : chat || settings ? 'active' : 'inactive'};
+    }
+    if (id === 'downloadCompression' && server?.compression) {
+        const {policy,active,configured,supported,requiresRestart} = server.compression;
+        return {...status, selected:configured ? policy?.mode ?? null : null, supported:supported ?? null,
+            effective:active ? (active.mode === 'native' ? 'native' : 'tavern') : null, activeMode:active?.mode ?? null,
+            state:requiresRestart ? 'restart' : !supported ? 'unavailable' : !active ? 'unknown' : active.mode === 'native' ? 'inactive' : 'active'};
+    }
+    const support = id === 'macro' ? server?.macroText : id === 'png' ? server?.characterPng : null;
+    if (!support) return status;
+    return {...status, supported:support.supported ?? null, state:support.requiresRestart ? 'restart' : support.supported ? 'ready' : 'unavailable'};
 }

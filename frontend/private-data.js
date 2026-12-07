@@ -56,7 +56,11 @@ export function installPrivateDataCache({ globals = globalThis, plan, fetchImpl 
     }
     channel?.addEventListener('message', event => {
         if (!active) return;
-        if (event.data?.type === 'identity-change') { void runtime.dispose({ purge: true }); return; }
+        if (event.data?.type === 'identity-change') {
+            (globals[Symbol.for('tavern-sprint.extension-session')] ??= new AbortController()).abort();
+            globals.tavernSprintInit?.dispose?.();
+            void runtime.dispose({ purge: true }); return;
+        }
         if (event.data?.type === 'world-write' && event.data.scope === scope) invalidate(event.data.name);
     });
     function verifyScope(response) {
@@ -104,18 +108,15 @@ export function installPrivateDataCache({ globals = globalThis, plan, fetchImpl 
             if (attempt >= 2) throw new Error('世界书在读取期间持续变化，请完成编辑后重试');
             return readBody(kind, body, options, signal, attempt + 1);
         }
-        // Management refresh updates disk only; the resident object still carries its
-        // previous revision until the native loader replaces it.
-        if (kind === 'world' && !options.refresh) revisions.set(body.name, revision);
         let stored = false;
         if (revision && response.status !== 204) {
             const writing = persist(key, { text, revision }, observedEpoch, inspection.token);
             if (options.refresh) stored = await writing;
         }
         if (!revision) await local(() => store.remove(scope, key));
-        return { text, stored };
+        return { text, stored, revision, observedEpoch };
     }
-    function consume(job, signal) {
+    function consume(job, signal, residentName) {
         return new Promise((resolve, reject) => {
             const consumer = {};
             const cleanup = () => { job.consumers.delete(consumer); signal?.removeEventListener('abort', cancel); };
@@ -128,6 +129,8 @@ export function installPrivateDataCache({ globals = globalThis, plan, fetchImpl 
             job.promise.then(result => {
                 cleanup();
                 if (signal?.aborted) { reject(signal.reason); return; }
+                // Only the native loading path can associate these bytes with a resident world.
+                if (residentName !== undefined && result.observedEpoch === epoch) revisions.set(residentName, result.revision);
                 resolve(result.response ? result.response.clone() : new Response(result.text, { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' } }));
             }, error => { cleanup(); reject(error); });
         });
@@ -176,6 +179,9 @@ export function installPrivateDataCache({ globals = globalThis, plan, fetchImpl 
         if (!body || typeof body !== 'object' || (kind === 'world' && (typeof body.name !== 'string' || Object.keys(body).some(key => key !== 'name')))
             || (kind === 'entity' && Object.keys(body).some(key => !['id', 'revision'].includes(key)))) return fetchImpl(input, init);
         if (entity) body = { ...body, collection: entity[1] };
+        return requestBody(kind, body, options, kind === 'world' ? body.name : undefined);
+    }
+    function requestBody(kind, body, options, residentName) {
         const key = JSON.stringify([kind, body, [...new Headers(options.headers)].sort(), options.credentials]);
         options.signal?.throwIfAborted();
         let job = pending.get(key);
@@ -192,10 +198,15 @@ export function installPrivateDataCache({ globals = globalThis, plan, fetchImpl 
             const clear = () => { if (pending.get(key) === job) pending.delete(key); };
             job.promise.then(clear, clear);
         }
-        return consume(job, options.signal);
+        return consume(job, options.signal, residentName);
     }
     const runtime = {
         fetch,
+        async readSavedWorld(name, headers, signal) {
+            check();
+            const response = await requestBody('world', { name }, { headers, signal });
+            return response.json();
+        },
         markWorldDraft(name) { if (active && worldEnabled) drafts.set(name, ++draftSequence); },
         hasWorldDraft(name) { return active && worldEnabled && drafts.has(name); },
         async beforeWorldPhase(cache, headers) {
