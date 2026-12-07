@@ -124,13 +124,24 @@ panel.innerHTML = `<div class="inline-drawer"><div class="inline-drawer-toggle i
     <p class="ts-note">启用聊天历史分批加载后生效。即时切换，仅保存在当前浏览器。</p><p class="ts-note ts-chat-progress-feedback" role="status"></p>
     </section><section class="ts-updates">
       <div class="ts-page-head"><h3 tabindex="-1">版本与更新</h3><button type="button" class="menu_button ts-check-update">检查更新</button></div>
+      <div class="ts-running-channel" hidden><span>正在运行</span><strong class="ts-running-channel-name"></strong></div>
       <div class="ts-update-summary"><div data-component="frontend"><strong class="ts-component-name">${iconMarkup('frontend')}<span>前端</span></strong><bdi class="ts-maintenance-frontend-version"></bdi><span class="ts-maintenance-frontend-state" role="status"></span></div><div data-component="server"><strong class="ts-component-name">${iconMarkup('server')}<span>服务端</span></strong><bdi class="ts-maintenance-server-version"></bdi><span class="ts-maintenance-server-state" role="status"></span></div></div>
+      <div class="ts-pair-updates" hidden>
+        <div class="ts-pair-selection"><label for="ts-update-channel">更新通道</label><select id="ts-update-channel" class="text_pole" aria-describedby="ts-update-channel-impact"><option value="stable">正式版</option><option value="preview">测试版</option></select></div>
+        <p class="ts-note" id="ts-update-channel-impact"></p>
+        <div class="ts-pair-target"><div><div class="ts-pair-target-title" role="status"><strong class="ts-pair-target-name"></strong><bdi class="ts-pair-target-version" hidden></bdi></div><p class="ts-note ts-pair-target-note"></p></div><button type="button" class="menu_button ts-pair-primary ts-pair-install" aria-controls="ts-pair-confirm" hidden></button></div>
+        <section id="ts-pair-confirm" class="ts-pair-confirm" aria-labelledby="ts-pair-confirm-title" hidden>
+          <strong id="ts-pair-confirm-title"></strong><p class="ts-note">前端和服务端将一起准备并在下次重启时安装。这会影响此酒馆部署。</p>
+          <div class="ts-update-actions"><button type="button" class="menu_button ts-pair-dismiss">取消</button><button type="button" class="menu_button ts-pair-primary ts-pair-prepare">确认并准备</button></div>
+        </section>
+        <div class="ts-pair-status" hidden><div role="status"><strong class="ts-pair-status-title"></strong><p class="ts-note ts-pair-status-note"></p></div><button type="button" class="menu_button ts-pair-cancel" hidden>取消暂存</button></div>
+      </div>
       <p class="ts-update-status" role="status" aria-live="polite">尚未检查远端</p>
       <div class="ts-update-operation"><div><h4>更新前端</h4><p class="ts-note">下载后刷新页面生效。</p><p class="ts-note ts-frontend-update-reason" hidden></p></div><button type="button" class="menu_button ts-install-update">更新前端</button></div>
       <div class="ts-update-operation"><div><h4>准备服务端更新</h4><p class="ts-note">准备完成后，重启酒馆安装。</p><p class="ts-note ts-server-update-reason" hidden></p></div><button type="button" class="menu_button ts-stage-update">准备服务端更新</button></div>
       <section class="ts-update-policy"><h4>自动更新</h4><div class="ts-update-policy-controls">
       <label class="checkbox_label"><input type="checkbox" class="ts-update-check-enabled">自动检测更新</label>
-      <label class="checkbox_label"><input type="checkbox" class="ts-update-auto-enabled">自动下载更新</label>
+      <label class="checkbox_label"><input type="checkbox" class="ts-update-auto-enabled"><span class="ts-update-auto-label"></span></label>
       </div><p class="ts-note">不会自动刷新页面或重启酒馆；关闭检测时也会关闭自动下载。</p></section>
 
     </section></section>
@@ -238,7 +249,7 @@ managementLifetime.signal.addEventListener('abort',transferPanel.dispose,{once:t
 transferPanel.set(server);
 
 function updateSaveVisibility() {
-    panel.querySelector('.ts-save').disabled = saving || (activeTab === 'ts-tab-maintenance' && !updatePolicyDirty);
+    panel.querySelector('.ts-save').disabled = saving || (activeTab === 'ts-tab-maintenance' && (!updatePolicyDirty || pairedPolicyLocked()));
     const flatCache = activeTab === 'ts-tab-cache' && layoutController.value === 'flat';
     const parent = panel.querySelector(flatCache ? '.ts-cache-settings-region' : '.ts-content');
     if (actions.parentElement !== parent) parent.append(actions);
@@ -576,7 +587,6 @@ panel.querySelector('.ts-save').addEventListener('click', async event => {
         companionSwitching = {}; updateStatuses();
         saving = false; updateSaveVisibility();
         syncUpdateButtons(); transferPanel.render();
-        panel.querySelector('.ts-update-auto-enabled').disabled = !panel.querySelector('.ts-update-check-enabled').checked;
     }
 });
 const diagnostics = createDiagnostics({ i18n, retryMvu: url => runtime.retryMvu(url), log:debugLog, getContext:()=>SillyTavern.getContext(), signal:managementLifetime.signal, environment:()=>({frontendVersion,serverVersion:server?.version,hostVersion:server?.baseline,userAgent:navigator.userAgent}), container: panel.querySelector('#ts-panel-runtime'), read: () => {
@@ -601,6 +611,89 @@ let updateBusy = false;
 let frontendUpdateState = 'unchecked';
 let frontendDownloaded = false;
 let serverUpdateFailed = false;
+let requestedChannel, checkedPair, reviewedPair, pairFeedback;
+const channelSelect = panel.querySelector('#ts-update-channel');
+const checkToggle = panel.querySelector('.ts-update-check-enabled');
+const autoToggle = panel.querySelector('.ts-update-auto-enabled');
+const pairPanel = panel.querySelector('.ts-pair-updates');
+const installPairButton = pairPanel.querySelector('.ts-pair-install');
+const preparePairButton = pairPanel.querySelector('.ts-pair-prepare');
+const cancelPairButton = pairPanel.querySelector('.ts-pair-cancel');
+const channelName = channel => t(channel === 'preview' ? '测试版' : '正式版');
+const selectedChannel = () => updateServer.paired.pending?.channel || (updateServer.isAdmin && requestedChannel) || updateServer.paired.channel;
+const pairCheckAllowed = () => updateTarget && updateServer.paired.state !== 'staged' && (updateServer.isAdmin || selectedChannel() === 'stable');
+const pairedPolicyLocked = () => Boolean(updateServer?.paired && (saving || updateBusy || !server || !updateServer.isAdmin || updateServer.paired.state === 'staged'));
+
+function visiblePairCheck() {
+    if (checkedPair !== undefined) return checkedPair;
+    if (selectedChannel() === 'stable' && Object.hasOwn(updateServer.paired, 'candidate')) return { candidate: updateServer.paired.candidate };
+}
+function installablePair() {
+    if (!updateTarget || !updateServer?.paired || !updateServer.isAdmin || updateServer.capabilities?.canPair !== true || updateServer.paired.state === 'staged') return;
+    const checked = visiblePairCheck();
+    if (!checked?.current) return checked?.candidate;
+}
+
+function syncPairedUpdates(unavailable) {
+    const paired = updateServer?.paired;
+    const summary = panel.querySelector('.ts-update-summary');
+    const running = panel.querySelector('.ts-running-channel');
+    summary.toggleAttribute('data-paired', Boolean(paired));
+    running.hidden = pairPanel.hidden = !paired;
+    if (!paired) return;
+
+    const channel = selectedChannel();
+    const staged = paired.state === 'staged';
+    const returning = paired.channel === 'preview' && channel === 'stable';
+    const checked = visiblePairCheck();
+    const canInstall = Boolean(installablePair());
+    const release = staged ? paired.pending : checked?.candidate;
+    const runningName = running.querySelector('.ts-running-channel-name');
+    runningName.dataset.channel = paired.channel;
+    i18n.bindText(runningName, () => channelName(paired.channel));
+    channelSelect.value = channel;
+    channelSelect.disabled = unavailable || staged || !updateServer.isAdmin || !updateTarget;
+    i18n.bindText(pairPanel.querySelector('#ts-update-channel-impact'), () => !updateServer.isAdmin
+        ? t('只有管理员可以更改更新通道和策略。')
+        : channel === 'preview' ? t('测试版仅手动安装。切换会影响整个酒馆部署。') : t('默认只检查正式版更新。'));
+
+    const targetName = pairPanel.querySelector('.ts-pair-target-name');
+    const targetVersion = pairPanel.querySelector('.ts-pair-target-version');
+    i18n.bindText(targetName, () => staged ? t('已暂存目标版本')
+        : checked?.current ? t`已是最新${channelName(channel)}`
+            : release ? t`可安装${channelName(channel)}`
+                : checked ? t('没有可安装的版本') : t('尚未检查远端'));
+    targetVersion.hidden = !release || (!staged && checked?.current === true);
+    targetVersion.textContent = release?.version || '';
+    i18n.bindText(pairPanel.querySelector('.ts-pair-target-note'), () => !updateTarget
+        ? t('无法确认前端安装目录，请通过酒馆扩展管理器检查更新')
+        : !staged && updateServer.isAdmin && updateServer.capabilities?.canPair !== true
+            ? t(updateServer.capabilities?.canPairReason || '当前部署无法准备前后端更新')
+            : canInstall && returning ? t('前端和服务端一起返回正式版。') : '');
+    installPairButton.hidden = !canInstall || Boolean(reviewedPair);
+    installPairButton.disabled = unavailable;
+    i18n.bindText(installPairButton, () => t(returning ? '返回正式版' : '更新前后端'));
+    pairPanel.querySelector('.ts-pair-confirm').hidden = !reviewedPair || !canInstall;
+    i18n.bindText(pairPanel.querySelector('#ts-pair-confirm-title'), () => {
+        if (!reviewedPair) return '';
+        const version = `\u2066${reviewedPair.version}\u2069`;
+        if (returning) return t`返回正式版 ${version}`;
+        return t`确认安装${channelName(channel)} ${version}`;
+    });
+    preparePairButton.disabled = pairPanel.querySelector('.ts-pair-dismiss').disabled = unavailable;
+
+    const status = pairPanel.querySelector('.ts-pair-status');
+    const feedback = pairFeedback?.tone === 'error' || pairFeedback?.tone === 'processing' ? pairFeedback
+        : staged ? { tone: 'warning', title: '前后端已暂存', note: '正在运行的版本没有改变。保存聊天，按原方式重启酒馆，再刷新页面。' }
+        : pairFeedback || (paired.state === 'failed' ? { tone: 'error', title: '更新失败，前后端已恢复', note: paired.message }
+            : paired.message ? { tone: 'running', title: '前后端更新已安装', note: paired.message } : null);
+    status.hidden = !feedback;
+    status.dataset.statusTone = feedback?.tone || '';
+    i18n.bindText(status.querySelector('.ts-pair-status-title'), () => t(feedback?.title));
+    i18n.bindText(status.querySelector('.ts-pair-status-note'), () => t(feedback?.note));
+    cancelPairButton.hidden = !staged || !updateServer.isAdmin;
+    cancelPairButton.disabled = unavailable;
+}
 function syncUpdateSummary() {
     const frontendState = frontendDownloaded ? 'downloaded' : frontendUpdateState;
     const value = updateServer?.server;
@@ -623,20 +716,23 @@ function syncUpdateSummary() {
 }
 function syncUpdateButtons() {
     const unavailable = saving || updateBusy || !server;
+    const paired = updateServer?.paired;
     const frontend = updateServer?.capabilities?.frontend;
     const canCheckFrontend = Boolean(updateTarget) && frontend?.canCheck !== false;
     const canCheckServer = !updateServer || updateServer.capabilities?.canCheck === true;
-    panel.querySelector('.ts-check-update').disabled = unavailable || (!canCheckFrontend && !canCheckServer);
-    panel.querySelector('.ts-install-update').disabled = unavailable || !canCheckFrontend || frontend?.canUpdate === false;
-    panel.querySelector('.ts-stage-update').disabled = unavailable || Boolean(updateServer && !updateServer.capabilities?.canStage);
+    panel.querySelector('.ts-check-update').disabled = unavailable || (paired ? !pairCheckAllowed() : !canCheckFrontend && !canCheckServer);
+    panel.querySelector('.ts-install-update').disabled = Boolean(paired) || unavailable || !canCheckFrontend || frontend?.canUpdate === false;
+    panel.querySelector('.ts-stage-update').disabled = Boolean(paired) || unavailable || Boolean(updateServer && !updateServer.capabilities?.canStage);
+    for (const node of panel.querySelectorAll('.ts-update-operation,.ts-update-status')) node.hidden = Boolean(paired);
+    checkToggle.disabled = pairedPolicyLocked();
+    autoToggle.disabled = checkToggle.disabled || !checkToggle.checked || Boolean(paired && (paired.channel === 'preview' || selectedChannel() === 'preview'));
+    i18n.bindText(panel.querySelector('.ts-update-auto-label'), () => t(paired ? '自动下载正式版' : '自动下载更新'));
     syncUpdateSummary();
+    syncPairedUpdates(unavailable);
 }
-syncUpdateButtons();
-const checkToggle = panel.querySelector('.ts-update-check-enabled');
-const autoToggle = panel.querySelector('.ts-update-auto-enabled');
 checkToggle.checked = savedUpdatePolicy.checkEnabled;
 autoToggle.checked = savedUpdatePolicy.autoUpdate;
-autoToggle.disabled = !checkToggle.checked;
+syncUpdateButtons();
 function selectedUpdatePolicy() { return { checkEnabled: checkToggle.checked, autoUpdate: checkToggle.checked && autoToggle.checked }; }
 function updateClient() { return createUpdateClient({ target: updateTarget, fetchImpl: (...args) => fetch(...args), getHeaders: () => context.getRequestHeaders(), getFrontendCapabilities: () => updateServer?.capabilities?.frontend, signal: runtime.configurationSignal }); }
 function updateMessage(message, error = false, tone = 'running') {
@@ -644,10 +740,11 @@ function updateMessage(message, error = false, tone = 'running') {
     panel.querySelector('.ts-update-status').dataset.tone = error ? 'error' : tone;
     if (error) globalThis.toastr.error(panel.querySelector('.ts-update-status').textContent, t('TavernSprint 更新'), { escapeHtml: true });
 }
-for (const toggle of [checkToggle, autoToggle]) toggle.addEventListener('change', () => {
+for (const toggle of [checkToggle, autoToggle]) toggle.addEventListener('change', event => {
+    if (event.currentTarget.disabled) return;
     if (!checkToggle.checked) autoToggle.checked = false;
-    autoToggle.disabled = !checkToggle.checked;
     updatePolicyDirty = true;
+    syncUpdateButtons();
     updateSaveVisibility();
     setPageFeedback('ts-tab-maintenance', () => t('更新选项尚未保存。'), 'warning');
 });
@@ -656,6 +753,11 @@ async function readUpdateStatus(applyWhileSaving = false) {
     try {
         const status = await updateClient().serverStatus();
         if (!status?.server || !status?.policy) throw new Error(t('服务器更新接口不可用，请先按安装说明升级服务器插件'));
+        const previous = updateServer?.paired;
+        if (previous?.channel !== status.paired?.channel || previous?.release?.commit !== status.paired?.release?.commit
+            || previous?.pending?.commit !== status.paired?.pending?.commit || previous?.state !== status.paired?.state) {
+            requestedChannel = checkedPair = reviewedPair = pairFeedback = undefined;
+        }
         updateServer = status;
         serverUpdateFailed = false;
     } catch (error) { serverUpdateFailed = true; throw error; }
@@ -664,7 +766,9 @@ async function readUpdateStatus(applyWhileSaving = false) {
         savedUpdatePolicy = { ...updateServer.policy };
         checkToggle.checked = savedUpdatePolicy.checkEnabled;
         autoToggle.checked = savedUpdatePolicy.autoUpdate;
-        autoToggle.disabled = !checkToggle.checked;
+    } else if (updateServer.paired && !updateServer.isAdmin) {
+        checkToggle.checked = updateServer.policy.checkEnabled;
+        autoToggle.checked = updateServer.policy.autoUpdate;
     }
     syncUpdateButtons();
     return updateServer;
@@ -684,6 +788,7 @@ async function updateAction(action, component) {
     if (updateBusy || saving) return;
     updateBusy = true;
     syncUpdateButtons();
+    if (updateServer?.paired && activeTab === 'ts-tab-maintenance') updateSaveVisibility();
     try { await action(); }
     catch (error) {
         debugLog.record('update-action',error);
@@ -691,17 +796,85 @@ async function updateAction(action, component) {
         if (component === 'server') serverUpdateFailed = true;
         const unavailable = ['GIT_UNAVAILABLE', 'NPM_UNAVAILABLE', 'FRONTEND_UPDATE_UNAVAILABLE'].includes(error.code);
         if (unavailable && server) { try { await readUpdateStatus(); } catch {} }
-        updateMessage(error.message, error.name !== 'AbortError' && !unavailable);
+        if (updateServer?.paired) {
+            if (error.name !== 'AbortError') pairFeedback = { tone: 'error', title: '更新操作未完成', note: error.message };
+        } else updateMessage(error.message, error.name !== 'AbortError' && !unavailable);
     }
-    finally { updateBusy = false; syncUpdateButtons(); }
+    finally {
+        updateBusy = false;
+        syncUpdateButtons();
+        if (updateServer?.paired && activeTab === 'ts-tab-maintenance') updateSaveVisibility();
+    }
 }
 async function loadUpdateStatus() {
-    if (updateServer || updateBusy) return;
-    await updateAction(async()=>{ const status = await readUpdateStatus(); updateMessage(()=>serverUpdateMessage(status)); });
+    if ((updateServer && !updateServer.paired) || updateBusy) return;
+    await updateAction(async()=>{ const status = await readUpdateStatus(); if (!status?.paired) updateMessage(()=>serverUpdateMessage(status)); });
 }
+async function checkSelectedPair() {
+    if (!pairCheckAllowed()) return;
+    checkedPair = null;
+    reviewedPair = undefined;
+    pairFeedback = { tone: 'processing', title: '正在检查更新…' };
+    syncUpdateButtons();
+    const checked = await updateClient().checkPair(selectedChannel());
+    if (updateServer.isAdmin && checked.current && checked.candidate?.channel !== updateServer.paired.channel) {
+        await readUpdateStatus();
+    }
+    checkedPair = checked;
+    pairFeedback = checked.candidate && !checked.current
+        ? { tone: 'running', title: '检查完成', note: '已核对目标版本，尚未安装。' } : undefined;
+}
+channelSelect.addEventListener('change', () => {
+    if (channelSelect.disabled) { if (updateServer?.paired) channelSelect.value = selectedChannel(); return; }
+    requestedChannel = channelSelect.value;
+    void updateAction(checkSelectedPair);
+});
+installPairButton.addEventListener('click', () => {
+    if (updateBusy || saving) return;
+    const candidate = installablePair();
+    if (!candidate) return;
+    reviewedPair = candidate;
+    pairFeedback = undefined;
+    syncUpdateButtons();
+    preparePairButton.focus();
+});
+pairPanel.querySelector('.ts-pair-dismiss').addEventListener('click', () => {
+    reviewedPair = undefined;
+    syncUpdateButtons();
+    installPairButton.focus();
+});
+preparePairButton.addEventListener('click', () => {
+    if (!reviewedPair || !installablePair()) return;
+    void updateAction(async () => {
+        const release = reviewedPair;
+        pairFeedback = { tone: 'processing', title: '正在准备前后端更新…' };
+        syncUpdateButtons();
+        reviewedPair = undefined;
+        checkedPair = null;
+        try { updateServer = await updateClient().preparePair(release); }
+        catch (error) {
+            // A disconnected response does not mean the server failed to stage it.
+            if (error.name !== 'AbortError') await readUpdateStatus().catch(() => {});
+            throw error;
+        }
+        requestedChannel = pairFeedback = undefined;
+    }).then(() => (cancelPairButton.hidden ? panel.querySelector('.ts-check-update') : cancelPairButton).focus());
+});
+cancelPairButton.addEventListener('click', () => {
+    if (updateServer?.paired?.state !== 'staged' || !updateServer.isAdmin) return;
+    void updateAction(async () => {
+        pairFeedback = { tone: 'processing', title: '正在取消暂存…' };
+        syncUpdateButtons();
+        updateServer = await updateClient().cancelPair();
+        requestedChannel = reviewedPair = undefined;
+        checkedPair = null;
+        pairFeedback = { tone: 'running', title: '已取消暂存', note: '前端和服务端继续运行原版本。' };
+    }).then(() => (channelSelect.disabled ? cancelPairButton : channelSelect).focus());
+});
 panel.querySelector('.ts-check-update').addEventListener('click', () => void updateAction(async () => {
+    const state = !updateServer || updateServer.paired ? await readUpdateStatus() : updateServer;
+    if (state?.paired) { await checkSelectedPair(); return; }
     updateMessage(() => t('正在检查更新…'), false, 'processing');
-    const state = updateServer || await readUpdateStatus();
     const frontend = state?.capabilities?.frontend;
     const results = await Promise.allSettled([
         frontend?.canCheck === false || !updateTarget
@@ -724,6 +897,7 @@ panel.querySelector('.ts-check-update').addEventListener('click', () => void upd
 }));
 panel.querySelector('.ts-install-update').addEventListener('click', () => void updateAction(async () => {
     if (!updateServer) await readUpdateStatus();
+    if (updateServer?.paired) return;
     updateMessage(() => t('正在更新前端…'), false, 'processing');
     const result = await updateClient().updateFrontend();
     frontendDownloaded ||= result.updated === true;
@@ -734,6 +908,7 @@ panel.querySelector('.ts-install-update').addEventListener('click', () => void u
 }, 'frontend'));
 panel.querySelector('.ts-stage-update').addEventListener('click', () => void updateAction(async () => {
     const state = await readUpdateStatus();
+    if (state?.paired) return;
     if (!state?.isAdmin || !state.capabilities?.canStage) throw new Error(state?.capabilities?.reason || t('服务端更新需要管理员和可用的更新适配'), false, 'processing');
     updateMessage(() => t('正在准备服务端更新…'), false, 'processing');
     updateServer = await updateClient().stageServer();
@@ -752,6 +927,12 @@ const scheduleUpdates = () => {
             // The server schedules its own policy. Reading status does not contact GitHub.
             if (server) {
                 try { await readUpdateStatus(); } catch (error) { updateMessage(() => t('自动更新不可用，请先按安装说明升级服务器插件。')); return; }
+            }
+            if (updateServer?.paired) {
+                // The server owns stable auto-download. A browser never stages a background update.
+                if (updateServer.policy.checkEnabled && updateServer.paired.state === 'idle'
+                    && updateServer.paired.channel === 'stable' && selectedChannel() === 'stable' && !visiblePairCheck()) await checkSelectedPair();
+                return;
             }
             if (updateServer?.capabilities?.frontend?.canCheck === false) { updateMessage(() => serverUpdateMessage(updateServer)); return; }
             const result = await updateClient().automatic(savedUpdatePolicy, () => savedUpdatePolicy.checkEnabled && savedUpdatePolicy.autoUpdate);

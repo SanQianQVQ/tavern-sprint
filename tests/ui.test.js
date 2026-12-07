@@ -62,6 +62,160 @@ async function mount({ indexedDB, browserCache = false, frontendVersion = null, 
     return {w,calls,listeners,context,toasts,localization,runIdle:()=>idle.shift()?.(),dispose:()=>dom.window.close()};
 }
 const flush = () => new Promise(resolve=>setImmediate(resolve));
+
+const previewRelease = { id: 42, tag: 'v0.1.31-beta.1', version: '0.1.31-beta.1', channel: 'preview', commit: 'a'.repeat(40) };
+const stableRelease = { id: 41, tag: 'v0.1.30', version: '0.1.30', channel: 'stable', commit: 'b'.repeat(40) };
+function pairedStatus({ channel = 'stable', release = null, pending, message, admin = true, state = pending ? 'staged' : 'idle', policy = { checkEnabled: true, autoUpdate: false } } = {}) {
+    return {
+        policy, isAdmin: admin, server: { currentVersion: '0.1.27' },
+        capabilities: { canPair: admin, canCheck: true, canStage: false, frontend: { canCheck: false, canUpdate: false } },
+        paired: { channel, release, state, pending, message },
+    };
+}
+
+test('paired maintenance reviews and prepares the preview, then cancels without changing either installed version', async t => {
+    let pending;
+    const env = await mount({ frontendVersion: '0.1.28', serverVersion: '0.1.27', requestResponse(url) {
+        if (url.endsWith('/updates/status')) return Response.json(pairedStatus({ pending }));
+        if (url.endsWith('/pair/check')) return Response.json({ candidate: previewRelease, current: false });
+        if (url.endsWith('/pair/prepare')) { pending = previewRelease; return Response.json(pairedStatus({ pending })); }
+        if (url.endsWith('/pair/cancel')) { pending = undefined; return Response.json(pairedStatus()); }
+    } });
+    t.after(env.dispose);
+    const read = selector => env.w.document.querySelector(selector);
+    read('#ts-tab-maintenance').click(); await flush();
+    const channel = read('#ts-update-channel');
+    assert.equal(channel.value, 'stable');
+    assert.equal(read('.ts-install-update').disabled, true);
+    assert.equal(read('.ts-stage-update').disabled, true);
+    channel.value = 'preview'; channel.dispatchEvent(new env.w.Event('change')); await flush();
+    assert.equal(read('.ts-pair-target-version').textContent, previewRelease.version);
+    assert.equal(read('.ts-pair-install').textContent, '更新前后端');
+    read('.ts-pair-install').click();
+    assert.equal(read('.ts-pair-confirm').hidden, false);
+    assert.match(read('.ts-pair-confirm').textContent, /0\.1\.31-beta\.1/);
+    assert.equal(env.w.document.activeElement, read('.ts-pair-prepare'));
+    assert.equal(env.calls.some(call => call.url.endsWith('/pair/prepare')), false);
+    read('.ts-pair-prepare').click(); await flush();
+    assert.equal(read('.ts-maintenance-frontend-version').textContent, '0.1.28');
+    assert.equal(read('.ts-maintenance-server-version').textContent, '0.1.27');
+    assert.equal(read('.ts-running-channel-name').textContent, '正式版');
+    assert.match(read('.ts-pair-status').textContent, /原方式重启酒馆，再刷新/);
+    assert.equal(channel.disabled, true);
+    assert.equal(read('.ts-pair-cancel').hidden, false);
+    const prepare = env.calls.find(call => call.url.endsWith('/pair/prepare'));
+    assert.deepEqual(JSON.parse(prepare.options.body), { extensionName: 'tavern-sprint', global: false, channel: 'preview', releaseId: previewRelease.id, commit: previewRelease.commit });
+    read('.ts-pair-cancel').click(); await flush();
+    assert.equal(channel.value, 'stable');
+    assert.equal(read('.ts-pair-cancel').hidden, true);
+    assert.match(read('.ts-pair-status').textContent, /已取消暂存/);
+    assert.equal(read('.ts-pair-install').hidden, true);
+    assert.equal(env.calls.some(call => /\/(frontend\/update|updates\/stage)$/.test(call.url)), false);
+});
+
+test('a non-admin can view the actual pair without changing channels or update policy', async t => {
+    const env = await mount({ frontendVersion: previewRelease.version, serverVersion: previewRelease.version, requestResponse(url) {
+        if (url.endsWith('/updates/status')) return Response.json(pairedStatus({ admin: false, channel: 'preview', release: previewRelease }));
+    } });
+    t.after(env.dispose);
+    const read = selector => env.w.document.querySelector(selector);
+    read('#ts-tab-maintenance').click(); await flush();
+    const channel = read('#ts-update-channel');
+    assert.equal(channel.value, 'preview');
+    assert.equal(read('.ts-running-channel-name').textContent, '测试版');
+    assert.equal(channel.disabled, true);
+    assert.equal(read('.ts-pair-install').hidden, true);
+    assert.equal(read('.ts-update-check-enabled').disabled, true);
+    assert.equal(read('.ts-check-update').disabled, true);
+    channel.value = 'stable'; channel.dispatchEvent(new env.w.Event('change'));
+    read('.ts-check-update').click(); await flush();
+    assert.equal(channel.value, 'preview');
+    assert.equal(env.calls.some(call => call.url.includes('/pair/')), false);
+});
+
+test('a restored preview shows its active versions and can retry returning to stable', async t => {
+    let prepareAttempts = 0;
+    const failed = pairedStatus({ channel: 'preview', release: previewRelease, state: 'failed', message: 'Release install failed: restored working pair' });
+    const env = await mount({ language: 'en', frontendVersion: previewRelease.version, serverVersion: previewRelease.version, requestResponse(url) {
+        if (url.endsWith('/updates/status')) return Response.json(failed);
+        if (url.endsWith('/pair/check')) return Response.json({ candidate: stableRelease, current: false });
+        if (url.endsWith('/pair/prepare')) return ++prepareAttempts === 1
+            ? Response.json({ error: 'Release not available', code: 'TEMPORARY_FAILURE' }, { status: 409 })
+            : Response.json(pairedStatus({ channel: 'preview', release: previewRelease, pending: stableRelease }));
+    } });
+    t.after(env.dispose);
+    const read = selector => env.w.document.querySelector(selector);
+    read('#ts-tab-maintenance').click(); await flush();
+    assert.match(read('.ts-pair-status').textContent, /previous versions.*Release install failed/);
+    const channel = read('#ts-update-channel');
+    channel.value = 'stable'; channel.dispatchEvent(new env.w.Event('change')); await flush();
+    assert.equal(read('.ts-pair-install').textContent, 'Return to stable');
+    read('.ts-pair-install').click(); read('.ts-pair-prepare').click(); await flush();
+    assert.match(read('.ts-pair-status').textContent, /Release not available/);
+    read('.ts-check-update').click(); await flush();
+    read('.ts-pair-install').click(); read('.ts-pair-prepare').click(); await flush();
+    assert.equal(prepareAttempts, 2);
+    assert.equal(read('.ts-pair-target-version').textContent, stableRelease.version);
+    assert.equal(read('.ts-maintenance-frontend-version').textContent, previewRelease.version);
+    assert.equal(read('.ts-running-channel-name').textContent, 'Preview');
+    assert.equal(env.calls.some(call => /\/(frontend\/update|updates\/stage)$/.test(call.url)), false);
+});
+
+test('checking a manually restored stable pair clears the old preview channel without an error', async t => {
+    let active = pairedStatus({ channel: 'preview', release: previewRelease });
+    const env = await mount({ frontendVersion: stableRelease.version, serverVersion: stableRelease.version, requestResponse(url) {
+        if (url.endsWith('/updates/status')) return Response.json(active);
+        if (url.endsWith('/pair/check')) {
+            active = pairedStatus({ channel: 'stable', release: stableRelease });
+            return Response.json({ candidate: stableRelease, current: true });
+        }
+    } });
+    t.after(env.dispose);
+    const read = selector => env.w.document.querySelector(selector);
+    read('#ts-tab-maintenance').click(); await flush();
+    const channel = read('#ts-update-channel');
+    assert.equal(channel.value, 'preview');
+    channel.value = 'stable'; channel.dispatchEvent(new env.w.Event('change')); await flush();
+    assert.equal(read('.ts-running-channel-name').textContent, '正式版');
+    assert.equal(read('.ts-pair-target-name').textContent, '已是最新正式版');
+    assert.equal(read('.ts-pair-status').hidden, true);
+});
+
+test('paired automatic checks stay on stable and never use split frontend writes', async t => {
+    const policy = { checkEnabled: true, autoUpdate: true };
+    const env = await mount({ appReady: true, extensionSettings: { tavernSprint: { updates: policy } }, requestResponse(url) {
+        if (url.endsWith('/updates/status')) return Response.json(pairedStatus({ policy }));
+        if (url.endsWith('/pair/check')) return Response.json({ candidate: stableRelease, current: false });
+    } });
+    t.after(env.dispose);
+    env.listeners.get('ready')(); await flush(); env.runIdle(); await flush();
+    const checks = env.calls.filter(call => call.url.endsWith('/pair/check'));
+    assert.equal(checks.length, 1);
+    assert.equal(JSON.parse(checks[0].options.body).channel, 'stable');
+    assert.equal(env.calls.some(call => /\/(frontend\/(check|update)|updates\/stage|pair\/prepare)$/.test(call.url)), false);
+});
+
+test('the paired dashboard uses a scheduled stable result and reports a server-confirmed install', async t => {
+    const current = pairedStatus({ message: 'Installed after restart' });
+    current.paired.candidate = stableRelease;
+    const env = await mount({ language: 'en', frontendVersion: '0.1.28', serverVersion: '0.1.28', appReady: true, requestResponse(url) {
+        if (url.endsWith('/updates/status')) return Response.json(current);
+    } });
+    t.after(env.dispose);
+    env.listeners.get('ready')(); await flush(); env.runIdle(); await flush();
+    const doc = env.w.document;
+    doc.querySelector('#ts-tab-maintenance').click(); await flush();
+    assert.equal(doc.querySelector('.ts-pair-target-version').textContent, stableRelease.version);
+    assert.match(doc.querySelector('.ts-pair-status').textContent, /Frontend and server update installed.*Installed after restart/);
+    assert.equal(env.calls.some(call => call.url.includes('/pair/')), false);
+    current.capabilities.canPair = false;
+    current.capabilities.canPairReason = 'Startup adapter not installed';
+    doc.querySelector('#ts-tab-performance').click();
+    doc.querySelector('#ts-tab-maintenance').click(); await flush();
+    assert.equal(doc.querySelector('.ts-pair-install').hidden, true);
+    assert.equal(doc.querySelector('.ts-pair-target-note').textContent, 'Startup adapter not installed');
+});
+
 test('UI reuses early configuration without adding initialization requests',async()=>{
     const env=await mount();
     assert.equal(env.calls.length,0);

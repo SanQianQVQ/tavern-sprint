@@ -54,12 +54,19 @@ export function createUpdateClient({ target, api = API, fetchImpl = globalThis.f
         if (!after.isUpToDate || !after.currentCommitHash.startsWith(updated.shortCommitHash)) throw new Error('前端更新后的版本尚未确认，请重试检查');
         return { ...after, updated: true };
     }
+    function pairReleaseRequest(channel, release = {}) {
+        if (!target) throw new Error('无法确认前端安装目录，请通过酒馆扩展管理器检查更新');
+        return { ...target, channel, ...release };
+    }
     return {
         target, checkFrontend, updateFrontend,
         serverStatus: () => request(`${api}/status`),
         checkServer: () => request(`${api}/check`, {}),
         stageServer: () => request(`${api}/stage`, {}),
         savePolicy: policy => request(`${api}/policy`, policy),
+        checkPair: async channel => request(`${api}/pair/check`, pairReleaseRequest(channel)),
+        preparePair: async ({ channel, id, commit }) => request(`${api}/pair/prepare`, pairReleaseRequest(channel, { releaseId: id, commit })),
+        cancelPair: () => request(`${api}/pair/cancel`, {}),
         async automatic(policy, canContinue = () => policy.checkEnabled && policy.autoUpdate) {
             if (!policy?.checkEnabled) return null;
             const capability = availability();

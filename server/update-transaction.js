@@ -2,13 +2,31 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { acquireUpdateLock } from './update-lock.js';
-import { runCommand,readJson,writeJson,ensureUpdateDirectory,commandOptions,inspectRepository,updateFiles,updateError,replaceRunner,writeText } from './update-common.js';
+import { PAIR_JOURNAL,PAIR_PENDING,PAIR_STATE,runCommand,readJson,writeJson,ensureUpdateDirectory,commandOptions,inspectRepository,updateFiles,updateError,replaceRunner,writeText } from './update-common.js';
 
 async function exists(file) {try{await fs.lstat(file);return true;}catch(error){if(error.code==='ENOENT')return false;throw error;}}
-async function snapshot(root,files) {
+const pairedSource = /^(?:server\.js$|public\/|src\/|\.tavern-sprint-[\w-]+\.json$|\.tavern-sprint-updates\/(?:policy|state|lock-dependencies)\.json$)/;
+async function sourceTarget(root,file,secure) {
+    if(secure) {
+        if(typeof file!=='string'||file!==path.posix.normalize(file)||/[:\\\0]/.test(file)
+            ||file.split('/').includes('..')||!pairedSource.test(file)) {
+            throw updateError('恢复快照包含无效的适配文件路径');
+        }
+        let location=root;
+        const parts=file.split('/');
+        for(const [index,part] of parts.entries()) {
+            location=path.join(location,part);
+            let stat;
+            try {stat=await fs.lstat(location);}catch(error){if(error.code==='ENOENT')break;throw error;}
+            if(index===parts.length-1 ? !stat.isFile() : !stat.isDirectory())throw updateError(`更新适配目标不是普通文件路径：${file}`);
+        }
+    }
+    return path.join(root,file);
+}
+async function snapshot(root,files,{secure=false}={}) {
     const records=[];
     for(const file of files) {
-        const target=path.join(root,file);
+        const target=await sourceTarget(root,file,secure);
         let stat;
         try {stat=await fs.lstat(target);}catch(error){if(error.code==='ENOENT'){records.push({file,absent:true});continue;}throw error;}
         if(!stat.isFile() || !(await fs.realpath(target)).startsWith((await fs.realpath(root))+path.sep))throw updateError(`更新适配目标不是酒馆内的普通文件：${file}`);
@@ -16,9 +34,9 @@ async function snapshot(root,files) {
     }
     return records;
 }
-async function restore(root,records) {
+async function restore(root,records,{secure=false}={}) {
     for(const record of records) {
-        const file=path.join(root,record.file);
+        const file=await sourceTarget(root,record.file,secure);
         if(record.absent)await fs.rm(file,{force:true});
         else {await fs.mkdir(path.dirname(file),{recursive:true});await writeText(file,Buffer.from(record.data,'base64'),record.mode);}
     }
@@ -47,8 +65,14 @@ async function recover(root,directory,journal) {
     await fs.rm(path.join(directory,'pending.json'),{force:true});await fs.rm(path.join(directory,'transaction.json'),{force:true});
     return {applied:false,rolledBack:true};
 }
-async function apply(root,{pluginRoot,runner=runCommand}={}) {
+async function apply(root,{pluginRoot,runner=runCommand,boot=false,dataRoot=globalThis.DATA_ROOT,fetchImpl}={}) {
     const directory=await ensureUpdateDirectory(root),journalFile=path.join(directory,'transaction.json');
+    if(await exists(path.join(directory,PAIR_JOURNAL)) || await exists(path.join(directory,PAIR_PENDING))) {
+        // Keep migration from older lock implementations independent of the paired updater.
+        const { applyPairedUpdate }=await import('./update-pair-transaction.js');
+        const paired=await applyPairedUpdate(root,directory,{pluginRoot,runner,boot,dataRoot,snapshot,restore,fetchImpl});
+        if(paired)return paired;
+    }
     const interrupted=await readJson(journalFile,null);
     if(interrupted) {
         if(interrupted.phase!=='committed')return recover(root,directory,interrupted);
@@ -56,6 +80,9 @@ async function apply(root,{pluginRoot,runner=runCommand}={}) {
     }
     const pending=await readJson(path.join(directory,'pending.json'),null);
     if(!pending)return {applied:false,rolledBack:false};
+    if((await readJson(path.join(directory,PAIR_STATE),null))?.release) {
+        throw updateError('配对通道已接管更新；请取消残留的旧版服务器暂存后重启');
+    }
     const id=randomUUID();
     const journal={...pending,backup:`backup-${id}`,recovery:`recovery-${id}`,phase:'prepared'};
     const locations=resolveTransaction(root,directory,journal);
@@ -121,7 +148,7 @@ export async function applyBeforeServerStart(root, options={}) {
     process.once('exit', onExit);
     try {
         lease.record('runtime.json');
-        return await applyWithLease(root, options, lease);
+        return await applyWithLease(root, {...options,boot:true}, lease);
     } catch (error) {
         process.removeListener('exit', onExit);
         lease.release();

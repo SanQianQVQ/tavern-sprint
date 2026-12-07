@@ -33,6 +33,24 @@ function tryKernelLock(fd) {
 
 const busy = message => Object.assign(new Error(message), {status:409, code:'UPDATE_LOCK_BUSY'});
 
+function acquireKernelLock(file, message) {
+    const fd = fs.openSync(file, 'a+', 0o600);
+    try {
+        if (!tryKernelLock(fd)) throw busy(message);
+        return fd;
+    } catch (error) {
+        fs.closeSync(fd);
+        throw error;
+    }
+}
+
+// A child may outlive the startup process that owns process.lock.
+export function acquirePairedToolLock(root) {
+    const fd = acquireKernelLock(path.join(root,'.tavern-sprint-updates/pair-tools.lock'),
+        '配对更新工具仍在运行；请等待其退出后再启动酒馆以恢复原版本');
+    return () => fs.closeSync(fd);
+}
+
 // Preparation checks the actual primitive before installing the startup hook.
 // A busy gate is supported; do not inspect or alter the owner's diagnostics.
 export function checkUpdateLockSupport(root) {
@@ -47,9 +65,8 @@ export function checkUpdateLockSupport(root) {
 export function acquireUpdateLock(root) {
     root = fs.realpathSync(root);
     const directory = path.join(root, '.tavern-sprint-updates');
-    const fd = fs.openSync(path.join(directory, 'process.lock'), 'a+', 0o600);
+    const fd = acquireKernelLock(path.join(directory, 'process.lock'), '已有酒馆或更新进程运行，请先停止该实例再操作');
     try {
-        if (!tryKernelLock(fd)) throw busy('已有酒馆或更新进程运行，请先停止该实例再操作');
         for (const name of ['runtime.json', 'apply.json']) {
             let previous;
             try { previous = JSON.parse(fs.readFileSync(path.join(directory, name), 'utf8')); }

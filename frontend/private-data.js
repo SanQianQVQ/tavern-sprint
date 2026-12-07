@@ -234,6 +234,9 @@ export function installPrivateDataCache({ globals = globalThis, plan, fetchImpl 
             const body = kind === 'world' ? { name: item[1] } : { collection: item[1], id: item[2] };
             const read = await readBody(kind, body, { headers, refresh: true }, lifetime.signal);
             if (!read.stored) throw new Error(storageError || '正文已读取但未保存：策略禁止缓存、超出容量或操作期间缓存已变化');
+            // A manual refresh can find different bytes with the same file stamp.
+            // Recheck the resident world next time, without touching an open draft.
+            if (kind === 'world') revisions.delete(body.name);
             result.updatedEntries = 1; return result;
         },
         async clear() { check(); return store.clear(scope); },
