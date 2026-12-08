@@ -47,7 +47,25 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: node --test tests/update-locks.test.js
+  offline-scope:
+    name: Determine Android / Termux scope
+    runs-on: ubuntu-24.04
+    outputs:
+      scope: ${{ steps.scope.outputs.scope }}
+      flock-matrix: ${{ steps.scope.outputs.flock-matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.2'
+      - id: scope
+        run: node tools/offline-termux-scope.mjs
   offline-addons:
+    needs: offline-scope
+    if: needs.offline-scope.outputs.scope == 'full'
     strategy:
       fail-fast: false
       matrix:
@@ -137,14 +155,11 @@ jobs:
           path: native-input
           if-no-files-found: error
   offline-flock:
+    needs: offline-scope
+    if: needs.offline-scope.outputs.scope == 'fast' || needs.offline-scope.outputs.scope == 'full'
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { runner: ubuntu-24.04, platform: linux, arch: x64 }
-          - { runner: ubuntu-24.04-arm, platform: linux, arch: arm64 }
-          - { runner: ubuntu-24.04, platform: android, arch: x64 }
-          - { runner: ubuntu-24.04, platform: android, arch: arm64 }
+      matrix: ${{ fromJSON(needs.offline-scope.outputs.flock-matrix) }}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -179,7 +194,11 @@ jobs:
           if-no-files-found: error
   offline-packages:
     name: Build offline ZIP candidates
-    needs: [offline-addons, offline-flock]
+    needs: [offline-scope, offline-addons, offline-flock]
+    if: >-
+      ${{ always() && needs.offline-scope.result == 'success' && needs.offline-flock.result == 'success' &&
+          ((needs.offline-scope.outputs.scope == 'fast' && needs.offline-addons.result == 'skipped') ||
+           (needs.offline-scope.outputs.scope == 'full' && needs.offline-addons.result == 'success')) }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -193,18 +212,27 @@ jobs:
           pattern: offline-native-*
           path: offline-native-results
       - name: Build offline ZIPs from the checked-out revision
+        env:
+          OFFLINE_SCOPE: ${{ needs.offline-scope.outputs.scope }}
         run: |
           ref=HEAD
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then ref="$GITHUB_REF"; fi
-          node tools/offline-native-collect.mjs offline-native-results native-input
+          if [[ "$OFFLINE_SCOPE" == fast ]]; then
+            mv offline-native-results/offline-native-android-x64 native-input
+            chmod 0755 native-input/native-lock/android-x64/flock
+          else
+            node tools/offline-native-collect.mjs offline-native-results native-input
+          fi
           node tools/build-offline-packages.mjs "$ref" native-input offline-dist
       - uses: actions/checkout@v4
+        if: needs.offline-scope.outputs.scope == 'full'
         with:
           repository: SillyTavern/SillyTavern
           ref: 82b64a45c34facbc98ff4b9f33c067d3ccab6a17
           path: offline-host-source
           persist-credentials: false
       - name: Install host dependencies online and verify the ZIPs offline
+        if: needs.offline-scope.outputs.scope == 'full'
         run: |
           for variant in bookworm-slim alpine; do
             base="node:22.23.2-$variant"
@@ -229,7 +257,8 @@ jobs:
           if-no-files-found: error
   offline-desktop-candidates:
     name: Test final ZIPs on ${{ matrix.runner }}
-    needs: offline-packages
+    needs: [offline-scope, offline-packages]
+    if: needs.offline-scope.outputs.scope == 'full'
     strategy:
       fail-fast: false
       matrix:
@@ -313,6 +342,7 @@ jobs:
   offline-termux-candidates:
     name: Test final ZIPs offline in Termux (Android x86_64)
     needs: offline-packages
+    if: ${{ always() && !cancelled() && needs.offline-packages.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -356,7 +386,7 @@ jobs:
             "https://github.com/termux/termux-app/releases/download/v0.118.3/$apk" -o "$work/$apk"
           (cd "$work" && printf '%s  %s\n' '3550e61f4d9eb49b712fd1bd9519dc37085a4d8eb597c57a340f0a64859b7144' "$apk" | sha256sum -c -)
 
-          phase=boot
+          phase=adb
           export ANDROID_USER_HOME="$work/android"
           export ANDROID_AVD_HOME="$work/avd"
           mkdir -p "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME"
@@ -369,17 +399,24 @@ jobs:
           "$adb" keygen "$ADB_VENDOR_KEYS"
           "$adb" -L "tcp:127.0.0.1:$ANDROID_ADB_SERVER_PORT" server nodaemon &
           adb_pid=$!
+          phase=avd-create
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name "$avd" --package 'system-images;android-34;default;x86_64'
+          phase=adb
           kill -0 "$adb_pid"
+          phase=emulator-start-wait
           "$emulator" -avd "$avd" -port 5580 -no-window -no-audio -no-boot-anim -no-snapshot \
             -accel on -gpu swiftshader -cores 2 -memory 4096 &
           emulator_pid=$!
           for attempt in {1..90}; do
-            kill -0 "$emulator_pid" "$adb_pid"
+            phase=adb
+            kill -0 "$adb_pid"
+            phase=emulator-start-wait
+            kill -0 "$emulator_pid"
             if [[ "$(device shell getprop sys.boot_completed)" == 1 ]]; then break; fi
             sleep 2
           done
           [[ "$(device shell getprop sys.boot_completed)" == 1 ]]
+          phase=device-identity
           [[ "$(device emu avd name | sed -n '1p' | tr -d '\r')" == "$avd" ]]
 
           phase=termux-bootstrap
@@ -404,7 +441,7 @@ jobs:
           mkdir "$work/host"
           git -C offline-host-source archive HEAD | tar -xf - -C "$work/host"
           tar -cf "$work/offline-input.tar" -C "$work" host -C "$GITHUB_WORKSPACE" \
-            offline-dist tools/verify-offline-install.mjs tools/offline-network-probe.mjs server/offline-files.js package.json
+            offline-dist tools/verify-offline-install.mjs tools/offline-termux-verification.mjs tools/offline-network-probe.mjs server/offline-files.js package.json
           expected=$(sha256sum "$work/offline-input.tar" | cut -d' ' -f1)
           device shell -T 'run-as com.termux /system/bin/sh -c "cat > files/home/offline-input.tar"' < "$work/offline-input.tar"
           actual=$(device shell -T 'run-as com.termux /system/bin/sha256sum files/home/offline-input.tar' | cut -d' ' -f1)
@@ -442,9 +479,30 @@ jobs:
           GITHUB_ACTIONS=true node tools/verify-offline-install.mjs host offline-dist
           GUEST
           printf 'Termux x86_64: final ZIP verification and same-version reinstall passed without external networking or system flock.\n' >&3
+  offline-termux-gate:
+    name: Android / Termux offline ZIP
+    if: ${{ always() }}
+    needs: [offline-scope, offline-flock, offline-packages, offline-termux-candidates]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.2'
+      - name: Report Termux scope and required upstream results
+        env:
+          SCOPE: ${{ needs.offline-scope.outputs.scope }}
+          SCOPE_RESULT: ${{ needs.offline-scope.result }}
+          FLOCK_RESULT: ${{ needs.offline-flock.result }}
+          PACKAGES_RESULT: ${{ needs.offline-packages.result }}
+          TERMUX_RESULT: ${{ needs.offline-termux-candidates.result }}
+        run: node tools/offline-termux-scope.mjs check
   offline-candidate-summary:
     name: Offline ZIP candidate scope
-    needs: [offline-packages, offline-desktop-candidates, offline-termux-candidates]
+    needs: [offline-scope, offline-packages, offline-desktop-candidates, offline-termux-candidates]
+    if: needs.offline-scope.outputs.scope == 'full'
     runs-on: ubuntu-24.04
     steps:
       - name: Record outstanding release acceptance
@@ -452,5 +510,5 @@ jobs:
           cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
           These ZIPs are test candidates, not release approval. CI runs single-version host tests with external networking blocked on Linux, macOS and Android x86_64 (Termux in AOSP API 34). The Android ELF audit for arm64 does not establish arm64 runtime behavior. On Windows, the firewall check demonstrates that the dedicated test Node executable cannot reach the public TCP target while an unrestricted control can. This does not test a fully disconnected Windows system.
 
-          Before publication, verify the same ZIPs in fully disconnected Windows and Android arm64 Termux environments, and alongside a second real compatible version for the A→B→A test.
+          Before publication, verify the same final ZIP pair with networking blocked in real Termux on Android arm64 and x86_64, not only the Android ELF audit or Linux host tests. If these ZIPs include the 1024 MiB adapter, both Termux architectures must pass the stock 500 MiB and ZIP-local Acorn 1024 MiB checks. Also verify fully disconnected Windows and the A→B→A cycle with another real compatible version.
           SUMMARY

@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { brotliDecompressSync, zstdDecompressSync } from 'node:zlib';
 import { isOfflineMemberPath, verifyInstalledFiles } from '../server/offline-files.js';
+import { observeAcorn, raiseTermuxHostParsers, termuxLockProbe } from './offline-termux-verification.mjs';
 
 const exec = promisify(execFile);
 const [host, archiveA, archiveB] = process.argv.slice(2);
@@ -86,6 +87,7 @@ async function extractPair(directory, destination) {
         if (component === 'backend') {
             for (const key of ['tag','commit','version','pairProtocol','dataEpoch']) assert.equal(manifest[key], pair.manifest[key]);
             assert.deepEqual(manifest.host, pair.manifest.host);
+            pair.backendManifest = manifest;
         } else pair.manifest = manifest;
     }
     return pair;
@@ -102,7 +104,8 @@ async function freePort() {
 let running, output = '', stage = 'preflight';
 const runtimeEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'PATH'));
 runtimeEnv.PATH = path.join(root, 'no-system-tools');
-const run = (script, ...args) => exec(process.execPath, [script, root, ...args], { cwd:root, timeout:30000, env:runtimeEnv });
+let nodeArgs = [];
+const run = (script, ...args) => exec(process.execPath, [...nodeArgs, script, root, ...args], { cwd:root, timeout:30000, env:runtimeEnv });
 async function start() {
     const port = await freePort();
     let cookie;
@@ -114,7 +117,7 @@ async function start() {
         return response;
     };
     output = '';
-    running = spawn(process.execPath, ['server.js', '--port', String(port), '--autorun=false'], { cwd:root, env:runtimeEnv, stdio:['ignore','pipe','pipe'] });
+    running = spawn(process.execPath, [...nodeArgs, 'server.js', '--port', String(port), '--autorun=false'], { cwd:root, env:runtimeEnv, stdio:['ignore','pipe','pipe'] });
     for (const stream of [running.stdout, running.stderr]) stream.on('data', chunk => { output = (output + chunk).slice(-16000); });
     running.on('error', error => { output += error.code; });
     for (let attempt = 0; attempt < 150; attempt++) {
@@ -137,7 +140,7 @@ async function stop(signal = 'SIGTERM') {
     const limit = setTimeout(() => child.kill('SIGKILL'), 3000);
     try {
         child.kill(signal);
-        await exited;
+        return await exited;
     } finally { clearTimeout(limit); }
 }
 
@@ -219,6 +222,48 @@ async function reInstall(pair, backup) {
     await install(pair, true);
 }
 
+async function testRaisedAcorn(pair, observer) {
+    const prepare = path.join(backend, 'tools/prepare-startup.js');
+    const uninstall = path.join(backend, 'tools/uninstall.js');
+    const main = path.join(root, 'src/server-main.js');
+    await run(uninstall);
+    const stock = await fs.readFile(main, 'utf8');
+    const raised = raiseTermuxHostParsers(stock);
+    await fs.writeFile(main, raised);
+    await observer.reset();
+    await run(prepare);
+    await observer.raised();
+    const patched = await fs.readFile(main, 'utf8');
+    assert.match(patched, /TavernSprint upload compression parser begin/);
+    assert.match(patched, /TavernSprint CDN public files begin/);
+    assert.equal(patched.match(/limit: '1024mb'/g)?.length, 2);
+    assert.ok(patched.includes("bodyParser.json({ limit: '1024mb' })"));
+    assert.ok(patched.includes("bodyParser.urlencoded({ extended: true, limit: '1024mb' })"));
+    await observer.reset();
+    const request = await start();
+    await backendWorks(request, pair.manifest.version);
+    const configResponse = await request(api + '/config');
+    assert.equal(configResponse.status, 200);
+    const {consent, uploadCompression} = await configResponse.json();
+    assert.equal(consent.activation.state, 'active');
+    assert.equal(uploadCompression.supported, true);
+    assert.equal(uploadCompression.requiresRestart, false);
+    const cdnResponse = await request(api + '/cdn');
+    assert.equal(cdnResponse.status, 200);
+    const {capabilities} = await cdnResponse.json();
+    assert.equal(capabilities.credentialsProtected, true);
+    assert.equal(capabilities.requiresRestart, false);
+    assert.equal(capabilities.reason, '');
+    await observer.raised();
+    await stop();
+    await run(uninstall);
+    assert.equal(await fs.readFile(main, 'utf8'), raised, 'Uninstall must preserve both native 1024 MiB settings');
+    await fs.writeFile(main, stock);
+    await observer.reset();
+    await run(prepare);
+    await observer.stock();
+}
+
 let scratch;
 try {
     for (const destination of [backend, frontend, config, path.join(root, '.tavern-sprint-updates')]) {
@@ -231,6 +276,13 @@ try {
     if (b) {
         assert.notEqual(a.manifest.version, b.manifest.version);
         assert.equal(a.manifest.dataEpoch, b.manifest.dataEpoch);
+    }
+    stage = 'Termux Acorn ZIP capability';
+    const observer = process.platform === 'android' && await observeAcorn(
+        [a, b].filter(Boolean), scratch, path.join(await fs.realpath(root), 'plugins/tavern-sprint'));
+    if (observer) {
+        nodeArgs = observer.args;
+        await observer.reset();
     }
     const template = await fs.readFile(path.join(root, 'default/config.yaml'), 'utf8');
     await fs.writeFile(config, template.replace(/^enableServerPlugins: false/m, 'enableServerPlugins: true')
@@ -253,8 +305,14 @@ try {
     await activeConsent(request);
     await resources(request);
     stage = 'real lock';
-    await assert.rejects(run(path.join(backend, 'tools/prepare-startup.js'), '--check'));
-    await stop('SIGKILL');
+    const reacquire = process.platform === 'android' && await termuxLockProbe(root, a.backendManifest);
+    if (reacquire) assert.throws(reacquire, {code:'UPDATE_LOCK_BUSY'});
+    else await assert.rejects(run(path.join(backend, 'tools/prepare-startup.js'), '--check'));
+    const killed = await stop('SIGKILL');
+    if (reacquire) {
+        assert.deepEqual(killed, [null, 'SIGKILL'], 'Expected the host to exit by SIGKILL');
+        reacquire();
+    }
 
     stage = 'same-version pair';
     await fs.cp(a.frontend, frontend, { recursive:true });
@@ -262,11 +320,17 @@ try {
     await frontendWorks(request, a.manifest.version);
     await backendWorks(request, a.manifest.version);
     assert.equal((await (await request(api + '/consent')).json()).accepted, true);
-    await stop();
+    const stopped = await stop();
+    if (reacquire) {
+        assert.deepEqual(stopped, [0, null], 'Expected graceful host shutdown without the SIGKILL fallback');
+        reacquire();
+    }
+    if (observer) await observer.stock();
 
     const sentinel = path.join(root, 'data/default-user/offline-install-test.txt');
     await fs.writeFile(sentinel, 'user data survives package replacement', { flag:'wx' });
     const steps = b ? [a, b, a] : [a];
+    const observed = new Set();
     for (const [index, pair] of steps.entries()) {
         stage = `replace pair ${pair.manifest.version}`;
         await reInstall(pair, path.join(scratch, `backup-${index}`));
@@ -276,7 +340,15 @@ try {
         assert.equal((await (await request(api + '/consent')).json()).accepted, true);
         assert.equal(await fs.readFile(sentinel, 'utf8'), 'user data survives package replacement');
         await stop();
+        if (observer) await observer.stock();
+        if (observer && observer.supported.has(pair) && !observed.has(pair)) {
+            stage = `Termux Acorn ZIP load ${pair.manifest.version}`;
+            await testRaisedAcorn(pair, observer);
+            observed.add(pair);
+        }
     }
+    if (observer) console.log('Termux: verified stock 500 MiB without Acorn and native 1024 MiB with ZIP-local Acorn 8.16.0.');
+    else if (process.platform === 'android') console.log('Termux: this ZIP does not include the 1024 MiB Acorn adapter.');
     console.log(b ? 'Offline installation, same-version reinstall and A–B–A passed' : 'Offline installation and same-version reinstall passed');
 } catch (error) {
     // Do not publish native output, file paths, or environment identifiers.
