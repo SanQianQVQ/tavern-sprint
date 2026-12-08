@@ -1,7 +1,7 @@
 const API = '/api/plugins/tavern-sprint/updates';
 
 export function extensionUpdateTarget(moduleUrl, registry) {
-    const match = new URL(moduleUrl).pathname.match(/^\/scripts\/extensions\/third-party\/([^/]+)\/frontend\/index\.js$/);
+    const match = new URL(moduleUrl).pathname.match(/^\/scripts\/extensions\/third-party\/([^/]+)\/frontend\/(?:index|recovery)\.js$/);
     if (!match) return null;
     const name = decodeURIComponent(match[1]);
     if (!name || /[\\/]/.test(name)) return null;

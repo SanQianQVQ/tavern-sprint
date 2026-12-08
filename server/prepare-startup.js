@@ -24,11 +24,13 @@ import { installQuickReplyCatalogPatch } from './quick-reply-catalog-patch.js';
 import { installStartupReadAheadPatch } from './startup-read-ahead-patch.js';
 import { installBackgroundGalleryPatch } from './background-gallery-patch.js';
 import { installCharacterWorkerPatch } from './character-worker-patch.js';
-import { deploymentAccepted, markDeploymentPrepared } from './consent.js';
+import { deploymentAccepted, markDeploymentPrepared, pairedDeploymentReceipt } from './consent.js';
 
 export async function prepareStartup(root) {
     root = path.resolve(root);
-    const consentRequired = !await deploymentAccepted(root);
+    // A paired candidate must reject a damaged receipt before patches or markDeploymentPrepared can change the host.
+    const accepted = process.env.TAVERN_SPRINT_PAIR_BOOT_ID ? await pairedDeploymentReceipt(root) : await deploymentAccepted(root);
+    const consentRequired = !accepted;
     if ((await chatRenderPatchStatus(root)).supported) await removeChatRenderPatch(root);
     const outcomes=await installStartupPatches(root);
     outcomes.compression=await installCompressionPatch(root);

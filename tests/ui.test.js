@@ -8,6 +8,8 @@ import fs from 'node:fs/promises';
 import { JSDOM } from 'jsdom';
 import { IDBFactory } from 'fake-indexeddb';
 import * as features from '../shared/features.js';
+import { TERMS_VERSION } from '../shared/terms.js';
+import { hasCurrentConsent } from '../frontend/consent.js';
 import * as config from '../frontend/config.js';
 import * as runtime from '../frontend/runtime.js';
 import * as updates from '../frontend/updates.js';
@@ -21,9 +23,9 @@ import { createConnectionMonitor } from '../frontend/connection.js';
 import { installTransferPanel, transferPanelMarkup } from '../frontend/transfer-panel.js';
 import { createChatUploadOwnership, chatUploadCompanion } from '../frontend/companion-upload.js';
 import { browserUploadEncodings } from '../frontend/upload-compression.js';
-import { applyStartupOwnership, reconcileCharacterOwnership, reconcileSettingsOwnership, reconcileToolkitOwnership, captureCompanionOwnership, settingsOwnershipTarget } from '../frontend/startup.js';
+import { applyStartupOwnership, reconcileCharacterOwnership, reconcileSettingsOwnership, reconcileToolkitOwnership, captureCompanionOwnership, settingsOwnershipTarget, validateCharacterOwnership } from '../frontend/startup.js';
 
-async function mount({ indexedDB, browserCache = false, frontendVersion = null, serverVersion, language = 'zh-CN', preference, compression, providers = {}, configuredProviders, bridge, early = true, fastConfigResponse, requestResponse, nativeSave, nativeAvailable = true, legacyNative = false, appReady = false, appReadyAlready = false, core = [], assetRuntime, earlyWork, extensionSettings = {} } = {}) {
+async function mount({ indexedDB, browserCache = false, frontendVersion = null, serverVersion, language = 'zh-CN', preference, compression, providers = {}, configuredProviders, bridge, early = true, launcherConsent, fastConfigResponse, requestResponse, nativeSave, nativeAvailable = true, legacyNative = false, appReady = false, appReadyAlready = false, core = [], assetRuntime, earlyWork, extensionSettings = {} } = {}) {
     const dom = new JSDOM('<head></head><body><div id="extensions_settings2"></div><div id="chat"></div><div id="character_template"><img></div><div id="user_avatar_template"><img></div><div id="inline_avatar_template"><img></div></body>', {url:'http://localhost/',runScripts:'outside-only'});
     if (bridge && typeof bridge.settingsAccelerationEnabled === 'boolean' && !bridge.setSettingsAccelerationEnabled) bridge.setSettingsAccelerationEnabled = function (enabled) { this.settingsAccelerationEnabled = enabled; if (!enabled) this.lazyThemeLoadingEnabled = false; };
     dom.window.localStorage.setItem('language', language);
@@ -42,6 +44,7 @@ async function mount({ indexedDB, browserCache = false, frontendVersion = null, 
     w.SillyTavern={getContext:()=>context};
     // index.js is reached only after the separate consent bootstrap has verified acceptance.
     w.__tavernSprintConsentAccepted = true;
+    w.__tavernSprintConsent = launcherConsent;
     w.toastr = { info: message => toasts.push({ type: 'info', message }), warning: message => toasts.push({ type: 'warning', message }), success: message => toasts.push({ type: 'success', message }), error: message => toasts.push({ type: 'error', message }) };
     w.__native = nativeAvailable ? { tavernSprintSaveSettingsConfirmed: async signal => {
         if (nativeSave) await nativeSave({ signal, context, w });
@@ -53,18 +56,19 @@ async function mount({ indexedDB, browserCache = false, frontendVersion = null, 
         }
     } } : {};
     if (legacyNative) { w.__native.saveSettings = () => w.__nativeSave(); w.__nativeSave = w.__native.tavernSprintSaveSettingsConfirmed.bind(null, new AbortController().signal); delete w.__native.tavernSprintSaveSettingsConfirmed; }
-    w.__testDeps={installDebugLog:()=>installDebugLog(w),...workbench,installChatProgressPreference:options=>installChatProgressPreference({...options,globals:w,i18n:localization}),installTheme:options=>workbench.installTheme({...options,globals:w}),installLayout:options=>workbench.installLayout({...options,globals:w}),installResourceProvenance:options=>installResourceProvenance({...options,globals:w}),getI18n:()=>localization,LANGUAGES,createCachePanel,createCdnPanel,createCacheManager:()=>({summary:async()=>({categories:[],entries:0,bytes:0}),dispose(){}}),createDiagnostics: options => createDiagnostics({...options,globals:w}),cacheCapability:(name,capability)=>cacheCapability(name,capability,w),createConnectionMonitor,assetCacheRequested,installAssetCache:options=>installAssetCache({...options,globals:w}),...features,...config,...runtime,...updates,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,captureCompanionOwnership:providers=>captureCompanionOwnership(providers,{globals:w}),reconcileToolkitOwnership:providers=>reconcileToolkitOwnership(providers,{globals:w}),settingsOwnershipTarget,installRuntime: options => runtime.installRuntime({...options,globals:w,document:w.document})};
-    Object.assign(w.__testDeps,{installTransferPanel,transferPanelMarkup,createChatUploadOwnership,chatUploadCompanion,browserUploadEncodings});
+    w.__testDeps={installDebugLog:()=>installDebugLog(w),...workbench,installChatProgressPreference:options=>installChatProgressPreference({...options,globals:w,i18n:localization}),installTheme:options=>workbench.installTheme({...options,globals:w}),installLayout:options=>workbench.installLayout({...options,globals:w}),installResourceProvenance:options=>installResourceProvenance({...options,globals:w}),getI18n:()=>localization,LANGUAGES,createCachePanel,createCdnPanel,createCacheManager:()=>({summary:async()=>({categories:[],entries:0,bytes:0}),dispose(){}}),createDiagnostics: options => createDiagnostics({...options,globals:w}),cacheCapability:(name,capability)=>cacheCapability(name,capability,w),createConnectionMonitor,assetCacheRequested,installAssetCache:options=>installAssetCache({...options,globals:w}),...features,...config,...runtime,...updates,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,captureCompanionOwnership:providers=>captureCompanionOwnership(providers,{globals:w}),reconcileToolkitOwnership:providers=>reconcileToolkitOwnership(providers,{globals:w}),settingsOwnershipTarget,validateCharacterOwnership,installRuntime: options => runtime.installRuntime({...options,globals:w,document:w.document})};
+    Object.assign(w.__testDeps,{installTransferPanel,transferPanelMarkup,createChatUploadOwnership,chatUploadCompanion,browserUploadEncodings,hasCurrentConsent});
     w.__registry={findExtension:()=>null,getExtensionManifest:()=>frontendVersion ? {version:frontendVersion} : null,extensionTypes:{'third-party/tavern-sprint':'local'}};
     let source=await fs.readFile(new URL('../frontend/index.js',import.meta.url),'utf8');
     source=source.replace(/^import .+;\n/gm,'').replace("await import('/scripts/extensions.js')",'globalThis.__registry').replace("await import('/script.js')", 'globalThis.__native').replaceAll('import.meta.url', '"http://localhost/scripts/extensions/third-party/tavern-sprint/frontend/index.js"');
-    await w.eval(`(async()=>{const {installDebugLog,installChatProgressPreference,compactStatus,createSectionNavigation,installTheme,installLayout,iconMarkup,installResourceProvenance,getI18n,LANGUAGES,createCachePanel,createCdnPanel,createCacheManager,createDiagnostics,statusTone,cacheCapability,createConnectionMonitor,assetCacheRequested,installAssetCache,ASSET_CACHE_FEATURES,FEATURES,defaultProviders,normalizeProviders,providerOptions,featureStatus,extensionUpdateTarget,createUpdateClient,waitForUpdateReadiness,detectCapabilities,installRuntime,installCompanionControls,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,reconcileToolkitOwnership,captureCompanionOwnership,settingsOwnershipTarget,installTransferPanel,transferPanelMarkup,createChatUploadOwnership,chatUploadCompanion,browserUploadEncodings}=globalThis.__testDeps;\n${source}\nawait languageInitialization;\n})()`);
+    await w.eval(`(async()=>{const {installDebugLog,installChatProgressPreference,compactStatus,createSectionNavigation,installTheme,installLayout,iconMarkup,installResourceProvenance,getI18n,LANGUAGES,createCachePanel,createCdnPanel,createCacheManager,createDiagnostics,statusTone,cacheCapability,createConnectionMonitor,assetCacheRequested,installAssetCache,ASSET_CACHE_FEATURES,FEATURES,defaultProviders,normalizeProviders,providerOptions,featureStatus,extensionUpdateTarget,createUpdateClient,waitForUpdateReadiness,detectCapabilities,installRuntime,installCompanionControls,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,reconcileToolkitOwnership,captureCompanionOwnership,settingsOwnershipTarget,validateCharacterOwnership,installTransferPanel,transferPanelMarkup,createChatUploadOwnership,chatUploadCompanion,browserUploadEncodings,hasCurrentConsent}=globalThis.__testDeps;\n${source}\nawait languageInitialization;\n})()`).catch(error=>{dom.window.close();throw error;});
     return {w,calls,listeners,context,toasts,localization,runIdle:()=>idle.shift()?.(),dispose:()=>dom.window.close()};
 }
 const flush = () => new Promise(resolve=>setImmediate(resolve));
 
 const previewRelease = { id: 42, tag: 'v0.1.31-beta.1', version: '0.1.31-beta.1', channel: 'preview', commit: 'a'.repeat(40) };
 const stableRelease = { id: 41, tag: 'v0.1.30', version: '0.1.30', channel: 'stable', commit: 'b'.repeat(40) };
+const pairedRestartGuide = '暂存更新不会改变当前正在运行的版本。请保存聊天后重启酒馆，再刷新页面。请在全过程中保持互联网连接。';
 function pairedStatus({ channel = 'stable', release = null, pending, message, admin = true, state = pending ? 'staged' : 'idle', policy = { checkEnabled: true, autoUpdate: false } } = {}) {
     return {
         policy, isAdmin: admin, server: { currentVersion: '0.1.27' },
@@ -111,7 +115,7 @@ test('paired maintenance reviews and prepares the preview, then cancels without 
     assert.equal(slot.dataset.pairState, 'staged');
     assert.equal(slot.querySelector('.ts-pair-target-name').textContent, '待重启');
     assert.equal(slot.querySelector('.ts-pair-target-version').textContent, previewRelease.version);
-    assert.deepEqual([...slot.querySelectorAll('.ts-pair-restart li')].map(node => node.textContent), ['保存聊天', '重启酒馆', '刷新页面']);
+    assert.equal(slot.querySelector('p.ts-pair-restart').textContent, pairedRestartGuide);
     assert.equal(slot.querySelector('.ts-pair-restart').hidden, false);
     assert.equal(read('.ts-update-check-enabled').disabled, true);
     assert.equal(channel.disabled, true);
@@ -172,6 +176,7 @@ test('a restored preview shows its active versions and can retry returning to st
     assert.equal(read('.ts-pair-target-version').textContent, stableRelease.version);
     assert.equal(read('.ts-maintenance-frontend-version').textContent, previewRelease.version);
     assert.equal(read('.ts-running-channel-name').textContent, 'Preview');
+    assert.match(read('p.ts-pair-restart').textContent, /does not change.*Save your chats.*Stay connected to the internet/);
     assert.equal(env.calls.some(call => /\/(frontend\/update|updates\/stage)$/.test(call.url)), false);
 });
 
@@ -208,6 +213,89 @@ test('paired automatic checks stay on stable and never use split frontend writes
     assert.equal(env.calls.some(call => /\/(frontend\/(check|update)|updates\/stage|pair\/prepare)$/.test(call.url)), false);
 });
 
+test('ZIP maintenance disables automatic updates without blocking the manual check', async t => {
+    const status = pairedStatus({ policy: { checkEnabled: true, autoUpdate: true } });
+    status.capabilities.canPairSchedule = false;
+    const env = await mount({ appReady: true, requestResponse(url) {
+        if (url.endsWith('/updates/status')) return Response.json(status);
+        if (url.endsWith('/pair/check')) return Response.json({ candidate: stableRelease, current: false });
+    } });
+    t.after(env.dispose);
+    env.listeners.get('ready')(); await flush(); env.runIdle(); await flush();
+    const doc = env.w.document;
+    doc.querySelector('#ts-tab-maintenance').click(); await flush();
+    const check = doc.querySelector('.ts-check-update');
+    assert.equal(doc.querySelector('.ts-update-check-enabled').disabled, true);
+    assert.equal(doc.querySelector('.ts-update-auto-enabled').disabled, true);
+    assert.match(doc.querySelector('.ts-update-policy').textContent, /ZIP 安装只支持手动检查和更新/);
+    assert.equal(env.calls.filter(call => call.url.endsWith('/pair/check')).length, 0);
+    assert.equal(check.disabled, false);
+    check.click(); await flush();
+    assert.equal(env.calls.filter(call => call.url.endsWith('/pair/check')).length, 1);
+    assert.equal(doc.querySelector('.ts-pair-target-version').textContent, stableRelease.version);
+});
+
+test('ZIP maintenance distinguishes a result, a pending restart, and a restart that did not apply', async t => {
+    let paired = pairedStatus();
+    const env = await mount({ requestResponse(url) {
+        if (url.endsWith('/updates/status')) return Response.json({
+            ...paired, capabilities: { ...paired.capabilities, canPairSchedule: false },
+        });
+        if (url.endsWith('/pair/check')) return Response.json({ candidate: stableRelease, current: false });
+    } });
+    t.after(env.dispose);
+    const read = selector => env.w.document.querySelector(selector);
+    read('#ts-tab-maintenance').click(); await flush();
+    read('.ts-check-update').click(); await flush();
+    assert.equal(read('.ts-pair-target-name').textContent, '发现版本');
+    read('.ts-pair-install').click();
+    assert.match(read('.ts-pair-confirm').textContent, /暂存时核对宿主和运行环境的兼容性/);
+
+    async function refresh(state) {
+        paired = state;
+        read('#ts-tab-performance').click();
+        read('#ts-tab-maintenance').click(); await flush();
+    }
+    await refresh(pairedStatus({ pending: stableRelease }));
+    assert.equal(read('.ts-pair-target-name').textContent, '待重启');
+    assert.equal(read('p.ts-pair-restart').textContent, pairedRestartGuide);
+
+    const message = '前后端继续运行原版本。请查看服务器日志，联网后重新检查并暂存。';
+    const notApplied = pairedStatus({ state: 'failed', message });
+    notApplied.paired.failedBeforeSwap = true;
+    await refresh(notApplied);
+    assert.equal(read('.ts-pair-target-name').textContent, '更新未应用');
+    assert.equal(read('.ts-pair-target-note').textContent, message);
+    assert.equal(read('.ts-check-update').disabled, false);
+});
+
+test('ZIP keeps the online restart guidance when the staging response is lost', async t => {
+    let pending;
+    const env = await mount({ requestResponse(url) {
+        if (url.endsWith('/updates/status')) {
+            const status = pairedStatus({ pending });
+            status.capabilities.canPairSchedule = false;
+            return Response.json(status);
+        }
+        if (url.endsWith('/pair/check')) return Response.json({ candidate: stableRelease, current: false });
+        if (url.endsWith('/pair/prepare')) {
+            pending = stableRelease;
+            throw new TypeError('Connection lost');
+        }
+    } });
+    t.after(env.dispose);
+    const read = selector => env.w.document.querySelector(selector);
+    read('#ts-tab-maintenance').click(); await flush();
+    read('.ts-check-update').click(); await flush();
+    read('.ts-pair-install').click();
+    read('.ts-pair-prepare').click(); await flush();
+    assert.equal(read('.ts-pair-target-name').textContent, '待重启');
+    assert.equal(read('.ts-pair-target-version').textContent, stableRelease.version);
+    assert.match(read('.ts-pair-target-note').textContent, /Connection lost/);
+    assert.equal(read('.ts-pair-restart').hidden, false);
+    assert.equal(read('p.ts-pair-restart').textContent, pairedRestartGuide);
+});
+
 test('the paired dashboard uses a scheduled stable result and reports a server-confirmed install', async t => {
     const current = pairedStatus({ message: 'Installed after restart' });
     current.paired.candidate = stableRelease;
@@ -241,25 +329,30 @@ test('UI without early bootstrap obtains configuration in one request',async()=>
     assert.deepEqual(env.calls.map(c=>c.url),['/api/plugins/tavern-sprint/config']);
     env.dispose();
 });
-test('saved external intent is synchronized with disabled actual bridge on save and on a second switch',async()=>{
+test('saving an unchanged external intent leaves the bridge alone until an explicit switch',async()=>{
     const env=await mount({providers:{saveQueue:'baibaoku',quickReplyRead:'native'},bridge:{installed:true,settingsAccelerationEnabled:false}});
     env.w.document.querySelector('.ts-save').click(); await flush();
-    let updates=env.calls.filter(c=>c.url.includes('fast-config'));
-    assert.equal(updates.length,1); assert.equal(JSON.parse(updates[0].options.body).settingsAccelerationEnabled,true);
-    env.w.document.querySelector('#ts-saveQueue').value='tavern';
-    env.w.document.querySelector('.ts-save').click(); await flush();
-    updates=env.calls.filter(c=>c.url.includes('fast-config'));
-    assert.equal(updates.length,2); assert.equal(JSON.parse(updates[1].options.body).settingsAccelerationEnabled,false);
+    assert.equal(env.calls.filter(c=>c.url.includes('fast-config')).length,0);
+    for (const owner of ['tavern','baibaoku']) {
+        env.w.document.querySelector('#ts-saveQueue').value=owner;
+        env.w.document.querySelector('.ts-save').click(); await flush();
+        assert.equal(env.toasts.at(-1).type,'success');
+    }
+    const updates=env.calls.filter(c=>c.url.includes('fast-config'));
+    assert.deepEqual(updates.map(call=>JSON.parse(call.options.body).settingsAccelerationEnabled),[false,true]);
     env.dispose();
 });
-test('saving ownership resynchronizes after another panel changes the bridge',async()=>{
+test('an unrelated save does not overwrite another panel’s choice for the BaiBaoKu bridge',async()=>{
     const bridge={installed:true,settingsAccelerationEnabled:true};
     const env=await mount({providers:{saveQueue:'baibaoku',quickReplyRead:'native'},bridge});
     await env.listeners.get('settled')();
     bridge.settingsAccelerationEnabled=false;
+    env.w.document.querySelector('#ts-chatIndex').value='tavern';
     env.w.document.querySelector('.ts-save').click(); await flush();
-    const updates=env.calls.filter(c=>c.url.includes('fast-config'));
-    assert.equal(updates.length,1); assert.equal(JSON.parse(updates[0].options.body).settingsAccelerationEnabled,true);
+    assert.equal(env.toasts.at(-1).type,'success');
+    assert.equal(env.calls.filter(c=>c.url.includes('fast-config')).length,0);
+    assert.equal(bridge.settingsAccelerationEnabled,false);
+    assert.equal(JSON.parse(env.calls.find(c=>c.url.endsWith('/config')&&c.options?.method==='POST').options.body).providers.saveQueue,'baibaoku');
     env.dispose();
 });
 test('taking settings ownership disables the dependent BaiBaoKu lazy-theme optimization',async()=>{
@@ -485,8 +578,301 @@ test('a successful HTTP response with different TavernSprint providers is not fu
     assert.equal(env.calls.filter(call => call.url === '/api/settings/save').length, 0);
 });
 
+test('explicit save confirms the configured choice even while a disabled capability stays native', async t => {
+    const configuredProviders = { ...features.defaultProviders(), characterStreaming: 'tavern' };
+    const providers = { ...configuredProviders, characterStreaming: 'native' };
+    const capabilities = Object.fromEntries(Object.keys(features.FEATURES).map(name => [name, { supported: true }]));
+    capabilities.characterStreaming = { supported: false, reason: 'Source adapter unavailable', requiresRestart: true };
+    const response = { providers, configuredProviders, capabilities };
+    const env = await mount({ early: false, requestResponse(url) {
+        if (url.endsWith('/config')) return Response.json(response);
+    } });
+    t.after(env.dispose);
+    const field = env.w.document.querySelector('#ts-characterStreaming');
+    assert.equal(field.value, 'tavern');
+    assert.equal(field.querySelector('option[value=tavern]').disabled, false);
+    assert.equal(field.closest('.ts-feature').querySelector('.ts-feature-status').dataset.state,'restart');
+    env.w.document.querySelector('.ts-save').click(); await flush();
+    assert.equal(env.toasts.at(-1)?.type, 'success');
+    const saved = env.calls.find(call => call.url.endsWith('/config') && call.options?.method === 'POST');
+    assert.equal(JSON.parse(saved.options.body).providers.characterStreaming, 'tavern');
+    const native = env.calls.find(call => call.url === '/api/settings/save');
+    assert.equal(JSON.parse(native.options.body).extension_settings.tavernSprint.providers.characterStreaming, 'tavern');
+    assert.equal(field.value, 'tavern');
+    assert.match(field.parentElement.querySelector('.ts-feature-help').textContent, /Source adapter unavailable/);
+});
+
+const capabilitySet = () => Object.fromEntries(Object.keys(features.FEATURES).map(name => [name, { supported:true }]));
+const adapterMismatch = { supported:false, confirmedIncompatible:true, reason:'The installed source does not match this adapter.' };
+const consentFor = scope => ({ version:TERMS_VERSION, scope, accepted:true, deploymentAccepted:true, activation:{state:'active'} });
+
+for (const scope of ['account-a','account-b']) test(`workbench fallback only uses configuration for the launcher’s scope (${scope})`, async t => {
+    const calls=[];
+    const opened = mount({early:false,launcherConsent:consentFor('account-a'),requestResponse(url, options) {
+        calls.push([url,new Headers(options.headers).get('X-TavernSprint-Config-Scope')]);
+        return Response.json({providers:features.defaultProviders(),capabilities:capabilitySet(),consent:consentFor(scope)});
+    } });
+    if (scope==='account-a') t.after((await opened).dispose);
+    else await assert.rejects(opened,{code:'CONFIG_SCOPE_CHANGED'});
+    assert.deepEqual(calls,[['/api/plugins/tavern-sprint/config','account-a']]);
+});
+
+for (const status of [401,403,409]) test(`workbench fallback does not activate after a scoped HTTP ${status}`, async t => {
+    const calls=[];
+    const opened=mount({early:false,launcherConsent:consentFor('account-a'),requestResponse(url,options) {
+        calls.push([url,new Headers(options.headers).get('X-TavernSprint-Config-Scope')]);
+        return new Response(null,{status});
+    } });
+    t.after(async()=>{(await opened.catch(()=>null))?.dispose();});
+    await assert.rejects(opened,{code:'CONFIG_SCOPE_CHANGED'});
+    assert.deepEqual(calls,[['/api/plugins/tavern-sprint/config','account-a']]);
+});
+
+for (const { name, capability, status } of [
+    { name:'characterStreaming', capability:{supported:false,requiresRestart:true,reason:'Restart required'}, status:'restart' },
+    { name:'thumbnailCache', capability:{supported:true} },
+]) test(`a user can save ${name} while it cannot run on this page`, async t => {
+    const initial = {providers:features.defaultProviders(),capabilities:{...capabilitySet(),[name]:capability}};
+    const env = await mount({ early:false, requestResponse(url, options) {
+        if (!url.endsWith('/config')) return;
+        if (options?.method !== 'POST') return Response.json(initial);
+        const configuredProviders = JSON.parse(options.body).providers;
+        return Response.json({...initial,configuredProviders,
+            providers:capability.supported ? configuredProviders : {...configuredProviders,[name]:'native'}});
+    } });
+    t.after(env.dispose);
+    const field = env.w.document.querySelector('#ts-'+name);
+    assert.equal(field.value,'native');
+    assert.equal(field.disabled,false);
+    assert.equal(field.querySelector('option[value=tavern]').disabled,false);
+    field.value='tavern';
+    field.dispatchEvent(new env.w.Event('change',{bubbles:true}));
+    env.w.document.querySelector('.ts-save').click(); await flush();
+    assert.equal(env.toasts.at(-1)?.type,'success');
+    assert.equal(env.context.extensionSettings.tavernSprint.providers[name],'tavern');
+    if (status) assert.equal(field.closest('.ts-feature').querySelector('.ts-feature-status').dataset.state,status);
+    else assert.equal(env.w.tavernSprint.snapshot().providers.thumbnailCache,'native');
+});
+
+test('a confirmed fallback explains the changed choice; compatibility recovery only unlocks it', async t => {
+    for (const restored of [false,true]) {
+        const state = {
+            providers:features.defaultProviders(),
+            capabilities:{...capabilitySet(),backgroundGalleryLazy:restored ? {supported:true} : adapterMismatch},
+            providerFallbacks:{backgroundGalleryLazy:adapterMismatch.reason},
+        };
+        const env = await mount({early:false, requestResponse(url, options) {
+            if (!url.endsWith('/config')) return;
+            if (options?.method !== 'POST') return Response.json(state);
+            const body = JSON.parse(options.body);
+            return Response.json(body.providers.backgroundGalleryLazy === 'tavern' && body.reenableProviders?.includes('backgroundGalleryLazy')
+                ? { providers:body.providers, capabilities:state.capabilities }
+                : { ...state, providers:{...body.providers,backgroundGalleryLazy:'native'} });
+        } });
+        t.after(env.dispose);
+        const field = env.w.document.querySelector('#ts-backgroundGalleryLazy');
+        assert.equal(field.value,'native');
+        assert.equal(field.querySelector('option[value=tavern]').disabled,!restored);
+        const row = field.closest('.ts-feature');
+        assert.equal(row.querySelector('.ts-feature-status').textContent,'已切回酒馆默认');
+        assert.equal(row.querySelector('.ts-feature-description').hidden,false);
+        assert.equal(row.querySelector('.ts-feature-help').textContent,adapterMismatch.reason);
+        if (restored) {
+            const save = env.w.document.querySelector('.ts-save');
+            const writes = () => env.calls.filter(call=>call.url.endsWith('/config')&&call.options?.method==='POST');
+            env.w.document.querySelector('#ts-readCoalescing').value='native';
+            save.click(); await flush();
+            assert.equal(env.toasts.at(-1)?.type,'success');
+            assert.equal(JSON.parse(writes().at(-1).options.body).reenableProviders,undefined);
+            field.value='tavern';
+            save.click(); await flush();
+            assert.deepEqual(JSON.parse(writes().at(-1).options.body).reenableProviders,['backgroundGalleryLazy']);
+            assert.equal(env.toasts.at(-1)?.type,'success');
+            const saved = env.w.document.querySelector('#ts-backgroundGalleryLazy');
+            assert.equal(saved.value,'tavern');
+            assert.notEqual(saved.closest('.ts-feature').querySelector('.ts-feature-status').dataset.state,'fallback');
+        }
+    }
+});
+
+for (const confirmed of [true,false]) test(`a stale provider save ${confirmed?'accepts only the confirmed fallback':'does not accept an unmarked fallback'}`, async t => {
+    const initial = {providers:features.defaultProviders(),capabilities:capabilitySet()};
+    const env = await mount({early:false, requestResponse(url, options) {
+        if (!url.endsWith('/config')) return;
+        if (options?.method !== 'POST') return Response.json(initial);
+        const selected = JSON.parse(options.body).providers;
+        return Response.json({
+            providers:{...selected, backgroundGalleryLazy:'native'},
+            capabilities:{...initial.capabilities,backgroundGalleryLazy:confirmed ? adapterMismatch : {supported:false,reason:'Temporarily unavailable'}},
+        });
+    } });
+    t.after(env.dispose);
+    const read = selector => env.w.document.querySelector(selector);
+    read('#ts-backgroundGalleryLazy').value='tavern';
+    read('#ts-readCoalescing').value='native';
+    read('.ts-save').click(); await flush();
+    assert.equal(env.toasts.at(-1)?.type,confirmed?'success':'error');
+    const native = env.calls.find(call=>call.url==='/api/settings/save');
+    if (!confirmed) { assert.equal(native,undefined); return; }
+    const preferences = JSON.parse(native.options.body).extension_settings.tavernSprint.providers;
+    assert.equal(preferences.backgroundGalleryLazy,'native');
+    assert.equal(preferences.readCoalescing,'native');
+    assert.equal(read('#ts-backgroundGalleryLazy').value,'native');
+    assert.equal(read('#ts-backgroundGalleryLazy option[value=tavern]').disabled,true);
+    assert.equal(read('#ts-backgroundGalleryLazy').closest('.ts-feature').querySelector('.ts-feature-status').textContent,'已切回酒馆默认');
+});
+
+test('an unrelated save in an old tab cannot re-enable a reverted setting after compatibility recovers', async t => {
+    const initial = {providers:{...features.defaultProviders(),backgroundGalleryLazy:'tavern'},capabilities:capabilitySet()};
+    const env = await mount({early:false, requestResponse(url, options) {
+        if (!url.endsWith('/config')) return;
+        if (options?.method !== 'POST') return Response.json(initial);
+        return Response.json({...initial,
+            providers:{...JSON.parse(options.body).providers,backgroundGalleryLazy:'native'},
+            providerFallbacks:{backgroundGalleryLazy:adapterMismatch.reason}});
+    } });
+    t.after(env.dispose);
+    env.w.document.querySelector('#ts-readCoalescing').value='native';
+    env.w.document.querySelector('.ts-save').click(); await flush();
+    assert.equal(env.toasts.at(-1)?.type,'success');
+    const saved = env.calls.find(call=>call.url.endsWith('/config')&&call.options?.method==='POST');
+    assert.equal(JSON.parse(saved.options.body).providers.backgroundGalleryLazy,'tavern');
+    assert.equal(JSON.parse(saved.options.body).reenableProviders,undefined);
+    assert.equal(env.w.document.querySelector('#ts-backgroundGalleryLazy').value,'native');
+    assert.equal(env.context.extensionSettings.tavernSprint.providers.backgroundGalleryLazy,'native');
+    assert.equal(env.context.extensionSettings.tavernSprint.providers.readCoalescing,'native');
+});
+
+test('a recovered feature can explicitly switch from BaiBaoKu back to TavernSprint', async t => {
+    const bridge = characterBridge(true);
+    const state = {
+        providers:{...features.defaultProviders(),characterCatalog:'baibaoku'},
+        capabilities:capabilitySet(), consent:consentFor('account-a'),
+        providerFallbacks:{characterCatalog:adapterMismatch.reason},
+    };
+    const env = await mount({early:false, bridge, requestResponse(url, options) {
+        if (!url.endsWith('/config')) return;
+        if (options?.method !== 'POST') return Response.json(state);
+        const body = JSON.parse(options.body);
+        if (body.reenableProviders?.includes('characterCatalog')) {
+            return Response.json({providers:body.providers,capabilities:state.capabilities,consent:state.consent});
+        }
+        return Response.json({...state,providers:{...body.providers,characterCatalog:'native'}});
+    } });
+    t.after(env.dispose);
+    const field = env.w.document.querySelector('#ts-characterCatalog');
+    assert.equal(field.value,'baibaoku');
+    assert.equal(field.querySelector('option[value=tavern]').disabled,false);
+    field.value='tavern';
+    field.dispatchEvent(new env.w.Event('change',{bubbles:true}));
+    env.w.document.querySelector('.ts-save').click(); await flush();
+    const saved = env.calls.find(call=>call.url.endsWith('/config')&&call.options?.method==='POST');
+    assert.deepEqual(JSON.parse(saved.options.body).reenableProviders,['characterCatalog']);
+    const companion = env.calls.find(call=>call.url.includes('fast-config'));
+    assert.deepEqual(JSON.parse(companion.options.body),{characterListAccelerationEnabled:false});
+    assert.equal(bridge.characterListAccelerationEnabled,false);
+    assert.equal(env.context.extensionSettings.tavernSprint.providers.characterCatalog,'tavern');
+    assert.equal(env.w.document.querySelector('#ts-characterCatalog').value,'tavern');
+    assert.equal(env.toasts.at(-1)?.type,'success');
+});
+
+for (const mode of ['incompatible','held','wrong-scope','scope-conflict']) test(`stale character ownership preflights ${mode} before any companion writes`, async t => {
+    const bridge = characterBridge(true);
+    const initial = {providers:features.defaultProviders(),capabilities:capabilitySet(),consent:consentFor('account-a')};
+    const latest = mode === 'held' ? {...initial,providerFallbacks:{characterStreaming:adapterMismatch.reason}}
+        : {...initial,capabilities:{...initial.capabilities,characterStreaming:adapterMismatch},
+            consent:consentFor(mode==='wrong-scope'?'account-b':'account-a')};
+    let reads=0;
+    const env = await mount({early:false, bridge, requestResponse(url, options) {
+        if (!url.endsWith('/config')) return;
+        if (options?.method !== 'POST') {
+            if (reads++ === 0) return Response.json(initial);
+            return mode==='scope-conflict'
+                ? Response.json({code:'CONFIG_SCOPE_CHANGED'},{status:409})
+                : Response.json(latest);
+        }
+        const selected = JSON.parse(options.body).providers;
+        return Response.json({...latest,providers:{...selected,characterStreaming:'native'}});
+    } });
+    t.after(env.dispose);
+    env.w.document.querySelector('#ts-characterStreaming').value='tavern';
+    env.w.document.querySelector('.ts-save').click(); await flush();
+    assert.equal(reads,2);
+    const preflight = env.calls.filter(call=>call.url.endsWith('/config')&&call.options?.method!=='POST')[1];
+    assert.equal(new Headers(preflight.options.headers).get('X-TavernSprint-Config-Scope'),'account-a');
+    assert.equal(bridge.characterListAccelerationEnabled,true);
+    assert.equal(env.calls.some(call=>call.url.includes('fast-config')),false);
+    if (mode==='wrong-scope' || mode==='scope-conflict') {
+        assert.equal(env.toasts.at(-1)?.type,'error');
+        assert.match(env.toasts.at(-1).message,/账号已改变/);
+        assert.equal(env.calls.some(call=>call.options?.method==='POST'),false);
+        return;
+    }
+    assert.equal(env.toasts.at(-1)?.type,'success');
+    const saved = env.calls.find(call=>call.url.endsWith('/config')&&call.options?.method==='POST');
+    assert.equal(JSON.parse(saved.options.body).expectedScope,'account-a');
+    assert.equal(JSON.parse(saved.options.body).reenableProviders,undefined);
+    assert.equal(env.w.document.querySelector('#ts-characterStreaming').value,'native');
+});
+
+async function mountWithUnavailableProviders(t, choices, unavailable) {
+    const configuredProviders = { ...features.defaultProviders(), quickReplyRead:'native', ...choices };
+    const capabilities = Object.fromEntries(Object.keys(features.FEATURES).map(name => [name, { supported:true }]));
+    for (const name of unavailable) capabilities[name] = { supported:false, reason:'Source adapter unavailable' };
+    const bridge = characterBridge(false);
+    const env = await mount({ early:false, bridge, requestResponse(url, options) {
+        if (!url.endsWith('/config')) return;
+        const configured = options?.method === 'POST' ? JSON.parse(options.body).providers : configuredProviders;
+        const providers = { ...configured, ...Object.fromEntries(unavailable.map(name=>[name,'native'])) };
+        return Response.json({ providers, configuredProviders:configured, capabilities });
+    } });
+    t.after(env.dispose);
+    return { env, bridge };
+}
+
+for (const { unavailable, external, flag } of [
+    { unavailable:'characterStreaming', external:'characterCatalog', flag:'characterListAccelerationEnabled' },
+    { unavailable:'settingsStreaming', external:'saveQueue', flag:'settingsAccelerationEnabled' },
+]) {
+    test(`cannot save competing ownership while ${unavailable} is temporarily unavailable`, async t => {
+        const { env, bridge } = await mountWithUnavailableProviders(t,{[unavailable]:'tavern'},[unavailable]);
+        const read = selector => env.w.document.querySelector(selector);
+        const writes = () => env.calls.filter(call=>call.options?.method==='POST');
+        read('#ts-'+external).value='baibaoku';
+        read('.ts-save').click(); await flush();
+        assert.equal(env.toasts.at(-1)?.type,'error');
+        assert.match(read('.ts-feedback').textContent,/不能同时/);
+        assert.equal(bridge[flag],false);
+        assert.deepEqual(writes(),[]);
+        assert.equal(read('#ts-'+unavailable).value,'tavern');
+
+        read('#ts-'+unavailable).value='native';
+        read('.ts-save').click(); await flush();
+        assert.equal(env.toasts.at(-1)?.type,'success');
+        assert.equal(bridge[flag],true);
+        const saved = JSON.parse(writes().find(call=>call.url.endsWith('/config')).options.body).providers;
+        assert.equal(saved[unavailable],'native');
+        assert.equal(saved[external],'baibaoku');
+    });
+}
+
+test('saving an unrelated feature leaves existing competing ownership choices untouched', async t => {
+    const choices = { characterStreaming:'tavern', characterCatalog:'baibaoku', settingsStreaming:'tavern', saveQueue:'baibaoku' };
+    const { env, bridge } = await mountWithUnavailableProviders(t, choices, ['characterStreaming','settingsStreaming']);
+    env.w.document.querySelector('#ts-chatIndex').value='tavern';
+    env.w.document.querySelector('.ts-save').click(); await flush();
+    assert.equal(env.toasts.at(-1)?.type,'success');
+    assert.equal(env.calls.some(call=>call.url.includes('fast-config')),false);
+    assert.equal(bridge.characterListAccelerationEnabled,false);
+    assert.equal(bridge.settingsAccelerationEnabled,false);
+    const saved = JSON.parse(env.calls.find(call=>call.url.endsWith('/config')&&call.options?.method==='POST').options.body).providers;
+    for (const [name,value] of Object.entries(choices)) assert.equal(saved[name],value);
+});
+
 test('frontend-only installations keep native saving and confirm separate requests on consecutive saves', async t => {
     const env = await mount({ early: false, legacyNative: true, requestResponse: (url, options) => url.endsWith('/config') && options?.method !== 'POST' ? new Response('', { status: 404 }) : undefined }); t.after(env.dispose);
+    assert.equal(new Headers(env.calls[0].options.headers).has('X-TavernSprint-Config-Scope'),false);
+    assert.equal(env.w.tavernSprint.snapshot().active,true);
     env.context.extensionSettings.otherUnsaved = { preserved: true };
     for (let index = 0; index < 2; index++) {
         env.w.document.querySelector('.ts-save').click(); await flush();
@@ -500,6 +886,7 @@ test('frontend-only installations keep native saving and confirm separate reques
 });
 test('BaiBaoKu dependency mismatch fails before native persistence and raises an error toast', async t => {
     const env = await mount({ bridge: { installed: true, settingsAccelerationEnabled: true }, fastConfigResponse: () => Response.json({ ok: true, data: { settingsAccelerationEnabled: false, lazyThemeLoadingEnabled: true } }) }); t.after(env.dispose);
+    env.w.document.querySelector('#ts-settingsStreaming').value='tavern';
     env.w.document.querySelector('.ts-save').click(); await flush();
     assert.deepEqual(env.toasts.map(value => value.type), ['error']);
     assert.match(env.toasts[0].message, /主题/);
@@ -544,6 +931,26 @@ test('update switches are separate and persist through a confirmed native save',
     assert.equal(env.w.document.querySelector('.ts-feedback').textContent,'策略已保存');
     assert.equal(env.w.document.querySelector('.ts-feedback').dataset.tone,'running');
     assert.ok(env.toasts.some(toast=>toast.type==='success'));
+});
+
+test('saving maintenance policy does not write providers or switch either BaiBaoKu reader', async t => {
+    const bridge=characterBridge(false);
+    const savedProviders={...features.defaultProviders(),saveQueue:'baibaoku',quickReplyRead:'native',characterCatalog:'baibaoku'};
+    const env=await mount({ providers:savedProviders, bridge, extensionSettings:{tavernSprint:{providers:savedProviders}} });
+    t.after(env.dispose);
+    env.w.document.querySelector('#ts-tab-maintenance').click(); await flush();
+    const check=env.w.document.querySelector('.ts-update-check-enabled');
+    check.checked=false; check.dispatchEvent(new env.w.Event('change',{bubbles:true}));
+    env.w.document.querySelector('.ts-save').click(); await flush();
+    assert.equal(env.toasts.at(-1)?.type,'success');
+    assert.equal(env.calls.filter(call=>call.url.endsWith('/updates/policy')).length,1);
+    assert.equal(env.calls.filter(call=>call.url.endsWith('/config')&&call.options?.method==='POST'||call.url.includes('fast-config')).length,0);
+    assert.equal(bridge.settingsAccelerationEnabled,false);
+    assert.equal(bridge.characterListAccelerationEnabled,false);
+    const native=env.calls.find(call=>call.url==='/api/settings/save');
+    const nativeSettings=JSON.parse(native.options.body).extension_settings.tavernSprint;
+    assert.deepEqual(nativeSettings.providers,savedProviders);
+    assert.deepEqual(nativeSettings.updates,{checkEnabled:false,autoUpdate:false});
 });
 
 test('update policy rejection keeps choices and cannot emit a successful settings toast', async t => {
@@ -728,17 +1135,21 @@ test('first compression installation explains required server restart',async()=>
     assert.equal(env.w.document.querySelector('.ts-restart').hidden,false);assert.match(env.w.document.querySelector('.ts-restart').textContent,/全局压缩/);
     env.w.document.querySelector('.ts-save').click();await flush();assert.equal(env.toasts.at(-1).type,'success');assert.doesNotMatch(env.toasts.at(-1).message,/无需重启/);env.dispose();
 });
-test('browser without storage cannot enable cache optimizations',async()=>{
-    const env=await mount();for(const name of ['worldCache','presetCache','assetCache','silencePreload','characterResourceCache'])assert.equal(env.w.document.querySelector(`#ts-${name} option[value=tavern]`).disabled,true);env.dispose();
+test('frontend-only installations cannot configure server cache features',async()=>{
+    const env=await mount({early:false,requestResponse:url=>url.endsWith('/config') ? new Response('',{status:404}) : undefined});
+    for(const name of ['worldCache','presetCache','assetCache','silencePreload','characterResourceCache'])assert.equal(env.w.document.querySelector(`#ts-${name} option[value=tavern]`).disabled,true);
+    env.dispose();
 });
 
-test('asynchronous worker failure disables only cache controls and retains unrelated drafts',async()=>{
+test('asynchronous worker failure explains the local limit without blocking preferences or dropping drafts',async()=>{
     const env=await mount();const w=env.w;
     Object.assign(w,{isSecureContext:true,caches:{}});Object.defineProperty(w.navigator,'serviceWorker',{value:{},configurable:true});
     w.__tavernSprintAssetCache={snapshot:()=>({supported:true,active:true})};await env.listeners.get('settled')();
     const select=w.document.querySelector('#ts-assetCache');select.value='tavern';w.document.querySelector('#ts-corePreload').value='native';
     w.__tavernSprintAssetCache.snapshot=()=>({supported:false,active:false,reason:'Other Service Worker'});w.dispatchEvent(new w.Event('tavern-sprint:asset-cache-status'));
-    assert.equal(select.querySelector('option[value=tavern]').disabled,true);assert.equal(select.value,'tavern');assert.equal(w.document.querySelector('#ts-corePreload').value,'native');env.dispose();
+    assert.equal(select.querySelector('option[value=tavern]').disabled,false);
+    assert.match(select.closest('.ts-feature').querySelector('.ts-feature-help').textContent,/Other Service Worker/);
+    assert.equal(select.value,'tavern');assert.equal(w.document.querySelector('#ts-corePreload').value,'native');env.dispose();
 });
 
 
@@ -1226,6 +1637,28 @@ test('core cache fill starts only after APP_READY and completed preloads without
   assert.equal(prepared.length,1);assert.deepEqual(prepared[0].core,['/script.js']);
  }finally{release();f.dispose();}
 });
+
+test('an inactive asset cache plan does not register or warm up despite the saved choice', async t=>{
+    for (const closed of [false,true]) {
+        let connections=0, registrations=0, prepared=0;
+        const core=['/script.js'];
+        const service={
+            getRegistrations:async()=>{connections++;return [];},
+            register:async()=>{registrations++;return {};},
+        };
+        const env=await mount({
+            appReady:true, browserCache:{service}, core, providers:{assetCache:'native'},
+            configuredProviders:{...features.defaultProviders(),assetCache:'tavern'},
+            assetRuntime:closed ? {ready:Promise.resolve(false),snapshot:()=>({supported:false,closed:true,reason:'Closed'}),prepare:()=>{prepared++;}} : undefined,
+        });
+        t.after(env.dispose);
+        assert.deepEqual((await env.w.__tavernSprintPlan).core,core);
+        assert.equal(env.w.document.querySelector('#ts-assetCache').value,'tavern');
+        env.listeners.get('ready')(); await flush();
+        assert.equal(env.w.__tavernSprintCoreCacheWarmup,undefined);
+        assert.deepEqual({connections,registrations,prepared},{connections:0,registrations:0,prepared:0});
+    }
+});
 test('replayed APP_READY starts late-loaded core cache fill, but disabled or revoked caching does not',async()=>{
  for(const mode of ['late','disabled','revoked']){
   let prepared=0;
@@ -1386,7 +1819,7 @@ test('temporary cache failure preserves saved optimizations through rendering an
         for(const name of ['thumbnailCache','characterResourceCache']) {
             const select=env.w.document.querySelector(`#ts-${name}`);
             assert.equal(select.value,'tavern');
-            assert.equal(select.querySelector('option[value=tavern]').disabled,true);
+            assert.equal(select.querySelector('option[value=tavern]').disabled,false);
         }
         env.w.document.querySelector('.ts-save').click();await flush();
         assert.equal(env.toasts.at(-1).type,'error');

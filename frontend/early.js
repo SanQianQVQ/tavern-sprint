@@ -50,14 +50,21 @@ export function startPreloading(document, fetchImpl = globalThis.fetch, { global
     globals.__tavernSprintChatRenderBatch = false;
     globals.__tavernSprintHelperEvents = false;
     globals.__tavernSprintHelperHtml = false;
-    async function readPlan(phase) {
-        const response = await fetchImpl(`/api/plugins/tavern-sprint/plan/${phase}`, { cache: 'no-store' });
+    async function readPlan(phase, expectedScope) {
+        const response = await fetchImpl(`/api/plugins/tavern-sprint/plan/${phase}`, {
+            cache: 'no-store', ...(expectedScope ? { headers:{'X-TavernSprint-Config-Scope':expectedScope} } : {}),
+        });
         if (!response.ok) throw Object.assign(new Error(`预加载计划读取失败 (${response.status})`), { status: response.status });
-        return response.json();
+        if (!expectedScope) return response.json();
+        const plan = await response.json();
+        if (!hasCurrentConsent(plan?.consent) || plan.consent.scope !== expectedScope) {
+            throw Object.assign(new Error('页面或账号已改变'), { status:409 });
+        }
+        return plan;
     }
     const rawPlan = readPlan('core').catch(async error => { await suspendConsentWorker(globals); throw error; }).then(async current => {
         // Runtime fallbacks must not overwrite the user's saved provider choices.
-        current.configuredProviders = { ...current.providers };
+        current.configuredProviders ??= { ...current.providers };
         if (!hasCurrentConsent(current.consent)) {
             current.providers = Object.fromEntries(Object.keys(current.providers || {}).map(name => [name, 'native']));
             current.core = []; current.extensions = []; current.styles = [];
@@ -168,7 +175,7 @@ export function startPreloading(document, fetchImpl = globalThis.fetch, { global
     const preload = rawPlan.then(async current => {
         const preloadExtensions = current.providers.extensionPreload === 'tavern' && current.capabilities.extensionPreload.supported;
         const discoverExtensions = preloadExtensions || ['silencePreload','littleWhiteBoxPreload'].some(name => current.providers[name] === 'tavern');
-        const extensionPlan = discoverExtensions ? readPlan('extensions') : Promise.resolve({ extensions: [], styles: [] });
+        const extensionPlan = discoverExtensions ? readPlan('extensions', current.consent.scope) : Promise.resolve({ extensions: [], styles: [] });
         const [core, extensions] = await Promise.all([coreWork, extensionPlan]);
         // Large media cannot occupy the core's download slots. This work is not a
         // startup dependency and never changes extension execution order.

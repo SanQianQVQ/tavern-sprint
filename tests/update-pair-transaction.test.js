@@ -7,6 +7,7 @@ import { execFile } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { installUpdatePatches } from '../server/update-patch.js';
+import { TERMS_VERSION } from '../shared/terms.js';
 
 const exec = promisify(execFile);
 const origin = 'https://github.com/SanQianQVQ/tavern-sprint.git';
@@ -21,7 +22,7 @@ async function put(root, name, value) {
     await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.writeFile(file, value);
 }
-async function fixture(t, { global = false } = {}) {
+async function fixture(t, { global = false, realPreparation = false, deploymentReceipt = consent } = {}) {
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'tavern-paired-host-')));
     t.after(() => fs.rm(root, { recursive: true, force: true }));
     const dataRoot = path.join(root, 'custom-data');
@@ -33,7 +34,7 @@ async function fixture(t, { global = false } = {}) {
     const copy = (from, to) => fs.cp(path.join(root,from),path.join(root,to),{recursive:true});
     const read = name => fs.readFile(path.join(root,name),'utf8');
     const json = async name => JSON.parse(await read(name));
-    await put(root, 'package.json', '{"type":"module"}');
+    await put(root, 'package.json', '{"type":"module","version":"1.19.1"}');
     await put(root, 'server.js', `globalThis.DATA_ROOT = process.env.TEST_DATA_ROOT ?? ${JSON.stringify(dataRoot)};
 try {
     await import('./src/server-main.js');
@@ -99,14 +100,14 @@ Promise.resolve()
     .then(async () => {
         try {
             const { init } = await import('../plugins/tavern-sprint/server/index.js');
-            await init();
+            await init({use(){},get(){},post(){}});
         } catch (error) { console.error('plugin init failure:', error.message); }
     })
     .then(() => new ServerStartup(app, cliArgs).start())
     .then(postSetupTasks);
 `);
     await put(root, 'public/script.js', 'old adapter');
-    await put(root, '.tavern-sprint-consent.json', consent);
+    if (deploymentReceipt!==null) await put(root, '.tavern-sprint-consent.json', deploymentReceipt);
     await put(root, 'custom-data/default-user/settings.json', sentinel);
     await put(root, `${pug}/package.json`, '{"name":"tavern-sprint","type":"module","version":"1.0.0"}');
     await put(root, `${pug}/manifest.json`, JSON.stringify({version:previous.version, homePage:origin}));
@@ -153,6 +154,12 @@ Promise.resolve()
     const patch = await installUpdatePatches(root,{pluginRoot:path.join(root,pug)});
     assert.equal(patch.pairedSupported, true, patch.pairedReason);
     await copy(pug, stage('server'));
+    if (realPreparation) {
+        const stagedServer=path.join(root,stage('server'));
+        for (const dir of ['server','shared']) await fs.cp(path.resolve(dir),path.join(stagedServer,dir),{recursive:true});
+        for (const file of ['tools/prepare-startup.js','tools/apply-update.js']) await fs.copyFile(path.resolve(file),path.join(stagedServer,file));
+        await fs.symlink(path.resolve('node_modules'),path.join(root,'node_modules'),'junction');
+    }
     await put(root, `${stage('server')}/package.json`, JSON.stringify({name:'tavern-sprint',type:'module',version:candidate.version}));
     await put(root, `${stage('server')}/manifest.json`, JSON.stringify({version:candidate.version,homePage:origin}));
     await git(stage('server'), 'add', '.');
@@ -196,7 +203,7 @@ cp.execFile = function (program,args,...rest) {
     return oldExec.call(this, program, args, ...rest);
 };
 cp.execFile[promisify.custom] = (program,args,options) => new Promise((resolve,reject) =>
-    cp.execFile(program,args,options,(error,stdout,stderr) => error ? reject(error) : resolve({stdout,stderr})));
+    cp.execFile(program,args,options,(error,stdout,stderr) => error ? reject(Object.assign(error,{stdout,stderr})) : resolve({stdout,stderr})));
 syncBuiltinESMExports();
 
 const oldRename = fs.rename;
@@ -234,6 +241,35 @@ for (const global of [false,true]) {
         assert.deepEqual(await f.state(),{channel:'preview',release:f.release,frontend:{...frontend,global},state:'idle',message:'前后端更新已完成'});
         assert.match(await f.observed('.tavern-sprint-updates/bootstrap.mjs'),/Prepared candidate bootstrap/);
         assert.match(await f.observed('.tavern-sprint-updates/runner/server/update-transaction.js'),/Prepared candidate runner/);
+        await assert.rejects(f.journal(),{code:'ENOENT'});
+        await f.checkData();
+    });
+}
+
+for (const consentCase of [
+    { name:'no deployment receipt', record:null, installs:true },
+    { name:'superseded deployment receipt', record:{version:'2025-01-01',accepted:true,acceptedAt:'2025-01-01T00:00:00Z',prepared:true}, installs:true },
+    ...['true',1,null].map(prepared=>({name:`invalid prepared value ${JSON.stringify(prepared)}`,record:{version:TERMS_VERSION,accepted:true,acceptedAt:'2026-12-07T00:00:00Z',prepared},installs:false})),
+]) {
+    test(`candidate preparation validates consent before modifying the host (${consentCase.name})`,async t=>{
+        const record=consentCase.record===null?null:JSON.stringify(consentCase.record);
+        const f=await fixture(t,{realPreparation:true,deploymentReceipt:record});
+        const bootstrap=await f.observed('.tavern-sprint-updates/bootstrap.mjs');
+        const {stderr}=await f.start();
+        const version=consentCase.installs?candidate.version:previous.version;
+        assert.deepEqual(await f.installed(),[version,version],stderr);
+        assert.equal((await f.state()).state,consentCase.installs?'idle':'failed');
+        if (record===null) await assert.rejects(f.observed('.tavern-sprint-consent.json'),{code:'ENOENT'});
+        else assert.equal(await f.observed('.tavern-sprint-consent.json'),record);
+        if (consentCase.installs) {
+            assert.equal(await f.observed('before-event.txt'),'503');
+            assert.deepEqual((await f.state()).release,f.release);
+        } else {
+            assert.match(stderr,/DEPLOYMENT_CONSENT_RECORD_INVALID/);
+            assert.equal(await f.observed('after-event.txt'),'old adapter');
+            assert.equal(await f.observed('.tavern-sprint-updates/bootstrap.mjs'),bootstrap);
+            await assert.rejects(f.observed('.tavern-sprint-startup-patch.json'),{code:'ENOENT'});
+        }
         await assert.rejects(f.journal(),{code:'ENOENT'});
         await f.checkData();
     });

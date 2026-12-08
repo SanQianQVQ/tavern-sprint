@@ -1,12 +1,14 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { atomicWrite, patchFailure } from './patch.js';
+import { atomicWrite, incompatibleCapability, patchFailure } from './patch.js';
+import { verifiedSourceFiles } from './graph.js';
 
 export const CHARACTER_WORKER_FILES = ['src/endpoints/characters.js'];
 export const CHARACTER_WORKER_RECORD = '.tavern-sprint-character-worker-patch.json';
 const HOOK = Symbol.for('tavern-sprint.character-worker');
 const MARKER = 'TavernSprint foreground character worker';
 const EXPORT = `\n// ${MARKER} capability\nexport const tavernSprintCharacterWorkerVersion = 1;\n`;
+const INCOMPATIBLE = 'Native single-character route is not supported';
 const ORIGINAL = `router.post('/get', validateAvatarUrlMiddleware, async function (request, response) {
     try {
         if (!request.body) return response.sendStatus(400);
@@ -40,7 +42,7 @@ async function inspect(root) {
     const file = path.join(root, CHARACTER_WORKER_FILES[0]), stat = await fs.lstat(file);
     if (!stat.isFile()) throw new Error('Character worker consumer is not a regular file');
     const source = await fs.readFile(file, 'utf8'), normalized = stripCharacterWorkerPatch(source);
-    if (normalized.split(ORIGINAL).length !== 2) throw new Error('Native single-character route is not supported');
+    if (normalized.split(ORIGINAL).length !== 2) return {source, replacement:null};
     // stripCharacterWorkerPatch already checked the exact hook and single
     // capability export. Other adapters may append after it; do not reorder them.
     return { file, stat, source, replacement: source.includes(EXPORT) ? source : normalized.replace(ORIGINAL, REPLACEMENT) + EXPORT };
@@ -48,6 +50,7 @@ async function inspect(root) {
 export async function installCharacterWorkerPatch(root) {
     try {
         const target = await inspect(root);
+        if (target.replacement===null) return {supported:false,failureKind:'incompatible',reason:INCOMPATIBLE};
         await atomicWrite(path.join(root, CHARACTER_WORKER_RECORD), JSON.stringify({ version: 1, file: CHARACTER_WORKER_FILES[0], original: ORIGINAL, replacement: REPLACEMENT, export: EXPORT }, null, 2));
         if (target.source !== target.replacement) await atomicWrite(target.file, target.replacement, target.stat.mode);
         return { supported: true, reason: '' };
@@ -56,6 +59,8 @@ export async function installCharacterWorkerPatch(root) {
 export async function characterWorkerPatchStatus(root) {
     try {
         const target = await inspect(root), supported = target.source === target.replacement;
+        if (target.replacement===null) return target.source.trim() && await verifiedSourceFiles(root,...CHARACTER_WORKER_FILES)
+            ? incompatibleCapability(INCOMPATIBLE) : {supported:false,reason:INCOMPATIBLE};
         return { supported, reason: supported ? '' : '完整角色工作线程入口尚未安装' };
     } catch (error) { return { supported: false, reason: error.code || error.message }; }
 }

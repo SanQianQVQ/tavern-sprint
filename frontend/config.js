@@ -10,10 +10,19 @@ export function normalizeProviders(input, capabilities) {
     }
     return result;
 }
-export function providerOptions(key, capability, thirdParty) {
+export function providerOptions(key, capability, thirdParty, { serverCapability, fallbackReason } = {}) {
+    // Server support determines what runs. Transient or browser-only limits
+    // need not prevent saving a server feature for a later session.
+    const blockedHandoff = capability?.supported === false
+        && Object.values(capability.providerAvailability ?? {}).some(owner => owner.active && !owner.available);
+    const tavernDisabled = serverCapability
+        ? serverCapability.confirmedIncompatible === true
+            || Boolean(fallbackReason && (serverCapability.supported !== true || serverCapability.requiresRestart))
+            || blockedHandoff
+        : capability?.supported === false && !(capability.conflict && capability.underlyingSupported);
     return FEATURES[key].providers.map(value => ({
         value, label: PROVIDER_LABELS[value],
-        disabled: value === 'tavern' ? capability?.supported === false && !(capability.conflict && capability.underlyingSupported) : value !== 'native' && !thirdParty[value],
+        disabled: value === 'tavern' ? tavernDisabled : value !== 'native' && !thirdParty[value],
     }));
 }
 
@@ -31,8 +40,9 @@ export function mvuStatus(mvu, t = sourceText) {
 }
 
 /** Report this page's observed owner separately from draft and persisted choices. */
-export function featureStatus({ name, draft, saved, boot, capability = {}, runtime = {}, globals = globalThis, resources = [], preload, translate: t = sourceText }) {
+export function featureStatus({ name, draft, saved, boot, capability = {}, fallbackReason, runtime = {}, globals = globalThis, resources = [], preload, translate: t = sourceText }) {
     if (draft !== saved) return { state: 'unsaved', label: t('尚未保存') };
+    if (saved === 'native' && fallbackReason) return { state: 'fallback', label: t('已切回酒馆默认') };
     if (capability.requiresRestart && saved === 'tavern') return { state: 'restart', label: t('需要重启服务器') };
     if (saved !== boot) return { state: 'reload', label: t('已保存 · 待刷新') };
     if (capability.companionReloadRequired) return { state: 'reload', label: t('柏宝库设置切换待刷新；本页保留按需读取') };
@@ -114,7 +124,7 @@ export function featureStatus({ name, draft, saved, boot, capability = {}, runti
 }
 
 export function statusTone(state) {
-    if (state === 'warning') return 'warning';
+    if (['warning','fallback'].includes(state)) return 'warning';
     if (['active','online','external','ready'].includes(state)) return 'running';
     if (['unsaved','restart','reload','pending','checking','processing'].includes(state)) return 'processing';
     if (['unavailable','offline','error','auth','missing'].includes(state)) return 'error';

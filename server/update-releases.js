@@ -42,7 +42,7 @@ function parseRelease(record) {
 const requestOptions = signal => ({ redirect: 'error', signal, headers: { Accept: 'application/vnd.github+json' } });
 
 /** List official release candidates; a tag is not yet an authorized install target. */
-export async function discoverUpdateReleases(channel = 'stable', { fetchImpl = globalThis.fetch, signal } = {}) {
+async function releaseRecords(channel, { fetchImpl = globalThis.fetch, signal } = {}) {
     if (channel !== 'stable' && channel !== 'preview') throw updateError('更新通道无效', 400);
     const response = await fetchImpl(RELEASES_URL, requestOptions(signal));
     if (!response.ok) throw failure(`无法读取官方发布列表 (HTTP ${response.status})`, 'UPDATE_RELEASES_UNAVAILABLE');
@@ -52,8 +52,14 @@ export async function discoverUpdateReleases(channel = 'stable', { fetchImpl = g
         throw failure('官方发布列表格式无效', 'UPDATE_RELEASES_INVALID');
     });
     if (!Array.isArray(records)) throw failure('官方发布列表格式无效', 'UPDATE_RELEASES_INVALID');
-    return records.map(parseRelease).filter(candidate => candidate?.release.channel === channel)
-        .sort((a, b) => compareOrder(b.order, a.order)).map(candidate => candidate.release);
+    return records.flatMap(record => {
+        const candidate = parseRelease(record);
+        return candidate?.release.channel === channel ? [{ ...candidate, record }] : [];
+    }).sort((a, b) => compareOrder(b.order, a.order));
+}
+
+export async function discoverUpdateReleases(channel = 'stable', options) {
+    return (await releaseRecords(channel, options)).map(({ release }) => release);
 }
 
 const releaseChanged = () => Object.assign(updateError('该发布已撤回或提交已变化，请重新检查更新'), { code: 'UPDATE_RELEASE_CHANGED' });
@@ -91,4 +97,63 @@ export async function readUpdateCompatibility(commit, { fetchImpl = globalThis.f
     if (response.status === 404) return null;
     if (!response.ok) throw failure(`无法读取更新兼容性 (HTTP ${response.status})`, 'UPDATE_RELEASES_UNAVAILABLE');
     return response.json();
+}
+
+const ZIP_COMPONENTS = ['backend', 'frontend'];
+const commitPattern = /^[a-f0-9]{40}$/;
+const digestPattern = /^sha256:[a-f0-9]{64}$/;
+
+function zipAssets(record, tag) {
+    if (!Array.isArray(record.assets)) return null;
+    const assets = {};
+    for (const component of ZIP_COMPONENTS) {
+        const name = `tavern-sprint-${tag}-${component}.zip`;
+        const matches = record.assets.filter(asset => asset?.name === name);
+        const [asset] = matches;
+        const url = `${UPDATE_ORIGIN.slice(0, -4)}/releases/download/${tag}/${name}`;
+        if (matches.length !== 1 || asset.state !== 'uploaded' || !Number.isSafeInteger(asset.id) || asset.id <= 0
+            || !Number.isSafeInteger(asset.size) || asset.size <= 0 || !digestPattern.test(asset.digest)
+            || asset.browser_download_url !== url) return null;
+        assets[component] = { id: asset.id, size: asset.size, digest: asset.digest, url };
+    }
+    return assets;
+}
+
+async function resolveZipTag(tag, { fetchImpl = globalThis.fetch, signal }) {
+    const get = async suffix => {
+        const response = await fetchImpl(`${REPOSITORY_API}/git/${suffix}`, requestOptions(signal));
+        if (!response.ok) throw releaseChanged();
+        return response.json();
+    };
+    const ref = await get(`ref/tags/${tag}`);
+    if (ref.ref !== `refs/tags/${tag}`) throw releaseChanged();
+    let object = ref.object;
+    for (let depth = 0; commitPattern.test(object?.sha) && depth < 8; depth++) {
+        if (object.type === 'commit') return object.sha;
+        if (object.type !== 'tag') break;
+        const annotation = await get(`tags/${object.sha}`);
+        if (annotation.sha !== object.sha) throw releaseChanged();
+        object = annotation.object;
+    }
+    throw releaseChanged();
+}
+
+export async function discoverZipUpdateReleases(channel, options) {
+    return (await releaseRecords(channel, options)).filter(({ release, record }) => zipAssets(record, release.tag))
+        .map(({ release }) => release);
+}
+
+export async function readPublishedZipRelease({ id, tag, commit }, options = {}) {
+    const { fetchImpl = globalThis.fetch, signal } = options;
+    if (!parseTag(tag) || (id !== undefined && (!Number.isSafeInteger(id) || id <= 0))) throw releaseChanged();
+    const response = await fetchImpl(`${REPOSITORY_API}/releases/${id ?? 'tags/' + tag}`, requestOptions(signal));
+    if (response.status === 404 || response.status === 410) throw releaseChanged();
+    if (!response.ok) throw failure(`无法确认官方发布 (HTTP ${response.status})`, 'UPDATE_RELEASES_UNAVAILABLE');
+    const record = await response.json();
+    const release = parseRelease(record)?.release;
+    const assets = release && zipAssets(record, tag);
+    if (!assets || release.tag !== tag || (id !== undefined && release.id !== id)) throw releaseChanged();
+    const pinned = await resolveZipTag(tag, options);
+    if (commit !== undefined && commit !== pinned) throw releaseChanged();
+    return { release: { ...release, commit: pinned }, assets };
 }

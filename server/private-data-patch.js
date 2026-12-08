@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { atomicWrite, patchFailure } from './patch.js';
+import { atomicWrite, incompatibleCapability, patchFailure } from './patch.js';
+import { verifiedSourceFiles } from './graph.js';
 
 export const PRIVATE_DATA_PATCH_FILES = ['public/scripts/world-info.js'];
 export const PRIVATE_DATA_PATCH_RECORD = '.tavern-sprint-private-data-patch.json';
@@ -71,7 +72,11 @@ const compatible = source => records.every(record => source.split(record.origina
 export async function privateDataPatchStatus(root) {
     try {
         const item = await consumer(root);
-        const supported = compatible(item.normalized) && records.every(record => item.source.includes(record.replacement));
+        const nativeCompatible=compatible(item.normalized);
+        if (!nativeCompatible && item.normalized.trim() && await verifiedSourceFiles(root,...PRIVATE_DATA_PATCH_FILES)) {
+            return incompatibleCapability('世界书生成、编辑或草稿源码结构不兼容');
+        }
+        const supported = nativeCompatible && records.every(record => item.source.includes(record.replacement));
         return { supported, reason: supported ? '' : '世界书生成、编辑或草稿生命周期尚未完整适配' };
     } catch (error) { return { supported: false, reason: error.code || error.message }; }
 }

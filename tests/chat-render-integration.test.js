@@ -17,17 +17,18 @@ test('service single-card capability recognizes the installed chat batching adap
         await fs.writeFile(path.join(root, file), source);
     }
     const service = await fs.readFile(new URL('../server/index.js', import.meta.url), 'utf8');
-    const begin = service.indexOf('        const catalogSource =');
+    const begin = service.indexOf('        let catalogCore;');
     const end = service.indexOf('        const behavior=', begin);
     assert.ok(begin >= 0 && end > begin);
-    const probe = new (Object.getPrototypeOf(async function() {}).constructor)('fs', 'path', 'root', 'normalizeChatRenderPatch', service.slice(begin, end) + '\nreturn singleCard;');
-    assert.equal(await probe(fs, path, root, normalizeChatRenderPatch), true);
-    assert.equal((await installChatRenderPatch(root)).supported, true);
-    assert.equal(await probe(fs, path, root, normalizeChatRenderPatch), true);
     const file = path.join(root, 'public/script.js');
+    const probe = new Function('catalogSource', 'normalizeChatRenderPatch', service.slice(begin, end) + '\nreturn singleCard;');
+    const probeSingleCard = async () => probe(await fs.readFile(file, 'utf8'), normalizeChatRenderPatch);
+    assert.equal(await probeSingleCard(), true);
+    assert.equal((await installChatRenderPatch(root)).supported, true);
+    assert.equal(await probeSingleCard(), true);
     const source = await fs.readFile(file, 'utf8');
     await fs.writeFile(file, source.replace('TavernSprint chat render:', 'TavernSprint chat render: externally modified'));
-    assert.equal(await probe(fs, path, root, normalizeChatRenderPatch), false);
+    assert.equal(await probeSingleCard(), false);
 });
 
 test('known v0.1.21 adapter upgrades, normalizes, removes and reinstalls without trusting disk patch records', async t => {

@@ -135,3 +135,14 @@ test('unknown consumer or symlink is left intact and unavailable only for world 
     assert.equal((await api.installWorldNamesPatch(f.root)).supported, false);
     await assert.rejects(api.removeWorldNamesPatch(f.root), /普通文件/); assert.equal(await fs.readFile(target, 'utf8'), changed);
 });
+test('world names require ordinary nonempty native settings source to confirm incompatibility',async t=>{
+    const f=await fixture(t);
+    assert.equal((await api.installWorldNamesPatch(f.root)).supported,true);
+    const native=await f.put('src/endpoints/settings.js',' \n');
+    assert.equal((await api.worldNamesPatchStatus(f.root)).confirmedIncompatible,undefined);
+    const alternate=await f.put('alternate-settings.js','export function changedHostSettings() {}');
+    await fs.rm(native);await fs.symlink(alternate,native);
+    assert.equal((await api.worldNamesPatchStatus(f.root)).confirmedIncompatible,undefined);
+    await fs.rm(native);await fs.copyFile(alternate,native);
+    assert.equal((await api.worldNamesPatchStatus(f.root)).confirmedIncompatible,true);
+});

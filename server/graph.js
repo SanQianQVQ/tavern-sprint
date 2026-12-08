@@ -14,6 +14,17 @@ export async function safeFile(root, relative) {
         return (await fs.stat(realFile)).isFile() ? realFile : null;
     } catch (error) { if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null; throw error; }
 }
+/** Permanent compatibility decisions require ordinary files through ordinary ancestors. */
+export async function verifiedSourceFiles(root, ...relatives) {
+    try {
+        const realRoot=await fs.realpath(root);
+        const valid=await Promise.all(relatives.map(async relative=>{
+            const file=path.resolve(realRoot,relative);
+            return within(realRoot,file) && (await fs.realpath(file))===file && (await fs.lstat(file)).isFile();
+        }));
+        return valid.every(Boolean);
+    } catch { return false; }
+}
 export function moduleUrl(specifier, base = '/') {
     if (typeof specifier !== 'string' || (!specifier.startsWith('.') && !specifier.startsWith('/')) || specifier.startsWith('//') || specifier.includes('\\')) return null;
     try {

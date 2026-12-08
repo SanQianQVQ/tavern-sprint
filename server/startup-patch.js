@@ -2,10 +2,11 @@ import { installSettingsSavePatch, removeSettingsSavePatch } from './settings-sa
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { atomicWrite, patchFailure } from './patch.js';
+import { atomicWrite, incompatibleCapability, patchFailure } from './patch.js';
 import { QR_FILE, QR_ORIGINAL, QR_PATCHED, QR_PREVIOUS } from './quick-replies.js';
 import { settingsSourceCompatible, SETTINGS_FLAGS_EXPORT, validSettingsFlags } from './settings-source.js';
 import { stripCharacterCatalogConsumer, removeCharacterCatalogPatch } from './character-catalog-patch.js';
+import { verifiedSourceFiles } from './graph.js';
 
 const HELPER='/api/plugins/tavern-sprint/assets/frontend/startup.js';
 function consumerRead(kind,native,cache=false) {
@@ -72,6 +73,8 @@ const records=[
     {file:CORE,original:CHARACTERS_DATA,replacement:CHARACTERS_DATA_PATCHED},
     {file:QR_FILE,original:QR_ORIGINAL,replacement:QR_STREAM_PATCHED},
 ];
+const matchesConsumer=(source,original,replacement)=>source.split(original).length===2 || source.split(replacement).length===2;
+const normalizeQuickReplyConsumer=source=>source.replace(QR_PATCHED,QR_ORIGINAL).replace(QR_PREVIOUS,QR_ORIGINAL);
 async function read(root,file) { try{return await fs.readFile(path.join(root,file),'utf8');}catch(error){if(error.code==='ENOENT')return '';throw error;} }
 export async function installStartupPatches(root) {
     const outcomes={ settingsSave: await installSettingsSavePatch(root) };
@@ -106,7 +109,7 @@ export async function installStartupPatches(root) {
                     else if(!updated.includes(CHARACTER_FRESH_EXPORT))updated+=CHARACTER_FRESH_EXPORT;
                 }
             } else {
-                if(file===QR_FILE)updated=updated.replace(QR_PATCHED,QR_ORIGINAL).replace(QR_PREVIOUS,QR_ORIGINAL);
+                if(file===QR_FILE)updated=normalizeQuickReplyConsumer(updated);
                 for(const record of task.records) {
                     if(updated.includes(record.replacement))continue;
                     if(updated.split(record.original).length!==2)throw new Error('直接读取消费者结构不兼容');
@@ -149,22 +152,36 @@ export async function settingsStartupCapability(root, adapters, outcomes) {
     const supported = Boolean(validSettingsFlags(adapters.settingsFlags) && settingsSourceCompatible(source)
         && core.includes(SETTINGS_PATCHED) && core.includes(SETTINGS_DATA_PATCHED));
     const requiresRestart = source.includes(SETTINGS_FLAGS_EXPORT) && !validSettingsFlags(adapters.settingsFlags) && !adapters.settingsError;
+    if (!supported && !requiresRestart && !adapters.settingsError && core.trim() && source.trim() && (!settingsSourceCompatible(source)
+        || !matchesConsumer(core,SETTINGS_ORIGINAL,SETTINGS_PATCHED) || !matchesConsumer(core,SETTINGS_DATA,SETTINGS_DATA_PATCHED))
+        && await verifiedSourceFiles(root,CORE,SETTINGS)) {
+        return {...incompatibleCapability('原生设置读取消费者不兼容'),requiresRestart:false};
+    }
     return {supported, requiresRestart, reason:supported ? '' : requiresRestart
         ? '设置按需读取适配已安装；需要重启酒馆服务器'
         : outcomes.settingsConsumer?.reason || outcomes[SETTINGS]?.reason || adapters.settingsError || '原生设置读取消费者不兼容'};
 }
 export async function startupCapabilities(root,adapters,outcomes) {
     const [rawCore,qr,characterSource,settingsSource]=await Promise.all([read(root,CORE),read(root,QR_FILE),read(root,CHARACTERS),read(root,SETTINGS)]);
-    let core=rawCore;
+    let core=rawCore, normalized=true;
     // A modified nested catalog fragment must not disable the independent settings reader.
-    try {core=stripCharacterCatalogConsumer(rawCore);} catch {}
+    try {core=stripCharacterCatalogConsumer(rawCore);} catch { normalized=false; }
     const settingsReader=validSettingsFlags(adapters.settingsFlags) && settingsSourceCompatible(settingsSource);
     const settingsRestart=settingsSource.includes(SETTINGS_FLAGS_EXPORT) && !validSettingsFlags(adapters.settingsFlags) && !adapters.settingsError;
     const settingsSupported=Boolean(settingsReader && core.includes(SETTINGS_PATCHED) && core.includes(SETTINGS_DATA_PATCHED) && qr.includes(QR_STREAM_PATCHED));
     const charactersSupported=Boolean(adapters.characterReader && core.includes(CHARACTERS_PATCHED) && core.includes(CHARACTERS_DATA_PATCHED) && characterSource.includes(CHARACTER_EXPORT));
     const restart=characterSource.includes(CHARACTER_EXPORT) && !adapters.characterReader && !adapters.charactersError;
+    const settingsMismatch=!settingsSupported && !settingsRestart && !adapters.settingsError && normalized && core.trim() && settingsSource.trim() && qr.trim()
+        && (!settingsSourceCompatible(settingsSource) || !matchesConsumer(core,SETTINGS_ORIGINAL,SETTINGS_PATCHED)
+            || !matchesConsumer(core,SETTINGS_DATA,SETTINGS_DATA_PATCHED) || !matchesConsumer(normalizeQuickReplyConsumer(qr),QR_ORIGINAL,QR_STREAM_PATCHED))
+        && await verifiedSourceFiles(root,CORE,SETTINGS,QR_FILE);
+    const characterMismatch=!charactersSupported && !restart && !adapters.charactersError && normalized && core.trim() && characterSource.trim()
+        && (!matchesConsumer(core,CHARACTERS_ORIGINAL,CHARACTERS_PATCHED) || !matchesConsumer(core,CHARACTERS_DATA,CHARACTERS_DATA_PATCHED))
+        && await verifiedSourceFiles(root,CORE,CHARACTERS);
     return {
-        settingsStreaming:{supported:settingsSupported,requiresRestart:settingsRestart,reason:settingsSupported?'':settingsRestart?'逐项设置读取适配已安装；需要重启酒馆服务器':outcomes.settingsConsumer?.reason || outcomes[QR_FILE]?.reason || outcomes[SETTINGS]?.reason || adapters.settingsError || '原生 settings 逐项读取接口无法适配'},
-        characterStreaming:{supported:charactersSupported,requiresRestart:restart,reason:charactersSupported?'':restart?'角色分帧适配已安装；需要重启酒馆服务器后再开启':outcomes.characterConsumer?.reason || outcomes[CHARACTERS]?.reason || adapters.charactersError || '角色分帧接口不兼容'},
+        settingsStreaming:settingsMismatch?{...incompatibleCapability('原生 settings 逐项读取接口无法适配'),requiresRestart:false}
+            : {supported:settingsSupported,requiresRestart:settingsRestart,reason:settingsSupported?'':settingsRestart?'逐项设置读取适配已安装；需要重启酒馆服务器':outcomes.settingsConsumer?.reason || outcomes[QR_FILE]?.reason || outcomes[SETTINGS]?.reason || adapters.settingsError || '原生 settings 逐项读取接口无法适配'},
+        characterStreaming:characterMismatch?{...incompatibleCapability('角色分帧接口不兼容'),requiresRestart:false}
+            : {supported:charactersSupported,requiresRestart:restart,reason:charactersSupported?'':restart?'角色分帧适配已安装；需要重启酒馆服务器后再开启':outcomes.characterConsumer?.reason || outcomes[CHARACTERS]?.reason || adapters.charactersError || '角色分帧接口不兼容'},
     };
 }

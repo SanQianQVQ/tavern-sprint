@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { init, exit, createService } from '../server/index.js';
 import { TERMS_VERSION } from '../shared/terms.js';
@@ -72,6 +73,18 @@ test('prepare CLI installs dormant adapters without accepting terms or starting 
     assert.equal(state.body.deploymentAccepted,false);assert.equal(handlers.has('GET /compression'),false);
     const obsolete=spawnSync(process.execPath,[cli,f.root,`--accept-terms=${TERMS_VERSION}`],{encoding:'utf8'});
     assert.notEqual(obsolete.status,0);
+});
+
+test('prepare CLI keeps an already prepared deployment receipt byte for byte', async t => {
+    const f=await fixture(t), plugin=await installable(f);
+    const receipt=`{ "version":"${TERMS_VERSION}", "accepted":true, "acceptedAt":"2026-12-07T00:00:00Z", "prepared":true }\n`;
+    await f.put('.tavern-sprint-consent.json',receipt);
+    const result=spawnSync(process.execPath,[path.join(plugin,'tools/prepare-startup.js'),f.root],{encoding:'utf8'});
+    assert.equal(result.status,0,result.stderr);
+    const {prepared,consentRequired}=JSON.parse(result.stdout);
+    assert.equal(prepared,true);
+    assert.equal(consentRequired,false);
+    assert.equal(await fs.readFile(path.join(f.root,'.tavern-sprint-consent.json'),'utf8'),receipt);
 });
 
 test('account consent is versioned, isolated, and never replaces provider drafts before acceptance', async t => {
@@ -379,3 +392,41 @@ test('prepared runtime failure keeps administrator recovery routes available',as
     assert.equal(recovered.code,200);assert.equal(recovered.body.isAdmin,true);
     assert.equal(handlers.has('GET /compression'),false);
 });
+
+for (const state of ['missing','superseded','accepted','partial','damaged','unsafe-native']) {
+    test(`paired candidate confirms only a healthy startup (${state} deployment receipt)`,async t=>{
+        const f=await fixture(t), plugin=await installable(f);
+        const entry=await fs.realpath(path.join(plugin,'server/index.js'));
+        const copied=await import(pathToFileURL(entry));
+        f.cleanup(()=>copied.exit());
+        const {acceptDeployment, DEPLOYMENT_CONSENT_FILE}=await import('../server/consent.js');
+        const boot=Symbol.for('TavernSprint.pairedBoot'), png=Symbol.for('tavern-sprint.character-png-reader');
+        const previousBoot=globalThis[boot], previousPng=globalThis[png], acknowledged=[];
+        f.cleanup(()=>{
+            if (previousBoot===undefined) delete globalThis[boot]; else globalThis[boot]=previousBoot;
+            if (previousPng===undefined) delete globalThis[png]; else globalThis[png]=previousPng;
+        });
+        globalThis[boot]={activate:url=>acknowledged.push(url)};
+        if (state==='superseded') await f.put(DEPLOYMENT_CONSENT_FILE,JSON.stringify({version:'2025-01-01',accepted:true,acceptedAt:'2025-01-01T00:00:00Z',prepared:true}));
+        if (state==='accepted' || state==='partial') await acceptDeployment(f.root,TERMS_VERSION);
+        if (state==='partial') globalThis[png]=()=>{}; // The prior chat attachment succeeds before this collision.
+        if (state==='damaged') {
+            await f.put(DEPLOYMENT_CONSENT_FILE,'{');
+            await assert.rejects(routes(f.root,copied.init));
+            assert.deepEqual(acknowledged,[]);
+            return;
+        }
+        if (state==='unsafe-native') {
+            await f.put('public/scripts/macros/engine/MacroEngine.js','// TavernSprint macro text modified by host');
+            await assert.rejects(routes(f.root,copied.init),/Macro text patch was modified/);
+            assert.deepEqual(acknowledged,[]);
+            return;
+        }
+        const {handlers}=await routes(f.root,copied.init), res=response(), user=f.user('a');
+        await handlers.get('GET /consent')({user},res);
+        assert.equal(res.body.accepted,false);
+        assert.equal(res.body.activation.state,state==='accepted'?'active':state==='partial'?'failed':'awaiting-consent');
+        assert.equal(handlers.has('GET /compression'),state==='accepted');
+        assert.deepEqual(acknowledged,state==='partial'?[]:[pathToFileURL(entry).href]);
+    });
+}

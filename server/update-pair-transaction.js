@@ -2,9 +2,9 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { PAIR_JOURNAL as JOURNAL, PAIR_PENDING, PAIR_STATE, commandOptions, inspectRepository, readJson, replaceRunner, updateDirectory, updateError, updateFiles, writeJson, writeText } from './update-common.js';
+import { PAIR_JOURNAL as JOURNAL, PAIR_PENDING, PAIR_STATE, ZIP_PAIR_VERSION, ZIP_DIGEST, commandOptions, inspectRepository, readJson, replaceRunner, updateDirectory, updateError, updateFiles, writeJson, writeText } from './update-common.js';
 import { acquirePairedToolLock } from './update-lock.js';
-import { verifyPublishedUpdateRelease } from './update-releases.js';
+import { readPublishedZipRelease, verifyPublishedUpdateRelease } from './update-releases.js';
 
 const COMMIT = /^[a-f0-9]{40}$/;
 const STAGE = /^stage-[\w-]+$/;
@@ -81,6 +81,10 @@ function frontendBase(root, frontend, dataRoot) {
     return frontend.global ? [root, 'public/scripts/extensions/third-party'] : [dataRoot, 'default-user/extensions'];
 }
 const officialManifest = manifest => /^https:\/\/github\.com\/sanqianqvq\/tavern-sprint(?:\.git)?\/?$/i.test(manifest?.homePage);
+async function rejectNamedShadow(extensions, extensionName) {
+    const sameName = await stat(path.join(extensions, extensionName));
+    if (sameName?.isDirectory() || sameName?.isSymbolicLink()) throw updateError('有用户扩展会覆盖全局 TavernSprint；请先移除重复安装');
+}
 async function rejectGlobalShadows(dataRoot, extensionName) {
     for (const user of await fs.readdir(dataRoot, { withFileTypes:true })) {
         if (!user.isDirectory() && !user.isSymbolicLink()) continue;
@@ -88,8 +92,7 @@ async function rejectGlobalShadows(dataRoot, extensionName) {
         const entry = await stat(extensions);
         if (!entry) continue;
         if (!user.isDirectory() || !entry.isDirectory()) throw updateError('无法排除用户扩展覆盖：用户扩展目录使用了符号链接');
-        const sameName = await stat(path.join(extensions,extensionName));
-        if (sameName?.isDirectory() || sameName?.isSymbolicLink()) throw updateError('有用户扩展会覆盖全局 TavernSprint；请先移除重复安装');
+        await rejectNamedShadow(extensions, extensionName);
         for (const item of await fs.readdir(extensions, { withFileTypes:true })) {
             if (item.isSymbolicLink()) throw updateError('无法排除用户扩展覆盖：用户扩展使用了符号链接');
             if (!item.isDirectory()) continue;
@@ -101,11 +104,19 @@ async function rejectGlobalShadows(dataRoot, extensionName) {
         }
     }
 }
-export async function resolvePairedFrontend(root, frontend, { dataRoot, accountsEnabled } = {}) {
-    dataRoot = await effectiveDataRoot(dataRoot, root);
-    const [boundary, base] = frontendBase(root, frontend, dataRoot);
+export async function resolvePairedFrontend(root, frontend, { dataRoot, accountsEnabled, currentUserExtensions } = {}) {
+    const realDataRoot = await effectiveDataRoot(dataRoot, root);
+    const [boundary, base] = frontendBase(root, frontend, realDataRoot);
     if (!frontend.global && accountsEnabled !== false) throw updateError('仅关闭用户账号时，才可配对更新默认用户的前端扩展');
-    if (frontend.global) await rejectGlobalShadows(dataRoot, frontend.extensionName);
+    if (frontend.global) {
+        if (currentUserExtensions === undefined) {
+            await rejectGlobalShadows(realDataRoot, frontend.extensionName);
+        } else {
+            const relative = path.relative(path.resolve(root, dataRoot), path.resolve(root, currentUserExtensions));
+            const extensions = await directoryAt(realDataRoot, relative, { missing: true });
+            await rejectNamedShadow(extensions, frontend.extensionName);
+        }
+    }
     return directoryAt(boundary, path.join(base, frontend.extensionName));
 }
 
@@ -121,7 +132,7 @@ export async function mainHasPairedStartup(root) {
     return pairedStartupRecords.every(record => source.includes(record.replacement));
 }
 function validatePending(pending) {
-    if (pending?.version !== PROTOCOL || typeof pending.dataRoot !== 'string' || !path.isAbsolute(pending.dataRoot)
+    if ((pending?.version !== PROTOCOL && pending?.version !== ZIP_PAIR_VERSION) || typeof pending.dataRoot !== 'string' || !path.isAbsolute(pending.dataRoot)
         || typeof pending.accountsEnabled !== 'boolean'
         || typeof pending.server?.pluginPath !== 'string' || !pending.server.pluginPath.startsWith('plugins/')
         || !name(pending.server.pluginPath.slice(8))
@@ -129,6 +140,19 @@ function validatePending(pending) {
         || !COMMIT.test(pending.server?.previousCommit) || !COMMIT.test(pending.frontend?.previousCommit)
         || !COMMIT.test(pending.release?.commit) || !['stable','preview'].includes(pending.release?.channel)) {
         throw updateError('配对更新暂存记录无效');
+    }
+    if (pending.version === ZIP_PAIR_VERSION) {
+        if (pending.server.previousCommit !== pending.frontend.previousCommit
+            || typeof pending.runtime?.hostVersion !== 'string' || typeof pending.runtime.node !== 'string'
+            || typeof pending.runtime.platform !== 'string' || typeof pending.runtime.arch !== 'string'
+            || !Number.isSafeInteger(pending.runtime.abi)
+            || [pending.server,pending.frontend].some(part =>
+                !ZIP_DIGEST.test(part.previousManifest) || !ZIP_DIGEST.test(part.newManifest)
+                || !Number.isSafeInteger(part.asset?.id) || part.asset.id <= 0
+                || !Number.isSafeInteger(part.asset.size) || part.asset.size <= 0
+                || !/^sha256:[a-f0-9]{64}$/.test(part.asset.digest))) {
+            throw updateError('ZIP 配对更新暂存记录无效');
+        }
     }
     frontendBase('', pending.frontend, '');
 }
@@ -157,9 +181,10 @@ async function pairLocations(root, directory, pending, id, { dataRoot, pluginRoo
         ...outputs,
     };
 }
-async function rollbackTree(tree, runner) {
+async function rollbackTree(tree, runner, zip) {
     const previous = await stat(tree.previous);
     if (!previous) {
+        if (zip) return;
         const installed = await inspectRepository(tree.target,runner,undefined,{requireClean:false});
         if (installed.commit !== tree.previousCommit) throw updateError('更新前的插件备份缺失；请从备份恢复后再启动');
         return;
@@ -189,11 +214,12 @@ async function finishReadyPair(directory, locations) {
         console.error('[TavernSprint update] 配对已确认，更新文件整理将在下次启动重试:',error.message);
     }
 }
-async function failState(directory, previous, release, message, cause) {
-    await writeJson(path.join(directory,PAIR_STATE), {
-        ...previous, state:'failed', failedCommit:COMMIT.test(release?.commit) ? release.commit : '', message,
-    });
-    console.error('[TavernSprint update]', message, cause);
+async function failState(directory, previous, release, message, cause, { failedBeforeSwap = false } = {}) {
+    const record = { ...previous, state:'failed', failedCommit:COMMIT.test(release?.commit) ? release.commit : '', message };
+    if (failedBeforeSwap) record.failedBeforeSwap = true;
+    else delete record.failedBeforeSwap;
+    await writeJson(path.join(directory,PAIR_STATE), record);
+    console.error('[TavernSprint update]', failedBeforeSwap ? `ZIP 更新未应用：${message}` : message, cause);
 }
 
 export async function runPairedTool(root, id, action) {
@@ -250,17 +276,39 @@ export async function applyPairedUpdate(root, directory, { pluginRoot, runner, d
         await resolvePairedFrontend(root,pending.frontend,{dataRoot,accountsEnabled});
         if (!await mainHasPairedStartup(root)) throw updateError('酒馆尚未安装配对更新启动适配');
         const signal = AbortSignal.timeout(15_000);
-        await verifyPublishedUpdateRelease(pending.release,root,{runner,signal,fetchImpl});
-        for (const tree of locations.trees) {
-            await directoryAt(directory,path.basename(tree.stage));
-            await directoryAt(tree.target,'.git');
-            await directoryAt(tree.stage,'.git');
-            const installed = await inspectRepository(tree.target,runner,signal);
-            if (installed.commit !== tree.previousCommit) throw updateError('暂存后已安装插件的版本发生变化，请重新暂存');
-            const staged = await inspectRepository(tree.stage,runner,signal);
-            if (staged.commit !== pending.release.commit) throw updateError('暂存插件与正式发布提交不符');
-            const manifest = await readRecord(path.join(tree.stage,'manifest.json'));
-            if (manifest?.version !== pending.release.version) throw updateError('暂存前端版本与正式发布不符');
+        if (pending.version === ZIP_PAIR_VERSION) {
+            const published = await readPublishedZipRelease(pending.release,{signal,fetchImpl});
+            const { sameZipRuntime, validateZipTree, zipRuntime } = await import('./update-zip-identity.js');
+            if (!sameZipRuntime(await zipRuntime(root),pending.runtime)) {
+                throw updateError('暂存后的 SillyTavern 或 Node.js 运行环境已变化，请重新暂存 ZIP');
+            }
+            if (published.release.version !== pending.release.version || published.release.channel !== pending.release.channel) {
+                throw updateError('暂存的 ZIP 发布已变化，请重新检查');
+            }
+            for (const [index, component, part] of [[0,'backend',pending.server],[1,'frontend',pending.frontend]]) {
+                const tree = locations.trees[index];
+                await directoryAt(directory,path.basename(tree.stage));
+                const official = published.assets[component];
+                if (['id','size','digest'].some(key => part.asset[key] !== official[key])) {
+                    throw updateError('暂存的官方 ZIP 资产已变化，请重新检查');
+                }
+                const expected = {component,pairProtocol:PROTOCOL,dataEpoch:PROTOCOL};
+                await validateZipTree(tree.target,{...expected,commit:part.previousCommit,sha256:part.previousManifest});
+                await validateZipTree(tree.stage,{...expected,commit:pending.release.commit,version:pending.release.version,sha256:part.newManifest});
+            }
+        } else {
+            await verifyPublishedUpdateRelease(pending.release,root,{runner,signal,fetchImpl});
+            for (const tree of locations.trees) {
+                await directoryAt(directory,path.basename(tree.stage));
+                await directoryAt(tree.target,'.git');
+                await directoryAt(tree.stage,'.git');
+                const installed = await inspectRepository(tree.target,runner,signal);
+                if (installed.commit !== tree.previousCommit) throw updateError('暂存后已安装插件的版本发生变化，请重新暂存');
+                const staged = await inspectRepository(tree.stage,runner,signal);
+                if (staged.commit !== pending.release.commit) throw updateError('暂存插件与正式发布提交不符');
+                const manifest = await readRecord(path.join(tree.stage,'manifest.json'));
+                if (manifest?.version !== pending.release.version) throw updateError('暂存前端版本与正式发布不符');
+            }
         }
         const [server] = locations.trees;
         const manifest = await readRecord(path.join(server.stage,'package.json'));
@@ -278,7 +326,10 @@ export async function applyPairedUpdate(root, directory, { pluginRoot, runner, d
         journal = {id,pending,previousState,phase:'prepared'};
         await writeJson(journalFile,journal);
     } catch (error) {
-        await failState(directory,previousState,pending?.release,'配对更新未应用，原版本继续运行。请查看服务器日志后重试。',error);
+        const zip = pending?.version === ZIP_PAIR_VERSION;
+        const message = zip ? '前后端继续运行原版本。请查看服务器日志，联网后重新检查并暂存。'
+            : '配对更新未应用，原版本继续运行。请查看服务器日志后重试。';
+        await failState(directory,previousState,pending?.release,message,error,{failedBeforeSwap:zip});
         await fs.rm(pendingFile,{force:true});
         for (const tree of locations?.trees ?? []) {
             try { await fs.rm(tree.stage,{recursive:true,force:true}); }
@@ -305,7 +356,8 @@ export async function applyPairedUpdate(root, directory, { pluginRoot, runner, d
         await runner(process.execPath,[launcher,root,journal.id,'prepare-startup'],{
             ...options, env:{...options.env,TAVERN_SPRINT_PAIR_BOOT_ID:journal.id},
         });
-        if (!await mainHasPairedStartup(root) || !(await stat(locations.nextRunner))?.isDirectory() || !(await stat(locations.nextBootstrap))?.isFile()) {
+        if (!await mainHasPairedStartup(root) || !(await stat(locations.nextRunner))?.isDirectory() || !(await stat(locations.nextBootstrap))?.isFile()
+            || (pending.version === ZIP_PAIR_VERSION && !(await stat(path.join(locations.nextRunner,'server/update-zip-identity.js')))?.isFile())) {
             throw updateError('候选版本未安装完整的配对启动适配');
         }
         return {
@@ -334,7 +386,28 @@ export async function applyPairedUpdate(root, directory, { pluginRoot, runner, d
         try {
             const records = await readRecord(path.join(locations.recovery,'sources.json'));
             if (!Array.isArray(records)) throw updateError('配对更新恢复快照缺失；请从备份恢复后再启动');
-            for (const tree of locations.trees) await rollbackTree(tree,runner);
+            const zip = journal.pending.version === ZIP_PAIR_VERSION;
+            if (zip) {
+                const { validateZipTree } = await import('./update-zip-identity.js');
+                for (const [index, component, part] of [[0,'backend',journal.pending.server],[1,'frontend',journal.pending.frontend]]) {
+                    const tree = locations.trees[index];
+                    const previous = await stat(tree.previous);
+                    const expected = {component,pairProtocol:PROTOCOL,dataEpoch:PROTOCOL};
+                    await validateZipTree(previous ? tree.previous : tree.target, {
+                        ...expected,commit:part.previousCommit,sha256:part.previousManifest,
+                    });
+                    // A previous tree proves what to restore, not what we may remove.
+                    if (previous && await stat(tree.target)) {
+                        const { release } = journal.pending;
+                        try {
+                            await validateZipTree(tree.target,{...expected,commit:release.commit,version:release.version,sha256:part.newManifest});
+                        } catch (error) {
+                            throw new Error('无法确认当前插件目录属于本次 ZIP 候选；已保留目录与备份，请检查后再启动',{cause:error});
+                        }
+                    }
+                }
+            }
+            for (const tree of locations.trees) await rollbackTree(tree,runner,zip);
             await restore(root,records,{secure:true});
             await failState(directory,journal.previousState,journal.pending.release,'配对更新未完成，已恢复原版本。请查看服务器日志后重试。',cause);
             await cleanup(directory,locations);

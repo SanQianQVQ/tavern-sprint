@@ -8,16 +8,31 @@ import { FEATURES } from '../shared/features.js';
 export const DEPLOYMENT_CONSENT_FILE = '.tavern-sprint-consent.json';
 export const ACCOUNT_CONSENT_FILE = 'tavern-sprint-consent.json';
 const fail = (code, status = 403) => Object.assign(new Error(code), {code, status});
-async function readReceipt(file) {
+async function readReceipt(file, strict = false) {
+    let found = false;
     try {
         const stat = await fs.lstat(file);
-        if (!stat.isFile() || stat.isSymbolicLink()) return null;
+        found = true;
+        if (!stat.isFile() || stat.isSymbolicLink()) {
+            if (strict) throw fail('DEPLOYMENT_CONSENT_RECORD_INVALID',500);
+            return null;
+        }
         const value = JSON.parse(await fs.readFile(file, 'utf8'));
-        return value.version === TERMS_VERSION && value.accepted === true && typeof value.acceptedAt === 'string' && Number.isFinite(Date.parse(value.acceptedAt)) ? value : null;
-    } catch { return null; }
+        const current = value?.version === TERMS_VERSION;
+        if (!strict && !current) return null;
+        const accepted = value?.accepted === true && typeof value.acceptedAt === 'string' && Number.isFinite(Date.parse(value.acceptedAt));
+        if (strict && (!accepted || typeof value.version !== 'string' || !value.version || (value.prepared !== undefined && typeof value.prepared !== 'boolean'))) {
+            throw fail('DEPLOYMENT_CONSENT_RECORD_INVALID',500);
+        }
+        if (accepted && current) return value;
+    } catch (error) {
+        if (strict && (found || error.code !== 'ENOENT')) throw error;
+    }
+    return null;
 }
 const readConsent = async file => Boolean(await readReceipt(file));
 export const deploymentAccepted = root => readConsent(path.join(root, DEPLOYMENT_CONSENT_FILE));
+export const pairedDeploymentReceipt = root => readReceipt(path.join(root, DEPLOYMENT_CONSENT_FILE), true);
 export async function deploymentPrepared(root) {
     const record = await readReceipt(path.join(root, DEPLOYMENT_CONSENT_FILE));
     return Boolean(record && record.prepared === true);
@@ -26,7 +41,7 @@ export async function markDeploymentPrepared(root) {
     const file = path.join(root, DEPLOYMENT_CONSENT_FILE);
     const record = await readReceipt(file);
     if (!record) throw fail('DEPLOYMENT_CONSENT_REQUIRED');
-    await atomicWrite(file, JSON.stringify({...record, prepared:true}, null, 2));
+    if (record.prepared !== true) await atomicWrite(file, JSON.stringify({...record, prepared:true}, null, 2));
 }
 export async function acceptDeployment(root, version, {prepared = true} = {}) {
     if (version !== TERMS_VERSION) throw fail('TERMS_VERSION_MISMATCH', 409);

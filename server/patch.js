@@ -40,6 +40,8 @@ export function patchFailure(error) {
     const failed = error.patchWriteFailure || (error.code && error.code !== 'ENOENT') || error.name !== 'Error';
     return failed ? {failureKind:'error', errorCode:error.code || error.name} : {failureKind:'incompatible'};
 }
+// Only a successful inspection of the source can certify a contract mismatch.
+export const incompatibleCapability = reason => ({supported:false,confirmedIncompatible:true,reason});
 export async function installPatch(root) {
     const file = path.join(root, 'public/index.html');
     try {

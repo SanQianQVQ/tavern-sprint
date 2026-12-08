@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
-import { UPDATE_ORIGIN,runCommand,runOfficialGit,installStagedDependencies,readJson,writeJson,ensureUpdateDirectory,updateDirectory,updateError,explainUpdateError,commandOptions,inspectRepository,updateFiles } from './update-common.js';
+import { UPDATE_ORIGIN,runCommand,runOfficialGit,installStagedDependencies,readJson,writeJson,ensureUpdateDirectory,updateDirectory,updateError,explainUpdateError,commandOptions,inspectRepository,updateFiles,ZIP_UNSUPPORTED } from './update-common.js';
 import { updatePatchStatus } from './update-patch.js';
 import { createPairUpdater } from './update-pair-service.js';
 
@@ -11,7 +11,7 @@ const packageRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'
 const DEFAULT_POLICY={checkEnabled:true,autoUpdate:false};
 const CHECK_INTERVAL=6*60*60*1000;
 function requireAdmin(user) {if(!user?.profile?.admin)throw updateError('仅管理员可以更改服务器更新策略或暂存服务器更新',403);}
-export async function createUpdateService(root,{pluginRoot=packageRoot,runner=runCommand,fetchImpl,accountsEnabled,getDataRoot}={}) {
+export async function createUpdateService(root,{pluginRoot=packageRoot,runner=runCommand,fetchImpl,accountsEnabled,getDataRoot,runningBackendVersion}={}) {
     root=await fs.realpath(root);pluginRoot=await fs.realpath(pluginRoot);
     const directory=updateDirectory(root);
     let policy={...DEFAULT_POLICY},saved={},storageIssue='';
@@ -26,10 +26,11 @@ export async function createUpdateService(root,{pluginRoot=packageRoot,runner=ru
     const controller=new AbortController();
     const frontend=createFrontendUpdater(root,{serverRoot:pluginRoot,runner});
     const bridge=compatibility?.pairProtocol===1;
-    const patchStatus=()=>updatePatchStatus(root,{pluginRoot});
+    let nonGitPair=false;
+    const patchStatus=({zip=false}={})=>updatePatchStatus(root,{pluginRoot,zip});
     const pair=bridge ? createPairUpdater(root,{
-        directory,pluginRoot,packageVersion:pkg.version,compatibility,runner,fetchImpl,signal:controller.signal,
-        extensionTarget:(user,input)=>resolveFrontendUpdateTarget(root,pluginRoot,user,input),checkPatch:patchStatus,
+        directory,pluginRoot,packageVersion:pkg.version,runningBackendVersion,compatibility,runner,fetchImpl,signal:controller.signal,
+        extensionTarget:(user,input)=>resolveFrontendUpdateTarget(root,pluginRoot,user,input),checkPatch:patchStatus,isZipSource:()=>nonGitPair,
         accountsEnabled,getDataRoot,
     }) : null;
     let busy=null,timer=null,closed=false,policyWrites=Promise.resolve();
@@ -52,28 +53,41 @@ export async function createUpdateService(root,{pluginRoot=packageRoot,runner=ru
         if(explained.code==='NPM_UNAVAILABLE')npmIssue=explained.message;
         return explained;
     }
-    try {repository=await inspectRepository(pluginRoot,runner,controller.signal,{requireClean:false});}catch(error){repositoryIssue=(await failure(error)).message;}
+    try {
+        repository=await inspectRepository(pluginRoot,runner,controller.signal,{requireClean:false,detectZip:bridge});
+        nonGitPair=bridge&&repository===null;
+    }catch(error){repositoryIssue=(await failure(error)).message;}
     let server={currentVersion:pkg.version,currentCommit:repository?.commit||'',latestCommit:saved.latestCommit||'',updateAvailable:false,state:saved.state==='staged'?'staged':saved.state==='failed'?'failed':'idle',stagedCommit:saved.stagedCommit||'',checkedAt:saved.checkedAt||null,requiresRestart:saved.state==='staged',failedCommit:saved.failedCommit||'',message:saved.message||storageIssue||repositoryIssue};
     server.updateAvailable=Boolean(server.latestCommit&&server.latestCommit!==server.currentCommit);
     const persist=async()=>writeJson(path.join(directory,'state.json'),server);
     async function status(user) {
-        const patch=await patchStatus();
+        const isAdmin=user?.profile?.admin===true;
+        // The ZIP marker only selects an update source; prepare must validate
+        // the installed pair against the corresponding official release assets.
+        let zip=false;
+        if (nonGitPair) {
+            const { zipManifestExists } = await import('./update-zip-identity.js');
+            zip=await zipManifestExists(pluginRoot);
+        }
+        const patch=await patchStatus({zip:zip&&isAdmin});
+        const sourceIssue=nonGitPair&&!zip?'未找到官方 Git 或 ZIP 安装信息；请按原安装方式更新':'';
         const pending=storageIssue?null:await readJson(path.join(directory,'pending.json'),null);
         const visible=pending?{...server,state:'staged',stagedCommit:pending.commit,requiresRestart:true}:server;
-        const available=!closed&&!storageIssue&&!gitIssue&&!repositoryIssue;
-        const isAdmin=user?.profile?.admin===true;
+        const available=!closed&&!storageIssue&&!sourceIssue&&!gitIssue&&!repositoryIssue;
         const clean=!npmIssue&&!repository?.dirty;
-        const reason=storageIssue||repositoryIssue||gitIssue||npmIssue||(repository?.dirty?'插件目录有未提交修改；可以检测，处理本地修改后才能安装':'');
+        const reason=storageIssue||sourceIssue||repositoryIssue||gitIssue||npmIssue||(repository?.dirty?'插件目录有未提交修改；可以检测，处理本地修改后才能安装':'');
         const selected=pair&&!storageIssue?await pair.status():null;
         return {
-            policy:{...policy},isAdmin,server:{...visible},
+            policy:zip?{checkEnabled:false,autoUpdate:false}:{...policy},isAdmin,server:{...visible},
             ...(bridge?{paired:selected||{channel:'stable',release:null,state:'idle'}}:{}),
             capabilities:{
                 canCheck:available,canStage:!bridge&&available&&isAdmin&&clean&&patch.supported,
-                frontend:{canCheck:!closed&&!gitIssue,canUpdate:!bridge&&!closed&&!gitIssue,reason:gitIssue},
+                frontend:{canCheck:!nonGitPair&&!closed&&!gitIssue,canUpdate:!bridge&&!closed&&!gitIssue,reason:gitIssue},
                 reason:reason||patch.reason,
-                canPair:bridge&&available&&isAdmin&&clean&&patch.pairedSupported===true&&!pending,
-                canPairReason:!isAdmin?'仅管理员可以更新前后端':reason||patch.pairedReason||(pending?'请先完成已暂存的服务端更新':''),
+                canPair:bridge&&available&&isAdmin&&clean&&patch.pairedSupported===true&&(!zip||patch.zipSupported===true)&&!pending,
+                canPairReason:!isAdmin?'仅管理员可以更新前后端':reason||patch.pairedReason
+                    ||(zip&&!patch.zipSupported?(patch.reason||ZIP_UNSUPPORTED):'')||(pending?'请先完成已暂存的服务端更新':''),
+                ...(zip?{canPairSchedule:false}:{}),
             },
         };
     }
@@ -146,7 +160,7 @@ export async function createUpdateService(root,{pluginRoot=packageRoot,runner=ru
     }
     function schedule(delay=CHECK_INTERVAL) {
         clearTimeout(timer);
-        if(closed||storageIssue||repositoryIssue||gitIssue||!policy.checkEnabled)return;
+        if(closed||storageIssue||nonGitPair||repositoryIssue||gitIssue||!policy.checkEnabled)return;
         timer=setTimeout(async()=>{
             try {await exclusive(async()=>{
                 if(pair) {
@@ -169,6 +183,7 @@ export async function createUpdateService(root,{pluginRoot=packageRoot,runner=ru
     async function setPolicy(user,input) {
         requireAdmin(user);
         if(storageIssue)throw updateError(storageIssue,503);
+        if(nonGitPair)throw updateError('ZIP 安装只支持手动检查和更新');
         if(typeof input?.checkEnabled!=='boolean'||typeof input?.autoUpdate!=='boolean'||(input.autoUpdate&&!input.checkEnabled))throw updateError('自动更新需要同时开启更新检测',400);
         const next={checkEnabled:input.checkEnabled,autoUpdate:input.autoUpdate};
         const write=policyWrites.catch(()=>{}).then(async()=>{
@@ -189,18 +204,29 @@ export async function createUpdateService(root,{pluginRoot=packageRoot,runner=ru
         checkPair:(user,input)=>withPair(manager=>manager.check(user,input)),
         async preparePair(user,input) {requireAdmin(user);await withPair(manager=>manager.prepare(user,input));return status(user);},
         async cancelPair(user) {requireAdmin(user);await withPair(manager=>manager.cancel(user));return status(user);},
+        readRunningZipIdentity:(user,target,frontendVersion)=>closed ? null : pair?.readRunningZipIdentity(user,target,frontendVersion) ?? null,
     };
 }
 const updateRoute=handler=>async(req,res)=>{try{res.json(await handler(req));}catch(error){res.status(error.status||500).json({error:error.message,...(error.code?{code:error.code}:{})});}};
 
 export function mountRecoveryUpdateRoutes(router,getService) {
-    for (const [method,path,action] of [['get','status','status'],['post','check','check'],['post','stage','stage']]) {
-        router[method](`/recovery/updates/${path}`,updateRoute(async req=>{
-            if (req.user?.profile?.admin !== true) throw Object.assign(updateError('仅管理员可以使用恢复维护',403),{code:'RECOVERY_ADMIN_REQUIRED'});
-            const service=await getService();
-            return service[action](req.user);
+    const route=action=>updateRoute(async req=>{
+        if (req.user?.profile?.admin !== true) throw Object.assign(updateError('仅管理员可以使用恢复维护',403),{code:'RECOVERY_ADMIN_REQUIRED'});
+        return action(await getService(),req);
+    });
+    const base='/recovery/updates';
+    const recoveryStatus=status=>status.paired ? {...status,pairedRecovery:true} : status;
+    router.get(`${base}/status`,route(async(service,req)=>recoveryStatus(await service.status(req.user))));
+    router.post(`${base}/check`,route((service,req)=>service.check(req.user)));
+    router.post(`${base}/stage`,route((service,req)=>service.stage(req.user)));
+    for (const [endpoint,action] of [['check','checkPair'],['prepare','preparePair']]) {
+        router.post(`${base}/pair/${endpoint}`,route(async(service,req)=>{
+            if (req.body?.channel !== 'stable') throw updateError('恢复维护仅支持正式版',400);
+            const result=await service[action](req.user,req.body);
+            return endpoint==='prepare' ? recoveryStatus(result) : result;
         }));
     }
+    router.post(`${base}/pair/cancel`,route(async(service,req)=>recoveryStatus(await service.cancelPair(req.user))));
 }
 
 export function mountUpdateRoutes(router,service) {
@@ -214,4 +240,5 @@ export function mountUpdateRoutes(router,service) {
     router.post('/updates/pair/check',route(req=>service.checkPair(req.user,req.body)));
     router.post('/updates/pair/prepare',route(req=>service.preparePair(req.user,req.body)));
     router.post('/updates/pair/cancel',route(req=>service.cancelPair(req.user)));
+    router.post('/updates/pair/running-zip-identity',route(req=>service.readRunningZipIdentity(req.user,req.body,req.body?.frontendVersion)));
 }

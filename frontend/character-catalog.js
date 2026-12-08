@@ -54,7 +54,10 @@ export async function readCharacterCatalog(init, {
         try { plan = await planPromise; }
         catch (error) { if (error.status === 404 || error.status === 503) return fallback(); throw error; }
     } else {
-        const response = await fetchImpl(`${API}/config`, { cache: 'no-store', signal });
+        const headers = { 'X-TavernSprint-Runtime-Config': '1' };
+        const scope = globals.__tavernSprintConsent?.scope;
+        if (scope) headers['X-TavernSprint-Config-Scope'] = scope;
+        const response = await fetchImpl(`${API}/config`, { cache: 'no-store', signal, headers });
         checkCurrent();
         if (unavailable(response)) { await response.body?.cancel(); return fallback(); }
         requireSuccess(response);

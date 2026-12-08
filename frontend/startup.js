@@ -118,15 +118,21 @@ export function reconcileToolkitOwnership(providers, { globals = globalThis } = 
     }
 }
 
+export function validateCharacterOwnership(providers) {
+    if (providers?.characterCatalog === 'baibaoku' && providers.characterStreaming === 'tavern') {
+        throw new Error('柏宝库角色读取与 TavernSprint 角色分帧不能同时启用，请只选择一个读取方');
+    }
+}
+
 /** Only explicit character ownership may change BaiBaoKu's overlapping reader. */
 export async function reconcileCharacterOwnership(plan, init, { globals = globalThis, fetchImpl = globals.fetch, force = false } = {}) {
     const lifetime = globals[Symbol.for('tavern-sprint.runtime')]?.configurationSignal;
     const checkCurrent = () => { init.signal?.throwIfAborted(); lifetime?.throwIfAborted(); };
     checkCurrent();
     const providers = plan?.providers;
+    validateCharacterOwnership(providers);
     const external = providers?.characterCatalog === 'baibaoku';
     const tavern = ['characterCatalog', 'characterStreaming'].some(name => providers?.[name] === 'tavern' && plan?.capabilities?.[name]?.supported === true);
-    if (external && providers?.characterStreaming === 'tavern') throw new Error('柏宝库角色读取与 TavernSprint 角色分帧不能同时启用，请只选择一个读取方');
     if (!external && !tavern) return;
     const bridge = globals.__baibaokuEarlyBridge;
     if (bridge?.installed !== true && !external) return;
@@ -264,7 +270,10 @@ async function readStartupNow(kind,init,{fetchImpl,planPromise=globalThis.__tave
         catch(error) {if(error.status!==404 && error.status!==503)throw error;}
     }
     else {
-        const response=await fetchImpl(`${API}/config`,{cache:'no-store',signal:request.signal});
+        const headers={'X-TavernSprint-Runtime-Config':'1'};
+        const scope=globals.__tavernSprintConsent?.scope;
+        if(scope)headers['X-TavernSprint-Config-Scope']=scope;
+        const response=await fetchImpl(`${API}/config`,{cache:'no-store',signal:request.signal,headers});
         checkCurrent();
         if(response.status===404 || response.status===503)plan=null;
         else if(!response.ok)return {response,data:undefined};

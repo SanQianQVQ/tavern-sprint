@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { IDBFactory } from 'fake-indexeddb';
+import { TERMS_VERSION } from '../shared/terms.js';
 import { createPrivateStore } from '../frontend/private-store.js';
 import * as management from '../frontend/cache-manager.js';
 
@@ -10,7 +11,11 @@ test('manager reports true private inventory and unavailable SW without claiming
     await store.put('alice', 'world:a:b', { text: '12345', revision: '1' });
     await store.put('bob', 'world:secret', { text: 'private', revision: '1' });
     let scope = 'alice';
-    const globals = { indexedDB, fetch: async () => Response.json({ privateData: { scope }, providers: {} }) };
+    const requests = [];
+    const globals = { indexedDB, fetch: async (url, options) => {
+        requests.push([url,new Headers(options.headers).get('X-TavernSprint-Config-Scope')]);
+        return Response.json({ privateData: { scope }, providers: {} });
+    } };
     const manager = management.createCacheManager({ globals }); t.after(async () => { await manager.dispose(); await store.close(); });
     const summary = await manager.summary();
     assert.equal(summary.categories.find(c => c.id === 'worlds').bytes, 5);
@@ -18,7 +23,43 @@ test('manager reports true private inventory and unavailable SW without claiming
     const list = await manager.list({ categoryId: 'worlds' }); assert.equal(list.items[0].id, JSON.stringify(['world', 'a:b']));
     const removed = await manager.remove({ target: { level: 'item', id: list.items[0].id } });
     assert.equal(removed.removedBytes, 5); assert.equal((await store.get('bob', 'world:secret')).text, 'private');
-    scope = 'bob'; await assert.rejects(manager.summary(), /身份/);
+    scope = 'bob';
+    await assert.rejects(manager.remove({target:{level:'category',id:'worlds'}}), /身份/);
+    assert.equal((await store.get('bob','world:secret')).text,'private');
+    assert.deepEqual(requests.map(([,scope])=>scope),[null,'alice','alice','alice']);
+    assert.ok(requests.every(([url])=>url==='/api/plugins/tavern-sprint/config'));
+});
+
+test('cache management binds its first request to confirmed consent and cannot mutate another scope', async t => {
+    const indexedDB = new IDBFactory(), store = createPrivateStore({ indexedDB });
+    await store.put('bob','world:secret',{text:'private',revision:'1'});
+    const requests=[];
+    const globals={
+        indexedDB,
+        __tavernSprintConsent:{version:TERMS_VERSION,accepted:true,deploymentAccepted:true,scope:'alice',activation:{state:'active'}},
+        fetch:async (url, options)=>{
+            requests.push(new Headers(options.headers).get('X-TavernSprint-Config-Scope'));
+            return Response.json({privateData:{scope:'bob'}});
+        },
+    };
+    const manager=management.createCacheManager({globals});
+    t.after(async()=>{await manager.dispose();await store.close();});
+    await assert.rejects(manager.remove({target:{level:'category',id:'worlds'}}),/身份/);
+    assert.deepEqual(requests,['alice']);
+    assert.equal((await store.get('bob','world:secret')).text,'private');
+});
+
+test('a parallel first read cannot replace the scope another cache request has bound', async t => {
+    const responses=[];
+    const globals={indexedDB:new IDBFactory(),fetch:()=>new Promise(resolve=>responses.push(resolve))};
+    const manager=management.createCacheManager({globals});
+    t.after(()=>manager.dispose());
+    const first=manager.summary();
+    const second=manager.list({categoryId:'worlds'});
+    responses[0](Response.json({privateData:{scope:'alice'}}));
+    await first;
+    responses[1](Response.json({privateData:{scope:'bob'}}));
+    await assert.rejects(second,/身份/);
 });
 
 test('manager exposes category policy overrides, field sources and validates CDN labels', async t => {

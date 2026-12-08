@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { atomicWrite, patchFailure } from './patch.js';
+import { atomicWrite, incompatibleCapability, patchFailure } from './patch.js';
+import { verifiedSourceFiles } from './graph.js';
 
 const RECORD = '.tavern-sprint-startup-parallel-patch.json';
 const MARKER = 'TavernSprint startup parallel';
@@ -84,7 +85,10 @@ function compatible({ patch, normalized }) {
 export async function startupParallelPatchStatus(root) {
     try {
         const consumers = await Promise.all(patches.map(patch => readConsumer(root, patch)));
-        const supported = consumers.every(consumer => consumer.source !== consumer.normalized && compatible(consumer));
+        const nativeCompatible=consumers.every(compatible);
+        if (!nativeCompatible && consumers.every(({normalized})=>normalized.trim())
+            && await verifiedSourceFiles(root,...STARTUP_PARALLEL_PATCH_FILES)) return incompatibleCapability('启动模板源码结构不兼容，未安装并行预取');
+        const supported = nativeCompatible && consumers.every(consumer => consumer.source !== consumer.normalized);
         return { supported, reason: supported ? '' : '启动模板预取适配尚未完整安装，或源码结构不兼容' };
     } catch (error) { return { supported: false, reason: `无法检查启动模板预取 (${error.code || error.message})` }; }
 }
