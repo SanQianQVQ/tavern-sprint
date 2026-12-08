@@ -51,6 +51,8 @@ async function start(t, f, env = {}, file = 'host.mjs') {
     const ended = once(child, 'exit');
     f.children.push({child, ended});
     const result = await Promise.race([once(child, 'message').then(([value]) => value), ended.then(() => ({error:output}))]);
+    // A denied host sends its result before exiting; leave teardown to stop live owners.
+    if (!result.ready) await ended;
     return { child, ended, result };
 }
 
