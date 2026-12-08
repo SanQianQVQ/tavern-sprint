@@ -940,5 +940,11 @@
   "上传解码入口尚未安装或结构不兼容": "Dekoder unggahan belum terpasang atau tidak kompatibel dengan instalasi SillyTavern ini.",
   "请选择有效的压缩模式、gzip 等级 1–9、Brotli 等级 0–11 和 Zstd 等级 1–9": "Pilih mode dan tingkat kompresi yang valid: Gzip 1–9, Brotli 0–11, dan Zstd 1–9.",
   "请选择有效的上传编码、档位和各编码的整数等级": "Pilih pengodean unggahan dan prasetel yang valid, lalu masukkan tingkat dalam bilangan bulat.",
-  "当前 Node.js 不支持 Zstd 响应压缩": "Versi Node.js ini tidak mendukung kompresi respons Zstd."
+  "当前 Node.js 不支持 Zstd 响应压缩": "Versi Node.js ini tidak mendukung kompresi respons Zstd.",
+  "更新说明": "Catatan rilis",
+  "当前离线，无法读取更新说明。": "Anda sedang offline. Catatan rilis tidak tersedia.",
+  "无法确认此版本的官方发布。": "Rilis resmi untuk versi ini tidak dapat diverifikasi.",
+  "正在读取更新说明…": "Memuat catatan rilis…",
+  "暂无更新说明。": "Tidak ada catatan untuk rilis ini.",
+  "无法读取更新说明，请重试。": "Catatan rilis tidak dapat dimuat. Coba lagi."
 }

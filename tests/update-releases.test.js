@@ -78,3 +78,51 @@ test('a staged update verifies its published ID and peels an annotated tag befor
     withdrawn = true;
     await assert.rejects(verify(), { code: 'UPDATE_RELEASE_CHANGED' });
 });
+
+test('release notes resolve the exact tag and retain the published Markdown with or without a known release ID', async () => {
+    const { readUpdateReleaseNotes } = await import('../server/update-releases.js');
+    const tag = 'v0.1.31-beta.2', commit = 'b'.repeat(40), body = '## Changes\n\n- [Details](https://example.test/details)\n';
+    const api = 'https://api.github.com/repos/SanQianQVQ/tavern-sprint';
+    for (const releaseId of [undefined, '41']) {
+        const calls = [];
+        const fetchImpl = async (url, options) => {
+            calls.push(url);
+            assert.equal(options.redirect, 'error');
+            assert.ok(options.signal instanceof AbortSignal);
+            if (url.includes('/commits/')) {
+                assert.equal(options.headers.Accept, 'application/vnd.github.sha');
+                return new Response(commit);
+            }
+            return Response.json(release(41, tag, { body, target_commitish: 'main' }));
+        };
+        assert.deepEqual(await readUpdateReleaseNotes({ tag, commit, releaseId }, { fetchImpl }), { body });
+        assert.deepEqual(calls, [`${api}/releases/${releaseId ?? `tags/${tag}`}`, `${api}/commits/refs%2Ftags%2F${tag}`]);
+    }
+});
+
+test('release notes distinguish empty Markdown, a moved or withdrawn release, and a remote failure', async () => {
+    const { readUpdateReleaseNotes } = await import('../server/update-releases.js');
+    const tag = 'v0.1.30', commit = 'b'.repeat(40);
+    const request = { tag, commit, releaseId: '41' };
+    const read = (record, ref = commit) => readUpdateReleaseNotes(request, {
+        fetchImpl: async url => url.includes('/commits/') ? new Response(ref) : record,
+    });
+    assert.deepEqual(await read(Response.json(release(41, tag, { body: ' \n' }))), { body: null });
+    await assert.rejects(read(Response.json(release(41, tag, { body: 'old' })), 'c'.repeat(40)), { code: 'UPDATE_RELEASE_CHANGED' });
+    await assert.rejects(read(Response.json(release(42, tag, { body: 'replacement' }))), { code: 'UPDATE_RELEASE_CHANGED' });
+    await assert.rejects(read(Response.json(release(41, 'v0.1.32', { body: 'other' }))), { code: 'UPDATE_RELEASE_CHANGED' });
+    await assert.rejects(read(new Response(null, { status: 404 })), { code: 'UPDATE_RELEASE_CHANGED' });
+    await assert.rejects(read(new Response(null, { status: 503 })), { code: 'UPDATE_RELEASES_UNAVAILABLE' });
+    const missing = readUpdateReleaseNotes => readUpdateReleaseNotes({ tag, commit }, {
+        fetchImpl: async url => url.includes('/commits/') ? new Response(commit) : new Response(null, { status: 404 }),
+    });
+    assert.deepEqual(await missing(readUpdateReleaseNotes), { body: null });
+    for (const invalid of [
+        { tag: 'latest' }, { tag: 'v0.1.30\n' }, { commit: 'main' }, { releaseId: ['41'] }, { releaseId: '4e1' },
+        { releaseId: { toString: '41' } },
+    ]) {
+        await assert.rejects(readUpdateReleaseNotes({ ...request, ...invalid }, {
+            fetchImpl: () => assert.fail('Invalid identity must not start a remote request'),
+        }), { status: 400 });
+    }
+});

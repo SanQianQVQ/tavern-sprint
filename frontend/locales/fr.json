@@ -940,5 +940,11 @@
   "上传解码入口尚未安装或结构不兼容": "Le décodeur des envois n’est pas installé ou est incompatible avec cette installation de SillyTavern.",
   "请选择有效的压缩模式、gzip 等级 1–9、Brotli 等级 0–11 和 Zstd 等级 1–9": "Choisissez un mode de compression et des niveaux valides : Gzip 1–9, Brotli 0–11 et Zstd 1–9.",
   "请选择有效的上传编码、档位和各编码的整数等级": "Choisissez un encodage d’envoi et un profil valides, et saisissez des niveaux entiers.",
-  "当前 Node.js 不支持 Zstd 响应压缩": "Cette version de Node.js ne permet pas de compresser les réponses avec Zstd."
+  "当前 Node.js 不支持 Zstd 响应压缩": "Cette version de Node.js ne permet pas de compresser les réponses avec Zstd.",
+  "更新说明": "Notes de version",
+  "当前离线，无法读取更新说明。": "Vous êtes hors ligne. Les notes de version ne sont pas accessibles.",
+  "无法确认此版本的官方发布。": "Impossible de vérifier la publication officielle de cette version.",
+  "正在读取更新说明…": "Chargement des notes de version…",
+  "暂无更新说明。": "Aucune note ne figure pour cette version.",
+  "无法读取更新说明，请重试。": "Impossible de charger les notes de version. Réessayez."
 }

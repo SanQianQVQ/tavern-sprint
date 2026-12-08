@@ -940,5 +940,11 @@
   "上传解码入口尚未安装或结构不兼容": "The upload decoder is not installed or is incompatible with this SillyTavern installation.",
   "请选择有效的压缩模式、gzip 等级 1–9、Brotli 等级 0–11 和 Zstd 等级 1–9": "Choose a valid compression mode and levels: Gzip 1–9, Brotli 0–11, and Zstd 1–9.",
   "请选择有效的上传编码、档位和各编码的整数等级": "Choose a valid upload encoding and preset, and enter whole-number levels.",
-  "当前 Node.js 不支持 Zstd 响应压缩": "This Node.js runtime does not support Zstd response compression."
+  "当前 Node.js 不支持 Zstd 响应压缩": "This Node.js runtime does not support Zstd response compression.",
+  "更新说明": "Release notes",
+  "当前离线，无法读取更新说明。": "You’re offline. Release notes are unavailable.",
+  "无法确认此版本的官方发布。": "Could not verify the official release for this version.",
+  "正在读取更新说明…": "Loading release notes…",
+  "暂无更新说明。": "No release notes are available.",
+  "无法读取更新说明，请重试。": "Could not load release notes. Try again."
 }

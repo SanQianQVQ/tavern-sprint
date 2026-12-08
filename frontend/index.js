@@ -21,6 +21,13 @@ import { hasCurrentConsent } from './consent.js';
 
 import { createUpdateClient, extensionUpdateTarget, waitForUpdateReadiness } from './updates.js';
 
+function releaseNoteButton(kind, describedBy) {
+    return `<button type="button" class="ts-release-notes-toggle" data-release-notes="${kind}" aria-describedby="${describedBy}" aria-expanded="false" aria-controls="ts-${kind}-release-notes"${kind === 'target' ? ' hidden' : ''}>${iconMarkup('notes')}<span>更新说明</span></button>`;
+}
+function releaseNoteRegion(kind) {
+    return `<div id="ts-${kind}-release-notes" class="ts-release-notes" hidden><p class="ts-note ts-release-note-feedback" role="status"></p><div class="ts-release-note-markdown" dir="auto"></div></div>`;
+}
+
 const context = SillyTavern.getContext();
 const debugLog = installDebugLog(globalThis);
 const registry = await import('/scripts/extensions.js');
@@ -31,7 +38,8 @@ const onCompanionReload = () => globalThis.toastr.warning(`${t('柏宝库设置�
 // Locale downloads overlap startup and never gate extension activation.
 const languageInitialization = i18n.setLanguage(i18n.preference).catch(error => ({ error }));
 const api = '/api/plugins/tavern-sprint';
-const configurationScopeChanged = () => Object.assign(new Error(t('页面或账号已改变，配置提交已取消，请刷新后重试')), { code:'CONFIG_SCOPE_CHANGED' });
+const configurationScopeChangedMessage = '页面或账号已改变，配置提交已取消，请刷新后重试';
+const configurationScopeChanged = () => Object.assign(new Error(t(configurationScopeChangedMessage)), { code:'CONFIG_SCOPE_CHANGED' });
 function verifyConfigurationScope(configuration, expectedScope) {
     if (expectedScope && (!hasCurrentConsent(configuration?.consent) || configuration.consent.scope !== expectedScope)) {
         throw configurationScopeChanged();
@@ -147,10 +155,14 @@ panel.innerHTML = `<div class="inline-drawer"><div class="inline-drawer-toggle i
     </section><section class="ts-updates">
       <div class="ts-page-head"><h3 tabindex="-1">版本与更新</h3><button type="button" class="menu_button ts-check-update">检查更新</button></div>
       <div class="ts-update-summary">
-        <div class="ts-running-channel" hidden><span>正在运行</span><strong class="ts-running-channel-name"></strong></div>
+        <div class="ts-running-channel">
+          <div class="ts-running-title"><h4 id="ts-running-title">正在运行</h4><strong class="ts-running-channel-name" hidden></strong></div>
+          ${releaseNoteButton('running', 'ts-running-title ts-running-release-version')}
+        </div>
         <div data-component="frontend"><strong class="ts-component-name">${iconMarkup('frontend')}<span>前端</span></strong><bdi class="ts-maintenance-frontend-version"></bdi><span class="ts-maintenance-frontend-state" role="status"></span></div>
-        <div data-component="server"><strong class="ts-component-name">${iconMarkup('server')}<span>服务端</span></strong><bdi class="ts-maintenance-server-version"></bdi><span class="ts-maintenance-server-state" role="status"></span></div>
+        <div data-component="server"><strong class="ts-component-name">${iconMarkup('server')}<span>服务端</span></strong><bdi class="ts-maintenance-server-version" id="ts-running-release-version"></bdi><span class="ts-maintenance-server-state" role="status"></span></div>
       </div>
+      ${releaseNoteRegion('running')}
       <div class="ts-pair-updates" hidden>
         <div class="ts-pair-selection"><h4 id="ts-update-channel-title">更新通道</h4>
           <fieldset id="ts-update-channel" aria-labelledby="ts-update-channel-title" aria-describedby="ts-update-channel-impact">
@@ -160,13 +172,17 @@ panel.innerHTML = `<div class="inline-drawer"><div class="inline-drawer-toggle i
         </div>
         <p class="ts-note" id="ts-update-channel-impact"></p>
         <div class="ts-pair-slot">
+          <span class="sr-only ts-pair-target-announcement" role="status"></span>
           <div class="ts-pair-target">
-            <div class="ts-pair-target-copy" role="status">
+            <div class="ts-pair-target-heading">
               <strong class="ts-pair-target-name" id="ts-pair-target-name"></strong>
-              <div class="ts-pair-release" hidden><strong class="ts-pair-target-channel"></strong><bdi class="ts-pair-target-version"></bdi></div>
+              ${releaseNoteButton('target', 'ts-pair-target-name ts-target-release-version')}
             </div>
-            <button type="button" class="menu_button ts-pair-primary ts-pair-install" aria-controls="ts-pair-confirm" hidden></button>
-            <button type="button" class="menu_button ts-pair-cancel" hidden>取消暂存</button>
+            <div class="ts-pair-target-actions">
+              <div class="ts-pair-release" hidden><strong class="ts-pair-target-channel"></strong><bdi class="ts-pair-target-version" id="ts-target-release-version"></bdi></div>
+              <button type="button" class="menu_button ts-pair-primary ts-pair-install" aria-controls="ts-pair-confirm" hidden></button>
+              <button type="button" class="menu_button ts-pair-cancel" hidden>取消暂存</button>
+            </div>
           </div>
           <p class="ts-note ts-pair-target-note"></p>
           <section id="ts-pair-confirm" class="ts-pair-confirm" aria-labelledby="ts-pair-target-name" hidden>
@@ -175,6 +191,7 @@ panel.innerHTML = `<div class="inline-drawer"><div class="inline-drawer-toggle i
           </section>
           <p class="ts-pair-restart" hidden>暂存更新不会改变当前正在运行的版本。请保存聊天后重启酒馆，再刷新页面。请在全过程中保持互联网连接。</p>
           <p class="ts-note ts-pair-status" role="status" hidden></p>
+          ${releaseNoteRegion('target')}
         </div>
       </div>
       <p class="ts-update-status" role="status" aria-live="polite">尚未检查远端</p>
@@ -226,6 +243,8 @@ function applyLayout() {
 }
 
 let activeTab = 'ts-tab-performance';
+let openReleaseNotes, runningZipIdentity;
+let maintenanceStatusRead = null, maintenanceScopeChanged = false, checkingRunningZip = false;
 const pageFeedback = new Map();
 function showPageFeedback() {
     const feedback = panel.querySelector('.ts-feedback');
@@ -247,6 +266,7 @@ function showConnection(value) {
     i18n.bindText(panel.querySelector('.ts-about-server-version'), () => value.version || t(value.state === 'online' ? '未知' : '未连接'));
     const help = panel.querySelector('.ts-connection-help'); i18n.bindText(help, () => t(value.message) || ''); help.hidden = !value.message;
     panel.querySelector('.ts-refresh-status').disabled = value.state === 'checking';
+    syncReleaseNotes();
 }
 const connection = createConnectionMonitor({ fetchImpl: (...args) => fetch(...args), onChange: showConnection,
     initial: server ? { state: 'online', version: server.version, checkedAt: Date.now() } : { state: 'unknown' } });
@@ -265,6 +285,7 @@ function selectTab(selected) {
     if (selected.id === 'ts-tab-cache') activateCacheView(cacheView);
     else { cachePanel?.close(); cdnPanel?.close(); }
     if (selected.id === 'ts-tab-maintenance') void loadUpdateStatus();
+    else { maintenanceStatusRead = null; closeReleaseNotes(); }
 
 }
 for (const tab of tabs) {
@@ -639,7 +660,14 @@ panel.querySelector('.ts-save').addEventListener('click', async event => {
                     body: JSON.stringify({ providers: selected, ...(expectedScope ? { expectedScope } : {}),
                         ...(reenableProviders.length ? { reenableProviders } : {}) }), signal });
                 signal.throwIfAborted();
-                if (!response.ok) throw new Error(t`TavernSprint 配置保存失败 (${response.status})`);
+                if (!response.ok) {
+                    if (response.status === 409) {
+                        const failure = await response.json().catch(() => null);
+                        signal.throwIfAborted();
+                        if (failure?.code === 'CONFIG_SCOPE_CHANGED') throw configurationScopeChanged();
+                    }
+                    throw new Error(t`TavernSprint 配置保存失败 (${response.status})`);
+                }
                 const result = await response.json();
                 signal.throwIfAborted();
                 confirmedProviders = result?.configuredProviders ?? result?.providers;
@@ -715,6 +743,11 @@ panel.querySelector('.ts-save').addEventListener('click', async event => {
         setPageFeedback(savingPage, savedMessage, savingMaintenance || transferOnly ? 'running' : 'warning');
         globalThis.toastr.success(savedMessage(), 'TavernSprint');
     } catch (error) {
+        if (error.code === 'CONFIG_SCOPE_CHANGED') {
+            maintenanceScopeChanged = true;
+            maintenanceStatusRead = null;
+            closeReleaseNotes();
+        }
         if (!signal.aborted && companionChange) {
             try { companionChange.restore({ signal }); }
             catch (restoreError) { error = new Error(`${error.message}; ${restoreError.message}`, { cause: error }); }
@@ -731,6 +764,7 @@ panel.querySelector('.ts-save').addEventListener('click', async event => {
         if (refreshProviderControls) { capabilities = readCapabilities(activationSettled); renderControls(); }
         else updateStatuses();
         updateSaveVisibility();
+        void finishMaintenanceStatus();
         syncUpdateButtons(); transferPanel.render();
     }
 });
@@ -756,7 +790,7 @@ let updateBusy = false;
 let frontendUpdateState = 'unchecked';
 let frontendDownloaded = false;
 let serverUpdateFailed = false;
-let requestedChannel, checkedPair, reviewedPair, pairFeedback;
+let requestedChannel, checkedPair, reviewedPair, pairFeedback, targetReleaseNotes;
 const channelChoices = panel.querySelector('#ts-update-channel');
 const channelInputs = [...channelChoices.querySelectorAll('input')];
 function showUpdateChannel(channel) {
@@ -765,6 +799,8 @@ function showUpdateChannel(channel) {
 const checkToggle = panel.querySelector('.ts-update-check-enabled');
 const autoToggle = panel.querySelector('.ts-update-auto-enabled');
 const pairPanel = panel.querySelector('.ts-pair-updates');
+const pairTargetAnnouncement = pairPanel.querySelector('.ts-pair-target-announcement');
+let renderPairTargetAnnouncement;
 const installPairButton = pairPanel.querySelector('.ts-pair-install');
 const preparePairButton = pairPanel.querySelector('.ts-pair-prepare');
 const cancelPairButton = pairPanel.querySelector('.ts-pair-cancel');
@@ -785,13 +821,22 @@ function installablePair() {
     if (!checked?.current) return checked?.candidate;
 }
 
+function syncPairTargetAnnouncement() {
+    const message = renderPairTargetAnnouncement?.() ?? '';
+    if (pairTargetAnnouncement.textContent !== message) pairTargetAnnouncement.textContent = message;
+}
 function syncPairedUpdates(unavailable) {
     const paired = updateServer?.paired;
     const summary = panel.querySelector('.ts-update-summary');
-    const running = panel.querySelector('.ts-running-channel');
+    const runningName = summary.querySelector('.ts-running-channel-name');
     summary.toggleAttribute('data-paired', Boolean(paired));
-    running.hidden = pairPanel.hidden = !paired;
-    if (!paired) return;
+    runningName.hidden = pairPanel.hidden = !paired;
+    targetReleaseNotes = undefined;
+    if (!paired) {
+        renderPairTargetAnnouncement = undefined;
+        syncPairTargetAnnouncement();
+        return;
+    }
 
     const channel = selectedChannel();
     const staged = paired.state === 'staged';
@@ -800,7 +845,6 @@ function syncPairedUpdates(unavailable) {
     const checked = visiblePairCheck();
     const canInstall = Boolean(installablePair());
     const release = staged ? paired.pending : checked?.candidate;
-    const runningName = running.querySelector('.ts-running-channel-name');
     runningName.dataset.channel = paired.channel;
     i18n.bindText(runningName, () => channelName(paired.channel));
     showUpdateChannel(channel);
@@ -818,16 +862,20 @@ function syncPairedUpdates(unavailable) {
     const primary = !staged && (operation || (!release && !checked?.current && feedback));
     const slot = pairPanel.querySelector('.ts-pair-slot');
     slot.dataset.pairState = staged ? 'staged' : primary?.tone || (checked?.current ? 'current' : '');
-    i18n.bindText(slot.querySelector('.ts-pair-target-name'), () => {
+    const renderTargetTitle = () => {
         if (staged) return t('待重启');
         if (primary) return t(primary.title);
         if (reviewing) return t(returning ? '返回正式版' : '确认更新前后端');
         if (checked?.current) return t`已是最新${channelName(channel)}`;
         if (release) return t(zip ? '发现版本' : returning ? '返回正式版' : '可安装版本');
         return t(checked ? '没有可安装的版本' : '尚未检查远端');
-    });
-    slot.querySelector('.ts-pair-release').hidden = !release || Boolean(primary) || (!staged && checked?.current === true);
-    i18n.bindText(slot.querySelector('.ts-pair-target-channel'), () => release ? channelName(release.channel) : '');
+    };
+    const renderTargetChannel = () => release ? channelName(release.channel) : '';
+    const releaseVisible = Boolean(release && !primary && (staged || checked?.current !== true));
+    slot.querySelector('.ts-pair-release').hidden = slot.querySelector('[data-release-notes="target"]').hidden = !releaseVisible;
+    if (releaseVisible) targetReleaseNotes = { role: staged ? 'staged' : 'target', channel, release };
+    i18n.bindText(slot.querySelector('.ts-pair-target-name'), renderTargetTitle);
+    i18n.bindText(slot.querySelector('.ts-pair-target-channel'), renderTargetChannel);
     slot.querySelector('.ts-pair-target-version').textContent = release?.version || '';
     i18n.bindText(slot.querySelector('.ts-pair-target-note'), () => {
         if (operation) return t(operation.note || '');
@@ -855,6 +903,10 @@ function syncPairedUpdates(unavailable) {
     status.hidden = !secondary;
     status.dataset.statusTone = secondary?.tone || '';
     i18n.bindText(status, () => secondary ? [t(secondary.title), secondary === operation ? '' : t(secondary.note || '')].filter(Boolean).join(' · ') : '');
+    renderPairTargetAnnouncement = staged && secondary ? undefined : () => releaseVisible
+        ? [renderTargetTitle(), renderTargetChannel(), release.version].join(' · ')
+        : renderTargetTitle();
+    syncPairTargetAnnouncement();
     cancelPairButton.hidden = !staged || !updateServer.isAdmin;
     cancelPairButton.disabled = unavailable;
 }
@@ -897,12 +949,93 @@ function syncUpdateButtons() {
     i18n.bindText(panel.querySelector('.ts-update-auto-label'), () => t(paired ? '自动下载正式版' : '自动下载更新'));
     syncUpdateSummary();
     syncPairedUpdates(unavailable);
+    syncReleaseNotes();
 }
 checkToggle.checked = savedUpdatePolicy.checkEnabled;
 autoToggle.checked = savedUpdatePolicy.autoUpdate;
 syncUpdateButtons();
 function selectedUpdatePolicy() { return { checkEnabled: checkToggle.checked, autoUpdate: checkToggle.checked && autoToggle.checked }; }
 function updateClient() { return createUpdateClient({ target: updateTarget, fetchImpl: (...args) => fetch(...args), getHeaders: () => context.getRequestHeaders(), getFrontendCapabilities: () => updateServer?.capabilities?.frontend, signal: runtime.configurationSignal }); }
+function runningReleaseVersion() {
+    const version = updateServer?.server?.currentVersion;
+    return version && version === frontendVersion && version === connection.snapshot().version ? version : null;
+}
+function runningRelease() {
+    const version = runningReleaseVersion();
+    if (!version) return null;
+    const gitCommit = updateServer.server.currentCommit;
+    const installed = gitCommit ? { tag: `v${version}`, commit: gitCommit } : runningZipIdentity;
+    if (!installed || (!gitCommit && installed.version !== version)) return null;
+    const active = updateServer.paired?.release;
+    return active?.tag === installed.tag && active.commit === installed.commit ? active : installed;
+}
+function releaseNotesSelection(button) {
+    const { role, channel, release } = button.dataset.releaseNotes === 'running'
+        ? { role: 'running', release: runningRelease() }
+        : targetReleaseNotes ?? { role: 'target' };
+    return { release, role, key: JSON.stringify([role, channel, release?.tag, release?.id, release?.commit]) };
+}
+function syncReleaseNotes() {
+    panel.querySelector('[data-release-notes="running"]').disabled =
+        checkingRunningZip || Boolean(server && maintenanceStatusRead && !runningRelease());
+    if (openReleaseNotes && openReleaseNotes.key !== releaseNotesSelection(openReleaseNotes.button).key) closeReleaseNotes();
+}
+function releaseNoteFeedback(view, message) {
+    view.status.hidden = !message;
+    i18n.bindText(view.status, () => t(message));
+}
+function closeReleaseNotes() {
+    if (!openReleaseNotes) return;
+    const view = openReleaseNotes;
+    openReleaseNotes = undefined;
+    view.controller.abort();
+    view.button.setAttribute('aria-expanded', 'false');
+    view.region.hidden = true;
+    view.markdown.replaceChildren();
+    releaseNoteFeedback(view, '');
+}
+function releaseNotesOffline() {
+    return !server || connection.snapshot().state === 'offline' || navigator.onLine === false;
+}
+async function toggleReleaseNotes(button) {
+    const togglingClosed = openReleaseNotes?.button === button;
+    closeReleaseNotes();
+    if (togglingClosed) return;
+    const { release, role, key } = releaseNotesSelection(button);
+    const region = panel.querySelector(`#${button.getAttribute('aria-controls')}`);
+    const controller = new AbortController();
+    const view = { button, key, region, controller, status: region.querySelector('.ts-release-note-feedback'), markdown: region.querySelector('.ts-release-note-markdown') };
+    openReleaseNotes = view;
+    button.setAttribute('aria-expanded', 'true');
+    region.hidden = false;
+    if (!canReadMaintenance()) return releaseNoteFeedback(view, configurationScopeChangedMessage);
+    if (releaseNotesOffline()) return releaseNoteFeedback(view, '当前离线，无法读取更新说明。');
+    if (!release?.tag || !release?.commit) return releaseNoteFeedback(view, '无法确认此版本的官方发布。');
+
+    releaseNoteFeedback(view, '正在读取更新说明…');
+    try {
+        const { body } = await updateClient().releaseNotes({ ...release, role }, controller.signal);
+        if (openReleaseNotes !== view) return;
+        if (body === null) return releaseNoteFeedback(view, '暂无更新说明。');
+        if (typeof body !== 'string') throw new Error('Invalid release notes');
+        const [{ renderReleaseNotes }, libraries] = await Promise.all([import('./release-notes-markdown.js'), import('/lib.js')]);
+        if (openReleaseNotes !== view) return;
+        view.markdown.replaceChildren(renderReleaseNotes(body, release.tag, libraries));
+        releaseNoteFeedback(view, '');
+    } catch (error) {
+        if (openReleaseNotes !== view) return;
+        releaseNoteFeedback(view, error.code === 'UPDATE_RELEASE_CHANGED' || error.status === 400 ? '无法确认此版本的官方发布。'
+            : releaseNotesOffline() ? '当前离线，无法读取更新说明。' : '无法读取更新说明，请重试。');
+    }
+}
+for (const button of panel.querySelectorAll('.ts-release-notes-toggle')) {
+    button.addEventListener('click', () => void toggleReleaseNotes(button), { signal: managementLifetime.signal });
+    button.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && openReleaseNotes?.button === button) closeReleaseNotes();
+    }, { signal: managementLifetime.signal });
+}
+managementLifetime.signal.addEventListener('abort', closeReleaseNotes, { once: true });
+
 function updateMessage(message, error = false, tone = 'running') {
     i18n.bindText(panel.querySelector('.ts-update-status'), () => typeof message === 'function' ? message() : t(message));
     panel.querySelector('.ts-update-status').dataset.tone = error ? 'error' : tone;
@@ -970,13 +1103,45 @@ async function updateAction(action, component) {
     }
     finally {
         updateBusy = false;
+        void finishMaintenanceStatus();
         syncUpdateButtons();
         if (updateServer?.paired && activeTab === 'ts-tab-maintenance') updateSaveVisibility();
     }
 }
+function canReadMaintenance() {
+    return !maintenanceScopeChanged && !managementLifetime.signal.aborted && !runtime.configurationSignal.aborted;
+}
 async function loadUpdateStatus() {
-    if ((updateServer && !updateServer.paired) || updateBusy) return;
+    if (!canReadMaintenance() || (updateServer && !updateServer.paired)) return;
+    if (updateBusy || saving) {
+        maintenanceStatusRead ??= 'deferred';
+        syncReleaseNotes();
+        return;
+    }
+    maintenanceStatusRead = 'reading';
     await updateAction(async()=>{ const status = await readUpdateStatus(); if (!status?.paired) updateMessage(()=>serverUpdateMessage(status)); });
+}
+async function finishMaintenanceStatus() {
+    // Reuse a status produced by the work that deferred this explicit Maintenance entry.
+    if (!maintenanceStatusRead || updateBusy || saving) return;
+    const deferred = maintenanceStatusRead === 'deferred';
+    maintenanceStatusRead = null;
+    if (!canReadMaintenance()) return;
+    if (deferred && !updateServer) return loadUpdateStatus();
+    const version = runningReleaseVersion();
+    if (runningZipIdentity !== undefined || !version || !updateTarget || !updateServer.paired
+        || updateServer.server.currentCommit || canSchedulePair() || releaseNotesOffline()) return;
+
+    runningZipIdentity = null; // At most one explicit ZIP identification per page.
+    checkingRunningZip = true;
+    syncReleaseNotes();
+    try {
+        runningZipIdentity = await updateClient().runningZipIdentity(version, managementLifetime.signal);
+    } catch { /* An unconfirmed identity is reported only if the running notes are opened. */ }
+    finally {
+        checkingRunningZip = false;
+        if (!managementLifetime.signal.aborted) syncReleaseNotes();
+    }
 }
 async function checkSelectedPair() {
     if (!pairCheckAllowed()) return;
@@ -1170,6 +1335,7 @@ function syncLanguage() {
     languageSelect.value = i18n.preference;
     panel.querySelector('.ts-tabs [aria-selected="true"]')?.scrollIntoView?.({block:'nearest',inline:'nearest'});
     updateStatuses();
+    syncPairTargetAnnouncement();
 }
 const unsubscribeLanguage = i18n.subscribe(syncLanguage);
 syncLanguage();

@@ -97,3 +97,38 @@ test('paired checks never prepare and preparation submits the exact reviewed rel
         ['/pair/cancel', {}, 'test'],
     ]);
 });
+
+test('release notes use a read-only request pinned to the selected tag and commit', async () => {
+    const commit = 'a'.repeat(40), tag = 'v0.1.31-beta.1';
+    const calls = [];
+    const abort = new AbortController();
+    const client = module.createUpdateClient({ getHeaders: () => ({ 'X-CSRF-Token': 'test' }), fetchImpl: async (url, options) => {
+        calls.push([url, options]);
+        return Response.json({ body: '## Changes' });
+    } });
+    assert.equal(calls.length, 0);
+    assert.deepEqual(await client.releaseNotes({ role: 'staged', tag, commit, id: 42 }, abort.signal), { body: '## Changes' });
+    assert.deepEqual(await client.releaseNotes({ role: 'running', tag, commit }), { body: '## Changes' });
+    assert.deepEqual(calls.map(([url]) => url), [
+        `/api/plugins/tavern-sprint/updates/release-notes?role=staged&tag=${tag}&commit=${commit}&releaseId=42`,
+        `/api/plugins/tavern-sprint/updates/release-notes?role=running&tag=${tag}&commit=${commit}`,
+    ]);
+    assert.equal(calls[0][1].method, 'GET');
+    assert.equal(calls[0][1].body, undefined);
+    assert.equal(calls[0][1].signal, abort.signal);
+    assert.equal(calls[0][1].headers['X-CSRF-Token'], 'test');
+});
+
+test('running ZIP identity posts the exact loaded frontend without a release, commit or channel', async () => {
+    const target = { extensionName: 'TavernSprint', global: true };
+    const signal = new AbortController().signal;
+    const identity = { tag: 'v0.1.31', version: '0.1.31', commit: 'a'.repeat(40) };
+    const client = module.createUpdateClient({ target, fetchImpl: async (url, options) => {
+        assert.equal(url, '/api/plugins/tavern-sprint/updates/pair/running-zip-identity');
+        assert.equal(options.method, 'POST');
+        assert.equal(options.signal, signal);
+        assert.deepEqual(JSON.parse(options.body), { ...target, frontendVersion: identity.version });
+        return Response.json(identity);
+    } });
+    assert.deepEqual(await client.runningZipIdentity(identity.version, signal), identity);
+});
