@@ -12,6 +12,7 @@
     "uninstall": "node tools/uninstall.js"
   },
   "dependencies": {
+    "acorn": "8.16.0",
     "es-module-lexer": "^1.7.0"
   },
   "devDependencies": {
