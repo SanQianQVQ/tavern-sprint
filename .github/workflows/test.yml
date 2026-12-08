@@ -98,6 +98,10 @@ jobs:
           Push-Location addon-build
           node patch-nan-v8-14.cjs *> "$env:RUNNER_TEMP/native-patch.log"
           if ($LASTEXITCODE -ne 0) { throw "Windows addon patch failed for Node $env:TARGET_NODE ($env:TARGET_ARCH)" }
+          # MSVC needs compiler-only /Brepro to trim source paths. Double the
+          # trailing backslash so CL reads a separator, not an escaped quote.
+          $sourceRoot = (Resolve-Path -LiteralPath $env:GITHUB_WORKSPACE).ProviderPath.TrimEnd('\')
+          $env:_CL_ = '/Brepro /FC /d1trimfile:"{0}\\"' -f $sourceRoot
           npm exec --yes --package=node-gyp@13.1.0 -- node-gyp rebuild --target=$env:TARGET_NODE --arch=$env:TARGET_ARCH --directory="$PWD" *> "$env:RUNNER_TEMP/native-build.log"
           if ($LASTEXITCODE -ne 0) { throw "Windows addon compilation failed for Node $env:TARGET_NODE ($env:TARGET_ARCH)" }
           Pop-Location
