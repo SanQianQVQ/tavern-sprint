@@ -287,7 +287,7 @@ jobs:
           $probeDir = Join-Path $env:RUNNER_TEMP 'tavern-sprint-offline-node'
           $null = New-Item -ItemType Directory -Path $probeDir
           $testNode = Join-Path $probeDir 'node.exe'
-          $runnerNode = (Get-Command node.exe -CommandType Application).Source
+          $runnerNode = node.exe -p 'process.execPath'
           Copy-Item $runnerNode $testNode
           function Invoke-TestNode {
             & $testNode @args
