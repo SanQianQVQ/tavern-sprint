@@ -17,6 +17,7 @@ import { detectCapabilities, installRuntime, installCompanionControls } from './
 import { createChatUploadOwnership, chatUploadCompanion } from './companion-upload.js';
 import { transferPanelMarkup, installTransferPanel } from './transfer-panel.js';
 import { browserUploadEncodings } from './upload-compression.js';
+import { hasCurrentConsent } from './consent.js';
 
 import { createUpdateClient, extensionUpdateTarget, waitForUpdateReadiness } from './updates.js';
 
@@ -30,23 +31,43 @@ const onCompanionReload = () => globalThis.toastr.warning(`${t('柏宝库设置�
 // Locale downloads overlap startup and never gate extension activation.
 const languageInitialization = i18n.setLanguage(i18n.preference).catch(error => ({ error }));
 const api = '/api/plugins/tavern-sprint';
+const configurationScopeChanged = () => Object.assign(new Error(t('页面或账号已改变，配置提交已取消，请刷新后重试')), { code:'CONFIG_SCOPE_CHANGED' });
+function verifyConfigurationScope(configuration, expectedScope) {
+    if (expectedScope && (!hasCurrentConsent(configuration?.consent) || configuration.consent.scope !== expectedScope)) {
+        throw configurationScopeChanged();
+    }
+}
 let server = null;
 let providers = { ...defaultProviders(), ...context.extensionSettings[key]?.providers };
+let providerFallbackReasons = {};
 let savedMvuRefreshMode = context.extensionSettings[key]?.mvuRefreshMode === 'reload' ? 'reload' : 'auto';
 const bootMvuRefreshMode = savedMvuRefreshMode;
 let draftMvuRefreshMode = savedMvuRefreshMode;
 try {
+    const consent = globalThis.__tavernSprintConsent;
+    const expectedScope = hasCurrentConsent(consent) ? consent.scope : undefined;
     let config = await globalThis.__tavernSprintPlan?.catch(() => null);
     if (!config) {
-        const response = await fetch(`${api}/config`, { cache: 'no-store' });
+        const response = await fetch(`${api}/config`, {
+            cache: 'no-store', ...(expectedScope ? { headers:{'X-TavernSprint-Config-Scope':expectedScope} } : {}),
+        });
+        if (expectedScope && [401, 403, 409].includes(response.status)) throw configurationScopeChanged();
         if (response.ok) config = await response.json();
     }
-    if (config) { server = config; providers = config.configuredProviders ?? config.providers; }
-} catch (error) { debugLog.record('configuration-read',error); console.warn('[TavernSprint]', error); }
-function readCapabilities(activationSettled = false) {
+    if (config) {
+        verifyConfigurationScope(config, expectedScope);
+        server = config;
+        providers = config.configuredProviders ?? config.providers;
+        providerFallbackReasons = config.providerFallbacks ?? {};
+    }
+} catch (error) {
+    if (error.code === 'CONFIG_SCOPE_CHANGED') { debugLog.dispose(); throw error; }
+    debugLog.record('configuration-read',error); console.warn('[TavernSprint]', error);
+}
+function readCapabilities(activationSettled = false, configuration = server) {
     const result = detectCapabilities(document, globalThis, registry, { activationSettled });
     for (const [name, feature] of Object.entries(FEATURES)) {
-        if (feature.server) result[name] = cacheCapability(name, server?.capabilities[name] || { supported: false, reason: '需要安装并启用 TavernSprint 服务器插件' });
+        if (feature.server) result[name] = cacheCapability(name, configuration?.capabilities?.[name] || { supported: false, reason: '需要安装并启用 TavernSprint 服务器插件' });
     }
     return applyStartupOwnership(result, globalThis);
 }
@@ -294,10 +315,10 @@ const cacheStatusChanged = () => {
     runtime.updateThumbnailCache(observed.thumbnailCache);
     for (const name of ASSET_CACHE_FEATURES) {
         const select = panel.querySelector(`select[data-feature="${name}"]`);
-        const unavailable = observed[name]?.supported === false;
-        select.querySelector('option[value="tavern"]').disabled = unavailable;
-        select.disabled = unavailable && select.value === 'native';
-        i18n.bindText(select.parentElement.querySelector('.ts-feature-help'), () => t(unavailable ? observed[name].reason : FEATURES[name].description));
+        const tavern = choicesFor(name, observed[name]).find(option => option.value === 'tavern');
+        select.querySelector('option[value="tavern"]').disabled = tavern.disabled;
+        select.disabled = tavern.disabled && select.value === 'native';
+        i18n.bindText(select.parentElement.querySelector('.ts-feature-help'), () => t(providerHelp(name, observed[name])));
     }
     updateStatuses();
 };
@@ -314,6 +335,11 @@ if (restartFeatures.length) {
 function ownersFor(name) {
     return Object.fromEntries(Object.entries(capabilities[name]?.providerAvailability || {}).map(([provider, state]) => [provider, state.available]));
 }
+function choicesFor(name, capability) {
+    return providerOptions(name, capability, ownersFor(name), {
+        serverCapability: server?.capabilities?.[name], fallbackReason: server?.providerFallbacks?.[name],
+    });
+}
 const groups = [
     {id:'ts-group-1',title:'内容按需读取',description:'角色、预设与快速回复',icon:'read',names:['characterCatalog','presetLazy','quickReplyLazy','chatIndex','worldNames']},
     {id:'ts-group-2',title:'启动与请求',description:'模块预加载与请求调度',icon:'start',names:['activeApiStatus','corePreload','extensionPreload','startupParallel','parallelBackgrounds','readCoalescing','saveQueue']},
@@ -327,19 +353,25 @@ let diagnosticFeatures = [], companionOwners = {}, characterReadActive = false, 
 const characterProviders = ['characterCatalog', 'characterStreaming'];
 const settingsProviders = ['settingsStreaming', 'quickReplyRead', 'presetLazy', 'quickReplyLazy', 'saveQueue'];
 const companionFamilies = [characterProviders, settingsProviders, ['lazyAvatars'], ['chatRendering']];
-function companionTargetsForSave(selected) {
+function providerHelp(name, capability) {
+    return (providers[name] === 'native' && providerFallbackReasons[name])
+        || (capability?.supported === false ? capability.reason : FEATURES[name].description);
+}
+function companionTargetsForSave(selected, reenableProviders, configuration = server) {
     const changed = companionFamilies.filter(family => family.some(name => selected[name] !== providers[name]));
     if (!changed.length) return {};
     // A temporarily unavailable provider is still part of the saved choice.
     if (changed.includes(characterProviders)) validateCharacterOwnership(selected);
     if (changed.includes(settingsProviders)) settingsOwnershipTarget(selected);
-    const observed = readCapabilities(activationSettled);
+    const observed = readCapabilities(activationSettled, configuration);
     function availableProvider(name, choice) {
         if (choice === 'native') return choice;
         const capability = observed[name];
         if (choice === 'tavern') {
+            const serverCapability = configuration?.capabilities?.[name];
+            if (configuration?.providerFallbacks?.[name] && (!reenableProviders.includes(name) || serverCapability?.requiresRestart)) return 'native';
             const switchable = capability?.conflict && capability.underlyingSupported;
-            return server?.capabilities?.[name]?.supported === false || (capability?.supported === false && !switchable) ? 'native' : choice;
+            return serverCapability?.supported === false || (capability?.supported === false && !switchable) ? 'native' : choice;
         }
         return capability?.providerAvailability?.[choice]?.available === true ? choice : 'native';
     }
@@ -381,13 +413,15 @@ function updateStatuses() {
     const resources = globalThis.performance?.getEntriesByType?.('resource') || [];
     for (const select of panel.querySelectorAll('select[data-feature]')) {
         const name = select.dataset.feature;
-        const status = featureStatus({ name, draft: select.value, saved: providers[name], boot: bootProviders[name], capability: observed[name], runtime: current, globals: globalThis, resources, preload: preloadMetrics, translate: t });
+        const options = { name, saved: providers[name], boot: bootProviders[name], capability: observed[name],
+            fallbackReason: providerFallbackReasons[name], runtime: current, globals: globalThis, resources, preload: preloadMetrics, translate: t };
+        const status = featureStatus({ ...options, draft: select.value });
         const label = select.parentElement.querySelector('.ts-feature-status');
         const currentOptions = { name, draft: bootProviders[name], saved: bootProviders[name], boot: bootProviders[name], capability: observed[name], runtime: current, globals: globalThis, resources, preload: preloadMetrics };
         const currentStatus = featureStatus({ ...currentOptions, translate: t });
         const presentation = compactStatus(status,t);
         label.dataset.state = status.state; label.dataset.tone = presentation.tone;
-        i18n.bindText(label, () => compactStatus(featureStatus({ name, draft:select.value, saved:providers[name], boot:bootProviders[name], capability:observed[name], runtime:current, globals:globalThis, resources, preload:preloadMetrics, translate:t }),t).label);
+        i18n.bindText(label, () => compactStatus(featureStatus({ ...options, draft: select.value }),t).label);
         const fullStatus = select.parentElement.querySelector('.ts-feature-detail-status');
         i18n.bindText(fullStatus, () => t('当前：{0}',featureStatus({...currentOptions,translate:t}).label));
         diagnosticFeatures.push({ id:name, provider:bootProviders[name], savedProvider:providers[name], externalProviders:Object.entries(observed[name]?.providerAvailability || {}).filter(([,value])=>value.active).map(([name])=>name), label: FEATURES[name].label.replace('（原生 shallow 契约）',''), status:featureStatus(currentOptions), tone:compactStatus(currentStatus,t).tone, renderStatus:()=>compactStatus(featureStatus({...currentOptions,translate:t}),t).label });
@@ -434,8 +468,7 @@ function renderControls() {
             const state = document.createElement('span'); state.className = 'ts-feature-status';
             const draft = document.createElement('span'); draft.className = 'ts-feature-draft'; draft.dataset.tone = 'warning';
             const select = document.createElement('select'); select.id = label.htmlFor; select.dataset.feature = name; select.className = 'text_pole';
-            const owners = ownersFor(name);
-            for (const item of providerOptions(name, capabilities[name], owners)) {
+            for (const item of choicesFor(name, capabilities[name])) {
                 const option = document.createElement('option'); option.value = item.value; i18n.bindText(option, () => t(item.label)); option.disabled = item.disabled; select.append(option);
             }
             const explicitChoice = [...select.options].some(option => option.value === providers[name]);
@@ -443,14 +476,16 @@ function renderControls() {
             select.disabled = select.value === 'native' && [...select.options].filter(option => !option.disabled).length === 1;
             const detail = document.createElement('small'); detail.className = 'ts-feature-help'; detail.id = `ts-help-${name}`;
             select.setAttribute('aria-describedby', detail.id);
-            i18n.bindText(detail, () => t(capabilities[name]?.supported === false ? capabilities[name].reason : feature.description)
+            i18n.bindText(detail, () => t(providerHelp(name, capabilities[name]))
                 + (['saveQueue', 'settingsStreaming', 'quickReplyRead', 'presetLazy', 'quickReplyLazy'].includes(name) && ownersFor('saveQueue').baibaoku
                     ? ' ' + t('与柏宝库共享设置加速开关；切换时会一并处理主题懒加载依赖。') : ''));
-            const help = document.createElement('div'); help.className = 'ts-feature-description'; help.hidden = true;
+            const help = document.createElement('div');
+            help.className = 'ts-feature-description';
+            help.hidden = providers[name] !== 'native' || !providerFallbackReasons[name];
             const fullStatus = document.createElement('small'); fullStatus.className = 'ts-feature-detail-status';
             help.append(detail,fullStatus,draft);
             const info = document.createElement('button'); info.type = 'button'; info.className = 'ts-feature-info'; info.textContent = 'i';
-            help.id = `ts-description-${name}`; info.setAttribute('aria-controls',help.id); info.setAttribute('aria-expanded','false');
+            help.id = `ts-description-${name}`; info.setAttribute('aria-controls',help.id); info.setAttribute('aria-expanded',String(!help.hidden));
             i18n.bindAttribute(info,'aria-label',()=>t('说明')+' · '+t(feature.label));
             info.addEventListener('click',()=>{help.hidden=!help.hidden;info.setAttribute('aria-expanded',String(!help.hidden));});
             row.append(label, select, state, info, help); section.append(row);
@@ -542,7 +577,8 @@ panel.querySelector('.ts-save').addEventListener('click', async event => {
     let updatePolicy = savingMaintenance ? selectedUpdatePolicy() : savedUpdatePolicy;
     const updatePolicyChanged = savingMaintenance && updatePolicyDirty;
     const controls = [...panel.querySelectorAll('select, input, .ts-updates button')].map(select => [select, select.disabled]);
-    let remoteWritten = false, companionChange;
+    let remoteWritten = false, companionChange, refreshProviderControls = false;
+    let confirmedProviders = selected;
     try {
         signal.throwIfAborted();
         const transfers = savingPerformance ? transferPanel.draft() : {};
@@ -552,7 +588,22 @@ panel.querySelector('.ts-save').addEventListener('click', async event => {
         setPageFeedback(savingPage, () => t(processingMessage), 'processing');
         for (const [select] of controls) select.disabled = true;
         if (!transferOnly) {
-            const ownership = savingMaintenance ? null : companionTargetsForSave(selected);
+            const reenableProviders = Object.keys(server?.providerFallbacks ?? {})
+                .filter(name => providers[name] !== 'tavern' && selected[name] === 'tavern');
+            let ownership = savingMaintenance ? null : companionTargetsForSave(selected, reenableProviders);
+            let ownershipConfig = server;
+            const expectedScope = server?.consent?.scope;
+            if (ownership && expectedScope && globalThis.__baibaokuEarlyBridge?.installed === true
+                && Object.entries(ownership).some(([name, owner]) => owner === 'tavern' && FEATURES[name].server)) {
+                const response = await fetch(`${api}/config`, { cache:'no-store', signal,
+                    headers:{'X-TavernSprint-Config-Scope':expectedScope} });
+                signal.throwIfAborted();
+                if (!response.ok && response.status !== 409) throw new Error(t('服务器未确认全部所选提供者；请检查功能兼容状态后重试'));
+                ownershipConfig = response.ok ? await response.json() : null;
+                signal.throwIfAborted();
+                verifyConfigurationScope(ownershipConfig, expectedScope);
+                ownership = companionTargetsForSave(selected, reenableProviders, ownershipConfig);
+            }
             if (ownership && Object.keys(ownership).length) {
                 const settingsTarget = settingsOwnershipTarget(ownership);
                 companionChange = captureCompanionOwnership(ownership);
@@ -569,7 +620,7 @@ panel.querySelector('.ts-save').addEventListener('click', async event => {
             if (typeof native.tavernSprintSaveSettingsConfirmed !== 'function' && typeof native.saveSettings !== 'function') throw new Error(t('当前页面缺少酒馆保存确认接口。请先刷新；若仍不可用，请管理员安装最新版服务器插件，在原启动终端或托管面板重启酒馆服务器，再刷新本页。'));
             if (companionSwitching.characters) {
                 remoteWritten = true;
-                await reconcileCharacterOwnership({ providers: ownership, capabilities: server?.capabilities }, { headers: context.getRequestHeaders(), signal }, { globals: globalThis, fetchImpl: fetch, force: true });
+                await reconcileCharacterOwnership({ providers: ownership, capabilities: ownershipConfig?.capabilities }, { headers: context.getRequestHeaders(), signal }, { globals: globalThis, fetchImpl: fetch, force: true });
                 signal.throwIfAborted();
             }
             if (server && !updatePolicyInitialized && !updatePolicyDirty) {
@@ -584,13 +635,42 @@ panel.querySelector('.ts-save').addEventListener('click', async event => {
             }
             if (!savingMaintenance && server) {
                 remoteWritten = true;
-                const response = await fetch(`${api}/config`, { method: 'POST', headers: context.getRequestHeaders(), body: JSON.stringify({ providers: selected }), signal });
+                const response = await fetch(`${api}/config`, { method: 'POST', headers: context.getRequestHeaders(),
+                    body: JSON.stringify({ providers: selected, ...(expectedScope ? { expectedScope } : {}),
+                        ...(reenableProviders.length ? { reenableProviders } : {}) }), signal });
                 signal.throwIfAborted();
                 if (!response.ok) throw new Error(t`TavernSprint 配置保存失败 (${response.status})`);
                 const result = await response.json();
                 signal.throwIfAborted();
-                const confirmed = result?.configuredProviders ?? result?.providers;
-                if (Object.keys(FEATURES).some(name => confirmed?.[name] !== selected[name])) throw new Error(t('服务器未确认全部所选提供者；请检查功能兼容状态后重试'));
+                confirmedProviders = result?.configuredProviders ?? result?.providers;
+                const fallbackReasons = { ...result?.providerFallbacks };
+                const corrections = [];
+                for (const name of Object.keys(FEATURES)) {
+                    const capability = result?.capabilities?.[name];
+                    if (confirmedProviders?.[name] !== selected[name]) {
+                        const reason = fallbackReasons[name] ?? (capability?.confirmedIncompatible === true ? capability.reason : undefined);
+                        if (selected[name] !== 'tavern' || confirmedProviders?.[name] !== 'native' || typeof reason !== 'string' || !reason) {
+                            throw new Error(t('服务器未确认全部所选提供者；请检查功能兼容状态后重试'));
+                        }
+                        fallbackReasons[name] = reason;
+                        corrections.push(name);
+                    }
+                    const previous = server.capabilities?.[name];
+                    const changed = (previous?.confirmedIncompatible === true) !== (capability?.confirmedIncompatible === true)
+                        || providerFallbackReasons[name] !== fallbackReasons[name]
+                        || (Boolean(fallbackReasons[name]) && previous?.supported !== capability?.supported);
+                    refreshProviderControls ||= changed;
+                }
+                if (refreshProviderControls || corrections.length) {
+                    for (const select of panel.querySelectorAll('select[data-feature]')) {
+                        const name = select.dataset.feature;
+                        if (corrections.includes(name) || (select.value === 'tavern' && result.capabilities?.[name]?.confirmedIncompatible === true)) {
+                            select.value = confirmedProviders[name];
+                        }
+                    }
+                }
+                for (const name of corrections) providers[name] = confirmedProviders[name];
+                providerFallbackReasons = fallbackReasons;
                 server = result;
             }
             signal.throwIfAborted();
@@ -608,7 +688,7 @@ panel.querySelector('.ts-save').addEventListener('click', async event => {
             signal.throwIfAborted();
             const saveRequestId = Array.from(globalThis.crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16).padStart(8, '0')).join('');
             context.extensionSettings[key] = { ...context.extensionSettings[key],
-                ...(savingMaintenance ? {} : { providers: selected, mvuRefreshMode }), updates: updatePolicy, saveRequestId };
+                ...(savingMaintenance ? {} : { providers: confirmedProviders, mvuRefreshMode }), updates: updatePolicy, saveRequestId };
             if (typeof native.tavernSprintSaveSettingsConfirmed === 'function') await native.tavernSprintSaveSettingsConfirmed(signal);
             else await runtime.confirmSettingsSave(saveRequestId, () => native.saveSettings(), signal);
             signal.throwIfAborted();
@@ -620,8 +700,8 @@ panel.querySelector('.ts-save').addEventListener('click', async event => {
         }
         if (transfers.download) server.compression = await transferPanel.saveDownload(transfers.download,signal);
         if (!transferOnly && !savingMaintenance) {
-            providers = { ...selected };
-            runtime.updateProviders(server?.providers ?? selected);
+            providers = { ...confirmedProviders };
+            runtime.updateProviders(server?.providers ?? confirmedProviders);
         }
         if (savingCache) savedMvuRefreshMode = mvuRefreshMode;
         if (savingPerformance) transferPanel.set(server);
@@ -646,8 +726,11 @@ panel.querySelector('.ts-save').addEventListener('click', async event => {
         globalThis.toastr.error(failureMessage(), 'TavernSprint', { escapeHtml: true });
     } finally {
         for (const [select, disabled] of controls) select.disabled = disabled;
-        companionSwitching = {}; updateStatuses();
-        saving = false; updateSaveVisibility();
+        companionSwitching = {};
+        saving = false;
+        if (refreshProviderControls) { capabilities = readCapabilities(activationSettled); renderControls(); }
+        else updateStatuses();
+        updateSaveVisibility();
         syncUpdateButtons(); transferPanel.render();
     }
 });

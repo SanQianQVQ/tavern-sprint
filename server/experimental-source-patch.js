@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { atomicWrite, patchFailure } from './patch.js';
+import { atomicWrite, incompatibleCapability, patchFailure } from './patch.js';
+import { verifiedSourceFiles } from './graph.js';
 
 /** Only source-controlled exact replacements can be normalized, never disk records. */
 export function normalizeExactSourcePatch(source, patch, marker, label) {
@@ -30,7 +31,10 @@ export function createExperimentalSourcePatch({ marker, record, label, patches }
         async status(root) {
             try {
                 const consumers = await Promise.all(patches.map(patch => read(root, patch)));
-                const supported = consumers.every(value => current(value) && compatible(value));
+                const nativeCompatible = consumers.every(compatible);
+                if (!nativeCompatible && consumers.every(({normalized})=>normalized.trim())
+                    && await verifiedSourceFiles(root,...patches.map(({file})=>file))) return incompatibleCapability(`${label}源码结构不兼容`);
+                const supported = nativeCompatible && consumers.every(current);
                 return { supported, reason: supported ? '' : `${label}适配尚未完整安装，或源码结构不兼容` };
             } catch (error) { return { supported: false, reason: `${label}: ${error.code || error.message}` }; }
         },

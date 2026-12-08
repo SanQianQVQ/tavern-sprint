@@ -6,9 +6,12 @@ import os from 'node:os';
 import path from 'node:path';
 import {PassThrough} from 'node:stream';
 import {createService,init,exit,removePatch} from '../server/index.js';
-import {SETTINGS_ORIGINAL} from '../server/startup-patch.js';
+import {SETTINGS_ORIGINAL,QR_STREAM_PATCHED} from '../server/startup-patch.js';
+import {QR_FILE,QR_PATCHED,QR_PREVIOUS} from '../server/quick-replies.js';
 import {SETTINGS_CONTRACT} from '../server/settings-source.js';
-import {parseFrames} from '../frontend/startup.js';
+import {parseFrames,readStartup} from '../frontend/startup.js';
+import {readCharacterCatalog} from '../frontend/character-catalog.js';
+import {loadQuickReplyCatalog} from '../frontend/quick-reply-catalog.js';
 const presets=JSON.parse(await fs.readFile(new URL('./fixtures/preset-native.json',import.meta.url)));
 const qr=JSON.parse(await fs.readFile(new URL('./fixtures/quick-reply-native.json',import.meta.url)));
 const qrEndpoint = `import sanitize from 'sanitize-filename';
@@ -58,6 +61,113 @@ const response=()=>Object.assign(new PassThrough(),{headers:{},set(k,v){this.hea
 async function routerFixture(t){const f=await fixture(t),handlers=new Map();let middleware;
  const router={use(fn){middleware??=fn;},get(url,fn){handlers.set('GET '+url,fn);},post(url,fn){handlers.set('POST '+url,fn);}};
  const cwd=process.cwd();try{process.chdir(f.root);await init(router);}finally{process.chdir(cwd);}t.after(()=>exit());return {...f,handlers,middleware};}
+test('legacy Quick Reply adapters awaiting streaming upgrade are not confirmed incompatible',async t=>{
+ const f=await fixture(t),service=await createService(f.root);t.after(()=>service.dispose());
+ const saved=await service.saveConfig(f.user,{providers:{settingsStreaming:'tavern'}});
+ assert.equal(saved.providers.settingsStreaming,'tavern');
+ const current=await fs.readFile(path.join(f.root,QR_FILE),'utf8');
+ assert.ok(current.includes(QR_STREAM_PATCHED));
+ for(const legacy of [QR_PATCHED,QR_PREVIOUS]) {
+  await f.put(QR_FILE,current.replace(QR_STREAM_PATCHED,()=>legacy));
+  const config=await service.getConfig(f.user);
+  assert.equal(config.capabilities.settingsStreaming.confirmedIncompatible,undefined);
+  assert.equal(config.providers.settingsStreaming,'native');
+  assert.equal(config.configuredProviders.settingsStreaming,'tavern');
+ }
+});
+test('config and plan scope header rejects a stale account before writing its fallback',async t=>{
+ const {handlers,user,put,root}=await routerFixture(t);
+ const file=path.join(root,'users/a/tavern-sprint.json');
+ const saved='{"providers":{"extensionPreload":"tavern"}}';
+ await fs.writeFile(file,saved);
+ await put('public/scripts/extensions.js','export async function startExtensions() {}');
+ for (const endpoint of ['GET /config','GET /plan','GET /plan/core','GET /plan/extensions']) {
+  const res=response();
+  await handlers.get(endpoint)({user,headers:{'x-tavernsprint-config-scope':'stale-account-scope'}},res);
+  assert.equal(res.code,409);
+  assert.equal(res.body.code,'CONFIG_SCOPE_CHANGED');
+  assert.equal(await fs.readFile(file,'utf8'),saved);
+ }
+ const legacy=response();
+ await handlers.get('GET /config')({user},legacy);
+ assert.equal(legacy.body.providers.extensionPreload,'native');
+ assert.equal(JSON.parse(await fs.readFile(file,'utf8')).providers.extensionPreload,'native');
+});
+test('optimization routes keep provider choices read-only until a configuration request records the fallback',async t=>{
+ const {handlers,user,put,root}=await routerFixture(t);
+ const file=path.join(root,'users/a/tavern-sprint.json');
+ const saved='{"providers":{"extensionPreload":"tavern"}}';
+ await fs.writeFile(file,saved);
+ await put('public/scripts/extensions.js','export async function startExtensions() {}');
+ let writes=0;
+ const rename=fs.rename;
+ t.mock.method(fs,'rename',async(from,to)=>{if(to===file)writes++;return rename(from,to);});
+ const assets=response();
+ await handlers.get('GET /static-assets/plan')({user},assets);
+ assert.equal(assets.body.enabled,false);
+ for (let i=0;i<2;i++) {
+  const res=response();
+  await handlers.get('GET /static-assets/read')({user,headers:{},query:{url:'/script.js'}},res);
+  assert.equal(res.code,404);
+ }
+ const privateData=response();
+ await handlers.get('POST /private-data/world')({user,body:{}},privateData);
+ assert.equal(privateData.body.code,'PRIVATE_CACHE_DISABLED');
+ assert.equal(await fs.readFile(file,'utf8'),saved);
+ assert.equal(writes,0);
+
+ const req={user,headers:{'x-tavernsprint-config-scope':assets.body.consent.scope}};
+ for(let i=0;i<2;i++) {
+  const res=response();
+  await handlers.get('GET /config')(req,res);
+  assert.equal(res.body.capabilities.extensionPreload.confirmedIncompatible,true);
+  assert.equal(res.body.providers.extensionPreload,'native');
+  assert.equal(res.body.providerFallbacks.extensionPreload,res.body.capabilities.extensionPreload.reason);
+ }
+ assert.equal(JSON.parse(await fs.readFile(file,'utf8')).providers.extensionPreload,'native');
+ assert.equal(writes,1);
+});
+test('standalone startup and catalog reads use scoped, read-only configuration',async t=>{
+ const {handlers,user,put,root}=await routerFixture(t);
+ const file=path.join(root,'users/a/tavern-sprint.json');
+ const saved='{"providers":{"extensionPreload":"tavern"}}';
+ await fs.writeFile(file,saved);
+ await put('public/scripts/extensions.js','export async function startExtensions() {}');
+ const consent=response();
+ await handlers.get('GET /consent')({user},consent);
+ const configs=[];
+ async function fetchImpl(url,options) {
+  if(url==='/api/settings/get')return Response.json({settings:'native'});
+  assert.equal(url,'/api/plugins/tavern-sprint/config');
+  const headers=Object.fromEntries(new Headers(options.headers));
+  const res=response();
+  await handlers.get('GET /config')({user,headers},res);
+  configs.push({headers,config:res.body});
+  return Response.json(res.body,{status:res.code??200});
+ }
+ for(const scope of [undefined,consent.body.scope]) {
+  const options={globals:scope?{__tavernSprintConsent:{scope}}:{},planPromise:null,fetchImpl};
+  assert.deepEqual((await readStartup('settings',{},options)).data,{settings:'native'});
+  assert.equal(await readCharacterCatalog({},options),null);
+  assert.equal(await loadQuickReplyCatalog({},options),false);
+ }
+ assert.equal(await fs.readFile(file,'utf8'),saved);
+ assert.equal(configs.length,6);
+ for(const [index,{headers,config}] of configs.entries()) {
+  assert.equal(headers['x-tavernsprint-runtime-config'],'1');
+  assert.equal(headers['x-tavernsprint-config-scope'],index<3?undefined:consent.body.scope);
+  assert.equal(config.capabilities.extensionPreload.confirmedIncompatible,true);
+  assert.equal(config.providers.extensionPreload,'native');
+  assert.equal(config.configuredProviders.extensionPreload,'tavern');
+  assert.equal(config.providerFallbacks,undefined);
+ }
+ const stale=await fetchImpl('/api/plugins/tavern-sprint/config',{headers:{
+  'X-TavernSprint-Runtime-Config':'1','X-TavernSprint-Config-Scope':'stale-account-scope',
+ }});
+ assert.equal(stale.status,409);
+ assert.equal((await stale.json()).code,'CONFIG_SCOPE_CHANGED');
+ assert.equal(await fs.readFile(file,'utf8'),saved);
+});
 test('preset capability is independent of QR consumers and source changes force only affected mode off',async t=>{
  const f=await fixture(t);await fs.rm(path.join(f.root,'public/scripts/extensions/quick-reply'),{recursive:true});
  const service=await createService(f.root);t.after(()=>service.dispose());

@@ -8,6 +8,8 @@ import fs from 'node:fs/promises';
 import { JSDOM } from 'jsdom';
 import { IDBFactory } from 'fake-indexeddb';
 import * as features from '../shared/features.js';
+import { TERMS_VERSION } from '../shared/terms.js';
+import { hasCurrentConsent } from '../frontend/consent.js';
 import * as config from '../frontend/config.js';
 import * as runtime from '../frontend/runtime.js';
 import * as updates from '../frontend/updates.js';
@@ -23,7 +25,7 @@ import { createChatUploadOwnership, chatUploadCompanion } from '../frontend/comp
 import { browserUploadEncodings } from '../frontend/upload-compression.js';
 import { applyStartupOwnership, reconcileCharacterOwnership, reconcileSettingsOwnership, reconcileToolkitOwnership, captureCompanionOwnership, settingsOwnershipTarget, validateCharacterOwnership } from '../frontend/startup.js';
 
-async function mount({ indexedDB, browserCache = false, frontendVersion = null, serverVersion, language = 'zh-CN', preference, compression, providers = {}, configuredProviders, bridge, early = true, fastConfigResponse, requestResponse, nativeSave, nativeAvailable = true, legacyNative = false, appReady = false, appReadyAlready = false, core = [], assetRuntime, earlyWork, extensionSettings = {} } = {}) {
+async function mount({ indexedDB, browserCache = false, frontendVersion = null, serverVersion, language = 'zh-CN', preference, compression, providers = {}, configuredProviders, bridge, early = true, launcherConsent, fastConfigResponse, requestResponse, nativeSave, nativeAvailable = true, legacyNative = false, appReady = false, appReadyAlready = false, core = [], assetRuntime, earlyWork, extensionSettings = {} } = {}) {
     const dom = new JSDOM('<head></head><body><div id="extensions_settings2"></div><div id="chat"></div><div id="character_template"><img></div><div id="user_avatar_template"><img></div><div id="inline_avatar_template"><img></div></body>', {url:'http://localhost/',runScripts:'outside-only'});
     if (bridge && typeof bridge.settingsAccelerationEnabled === 'boolean' && !bridge.setSettingsAccelerationEnabled) bridge.setSettingsAccelerationEnabled = function (enabled) { this.settingsAccelerationEnabled = enabled; if (!enabled) this.lazyThemeLoadingEnabled = false; };
     dom.window.localStorage.setItem('language', language);
@@ -42,6 +44,7 @@ async function mount({ indexedDB, browserCache = false, frontendVersion = null, 
     w.SillyTavern={getContext:()=>context};
     // index.js is reached only after the separate consent bootstrap has verified acceptance.
     w.__tavernSprintConsentAccepted = true;
+    w.__tavernSprintConsent = launcherConsent;
     w.toastr = { info: message => toasts.push({ type: 'info', message }), warning: message => toasts.push({ type: 'warning', message }), success: message => toasts.push({ type: 'success', message }), error: message => toasts.push({ type: 'error', message }) };
     w.__native = nativeAvailable ? { tavernSprintSaveSettingsConfirmed: async signal => {
         if (nativeSave) await nativeSave({ signal, context, w });
@@ -54,11 +57,11 @@ async function mount({ indexedDB, browserCache = false, frontendVersion = null, 
     } } : {};
     if (legacyNative) { w.__native.saveSettings = () => w.__nativeSave(); w.__nativeSave = w.__native.tavernSprintSaveSettingsConfirmed.bind(null, new AbortController().signal); delete w.__native.tavernSprintSaveSettingsConfirmed; }
     w.__testDeps={installDebugLog:()=>installDebugLog(w),...workbench,installChatProgressPreference:options=>installChatProgressPreference({...options,globals:w,i18n:localization}),installTheme:options=>workbench.installTheme({...options,globals:w}),installLayout:options=>workbench.installLayout({...options,globals:w}),installResourceProvenance:options=>installResourceProvenance({...options,globals:w}),getI18n:()=>localization,LANGUAGES,createCachePanel,createCdnPanel,createCacheManager:()=>({summary:async()=>({categories:[],entries:0,bytes:0}),dispose(){}}),createDiagnostics: options => createDiagnostics({...options,globals:w}),cacheCapability:(name,capability)=>cacheCapability(name,capability,w),createConnectionMonitor,assetCacheRequested,installAssetCache:options=>installAssetCache({...options,globals:w}),...features,...config,...runtime,...updates,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,captureCompanionOwnership:providers=>captureCompanionOwnership(providers,{globals:w}),reconcileToolkitOwnership:providers=>reconcileToolkitOwnership(providers,{globals:w}),settingsOwnershipTarget,validateCharacterOwnership,installRuntime: options => runtime.installRuntime({...options,globals:w,document:w.document})};
-    Object.assign(w.__testDeps,{installTransferPanel,transferPanelMarkup,createChatUploadOwnership,chatUploadCompanion,browserUploadEncodings});
+    Object.assign(w.__testDeps,{installTransferPanel,transferPanelMarkup,createChatUploadOwnership,chatUploadCompanion,browserUploadEncodings,hasCurrentConsent});
     w.__registry={findExtension:()=>null,getExtensionManifest:()=>frontendVersion ? {version:frontendVersion} : null,extensionTypes:{'third-party/tavern-sprint':'local'}};
     let source=await fs.readFile(new URL('../frontend/index.js',import.meta.url),'utf8');
     source=source.replace(/^import .+;\n/gm,'').replace("await import('/scripts/extensions.js')",'globalThis.__registry').replace("await import('/script.js')", 'globalThis.__native').replaceAll('import.meta.url', '"http://localhost/scripts/extensions/third-party/tavern-sprint/frontend/index.js"');
-    await w.eval(`(async()=>{const {installDebugLog,installChatProgressPreference,compactStatus,createSectionNavigation,installTheme,installLayout,iconMarkup,installResourceProvenance,getI18n,LANGUAGES,createCachePanel,createCdnPanel,createCacheManager,createDiagnostics,statusTone,cacheCapability,createConnectionMonitor,assetCacheRequested,installAssetCache,ASSET_CACHE_FEATURES,FEATURES,defaultProviders,normalizeProviders,providerOptions,featureStatus,extensionUpdateTarget,createUpdateClient,waitForUpdateReadiness,detectCapabilities,installRuntime,installCompanionControls,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,reconcileToolkitOwnership,captureCompanionOwnership,settingsOwnershipTarget,validateCharacterOwnership,installTransferPanel,transferPanelMarkup,createChatUploadOwnership,chatUploadCompanion,browserUploadEncodings}=globalThis.__testDeps;\n${source}\nawait languageInitialization;\n})()`);
+    await w.eval(`(async()=>{const {installDebugLog,installChatProgressPreference,compactStatus,createSectionNavigation,installTheme,installLayout,iconMarkup,installResourceProvenance,getI18n,LANGUAGES,createCachePanel,createCdnPanel,createCacheManager,createDiagnostics,statusTone,cacheCapability,createConnectionMonitor,assetCacheRequested,installAssetCache,ASSET_CACHE_FEATURES,FEATURES,defaultProviders,normalizeProviders,providerOptions,featureStatus,extensionUpdateTarget,createUpdateClient,waitForUpdateReadiness,detectCapabilities,installRuntime,installCompanionControls,applyStartupOwnership,reconcileCharacterOwnership,reconcileSettingsOwnership,reconcileToolkitOwnership,captureCompanionOwnership,settingsOwnershipTarget,validateCharacterOwnership,installTransferPanel,transferPanelMarkup,createChatUploadOwnership,chatUploadCompanion,browserUploadEncodings,hasCurrentConsent}=globalThis.__testDeps;\n${source}\nawait languageInitialization;\n})()`).catch(error=>{dom.window.close();throw error;});
     return {w,calls,listeners,context,toasts,localization,runIdle:()=>idle.shift()?.(),dispose:()=>dom.window.close()};
 }
 const flush = () => new Promise(resolve=>setImmediate(resolve));
@@ -579,7 +582,7 @@ test('explicit save confirms the configured choice even while a disabled capabil
     const configuredProviders = { ...features.defaultProviders(), characterStreaming: 'tavern' };
     const providers = { ...configuredProviders, characterStreaming: 'native' };
     const capabilities = Object.fromEntries(Object.keys(features.FEATURES).map(name => [name, { supported: true }]));
-    capabilities.characterStreaming = { supported: false, reason: 'Source adapter unavailable', failureKind: 'unsupported' };
+    capabilities.characterStreaming = { supported: false, reason: 'Source adapter unavailable', requiresRestart: true };
     const response = { providers, configuredProviders, capabilities };
     const env = await mount({ early: false, requestResponse(url) {
         if (url.endsWith('/config')) return Response.json(response);
@@ -587,7 +590,8 @@ test('explicit save confirms the configured choice even while a disabled capabil
     t.after(env.dispose);
     const field = env.w.document.querySelector('#ts-characterStreaming');
     assert.equal(field.value, 'tavern');
-    assert.equal(field.querySelector('option[value=tavern]').disabled, true);
+    assert.equal(field.querySelector('option[value=tavern]').disabled, false);
+    assert.equal(field.closest('.ts-feature').querySelector('.ts-feature-status').dataset.state,'restart');
     env.w.document.querySelector('.ts-save').click(); await flush();
     assert.equal(env.toasts.at(-1)?.type, 'success');
     const saved = env.calls.find(call => call.url.endsWith('/config') && call.options?.method === 'POST');
@@ -596,6 +600,219 @@ test('explicit save confirms the configured choice even while a disabled capabil
     assert.equal(JSON.parse(native.options.body).extension_settings.tavernSprint.providers.characterStreaming, 'tavern');
     assert.equal(field.value, 'tavern');
     assert.match(field.parentElement.querySelector('.ts-feature-help').textContent, /Source adapter unavailable/);
+});
+
+const capabilitySet = () => Object.fromEntries(Object.keys(features.FEATURES).map(name => [name, { supported:true }]));
+const adapterMismatch = { supported:false, confirmedIncompatible:true, reason:'The installed source does not match this adapter.' };
+const consentFor = scope => ({ version:TERMS_VERSION, scope, accepted:true, deploymentAccepted:true, activation:{state:'active'} });
+
+for (const scope of ['account-a','account-b']) test(`workbench fallback only uses configuration for the launcher’s scope (${scope})`, async t => {
+    const calls=[];
+    const opened = mount({early:false,launcherConsent:consentFor('account-a'),requestResponse(url, options) {
+        calls.push([url,new Headers(options.headers).get('X-TavernSprint-Config-Scope')]);
+        return Response.json({providers:features.defaultProviders(),capabilities:capabilitySet(),consent:consentFor(scope)});
+    } });
+    if (scope==='account-a') t.after((await opened).dispose);
+    else await assert.rejects(opened,{code:'CONFIG_SCOPE_CHANGED'});
+    assert.deepEqual(calls,[['/api/plugins/tavern-sprint/config','account-a']]);
+});
+
+for (const status of [401,403,409]) test(`workbench fallback does not activate after a scoped HTTP ${status}`, async t => {
+    const calls=[];
+    const opened=mount({early:false,launcherConsent:consentFor('account-a'),requestResponse(url,options) {
+        calls.push([url,new Headers(options.headers).get('X-TavernSprint-Config-Scope')]);
+        return new Response(null,{status});
+    } });
+    t.after(async()=>{(await opened.catch(()=>null))?.dispose();});
+    await assert.rejects(opened,{code:'CONFIG_SCOPE_CHANGED'});
+    assert.deepEqual(calls,[['/api/plugins/tavern-sprint/config','account-a']]);
+});
+
+for (const { name, capability, status } of [
+    { name:'characterStreaming', capability:{supported:false,requiresRestart:true,reason:'Restart required'}, status:'restart' },
+    { name:'thumbnailCache', capability:{supported:true} },
+]) test(`a user can save ${name} while it cannot run on this page`, async t => {
+    const initial = {providers:features.defaultProviders(),capabilities:{...capabilitySet(),[name]:capability}};
+    const env = await mount({ early:false, requestResponse(url, options) {
+        if (!url.endsWith('/config')) return;
+        if (options?.method !== 'POST') return Response.json(initial);
+        const configuredProviders = JSON.parse(options.body).providers;
+        return Response.json({...initial,configuredProviders,
+            providers:capability.supported ? configuredProviders : {...configuredProviders,[name]:'native'}});
+    } });
+    t.after(env.dispose);
+    const field = env.w.document.querySelector('#ts-'+name);
+    assert.equal(field.value,'native');
+    assert.equal(field.disabled,false);
+    assert.equal(field.querySelector('option[value=tavern]').disabled,false);
+    field.value='tavern';
+    field.dispatchEvent(new env.w.Event('change',{bubbles:true}));
+    env.w.document.querySelector('.ts-save').click(); await flush();
+    assert.equal(env.toasts.at(-1)?.type,'success');
+    assert.equal(env.context.extensionSettings.tavernSprint.providers[name],'tavern');
+    if (status) assert.equal(field.closest('.ts-feature').querySelector('.ts-feature-status').dataset.state,status);
+    else assert.equal(env.w.tavernSprint.snapshot().providers.thumbnailCache,'native');
+});
+
+test('a confirmed fallback explains the changed choice; compatibility recovery only unlocks it', async t => {
+    for (const restored of [false,true]) {
+        const state = {
+            providers:features.defaultProviders(),
+            capabilities:{...capabilitySet(),backgroundGalleryLazy:restored ? {supported:true} : adapterMismatch},
+            providerFallbacks:{backgroundGalleryLazy:adapterMismatch.reason},
+        };
+        const env = await mount({early:false, requestResponse(url, options) {
+            if (!url.endsWith('/config')) return;
+            if (options?.method !== 'POST') return Response.json(state);
+            const body = JSON.parse(options.body);
+            return Response.json(body.providers.backgroundGalleryLazy === 'tavern' && body.reenableProviders?.includes('backgroundGalleryLazy')
+                ? { providers:body.providers, capabilities:state.capabilities }
+                : { ...state, providers:{...body.providers,backgroundGalleryLazy:'native'} });
+        } });
+        t.after(env.dispose);
+        const field = env.w.document.querySelector('#ts-backgroundGalleryLazy');
+        assert.equal(field.value,'native');
+        assert.equal(field.querySelector('option[value=tavern]').disabled,!restored);
+        const row = field.closest('.ts-feature');
+        assert.equal(row.querySelector('.ts-feature-status').textContent,'已切回酒馆默认');
+        assert.equal(row.querySelector('.ts-feature-description').hidden,false);
+        assert.equal(row.querySelector('.ts-feature-help').textContent,adapterMismatch.reason);
+        if (restored) {
+            const save = env.w.document.querySelector('.ts-save');
+            const writes = () => env.calls.filter(call=>call.url.endsWith('/config')&&call.options?.method==='POST');
+            env.w.document.querySelector('#ts-readCoalescing').value='native';
+            save.click(); await flush();
+            assert.equal(env.toasts.at(-1)?.type,'success');
+            assert.equal(JSON.parse(writes().at(-1).options.body).reenableProviders,undefined);
+            field.value='tavern';
+            save.click(); await flush();
+            assert.deepEqual(JSON.parse(writes().at(-1).options.body).reenableProviders,['backgroundGalleryLazy']);
+            assert.equal(env.toasts.at(-1)?.type,'success');
+            const saved = env.w.document.querySelector('#ts-backgroundGalleryLazy');
+            assert.equal(saved.value,'tavern');
+            assert.notEqual(saved.closest('.ts-feature').querySelector('.ts-feature-status').dataset.state,'fallback');
+        }
+    }
+});
+
+for (const confirmed of [true,false]) test(`a stale provider save ${confirmed?'accepts only the confirmed fallback':'does not accept an unmarked fallback'}`, async t => {
+    const initial = {providers:features.defaultProviders(),capabilities:capabilitySet()};
+    const env = await mount({early:false, requestResponse(url, options) {
+        if (!url.endsWith('/config')) return;
+        if (options?.method !== 'POST') return Response.json(initial);
+        const selected = JSON.parse(options.body).providers;
+        return Response.json({
+            providers:{...selected, backgroundGalleryLazy:'native'},
+            capabilities:{...initial.capabilities,backgroundGalleryLazy:confirmed ? adapterMismatch : {supported:false,reason:'Temporarily unavailable'}},
+        });
+    } });
+    t.after(env.dispose);
+    const read = selector => env.w.document.querySelector(selector);
+    read('#ts-backgroundGalleryLazy').value='tavern';
+    read('#ts-readCoalescing').value='native';
+    read('.ts-save').click(); await flush();
+    assert.equal(env.toasts.at(-1)?.type,confirmed?'success':'error');
+    const native = env.calls.find(call=>call.url==='/api/settings/save');
+    if (!confirmed) { assert.equal(native,undefined); return; }
+    const preferences = JSON.parse(native.options.body).extension_settings.tavernSprint.providers;
+    assert.equal(preferences.backgroundGalleryLazy,'native');
+    assert.equal(preferences.readCoalescing,'native');
+    assert.equal(read('#ts-backgroundGalleryLazy').value,'native');
+    assert.equal(read('#ts-backgroundGalleryLazy option[value=tavern]').disabled,true);
+    assert.equal(read('#ts-backgroundGalleryLazy').closest('.ts-feature').querySelector('.ts-feature-status').textContent,'已切回酒馆默认');
+});
+
+test('an unrelated save in an old tab cannot re-enable a reverted setting after compatibility recovers', async t => {
+    const initial = {providers:{...features.defaultProviders(),backgroundGalleryLazy:'tavern'},capabilities:capabilitySet()};
+    const env = await mount({early:false, requestResponse(url, options) {
+        if (!url.endsWith('/config')) return;
+        if (options?.method !== 'POST') return Response.json(initial);
+        return Response.json({...initial,
+            providers:{...JSON.parse(options.body).providers,backgroundGalleryLazy:'native'},
+            providerFallbacks:{backgroundGalleryLazy:adapterMismatch.reason}});
+    } });
+    t.after(env.dispose);
+    env.w.document.querySelector('#ts-readCoalescing').value='native';
+    env.w.document.querySelector('.ts-save').click(); await flush();
+    assert.equal(env.toasts.at(-1)?.type,'success');
+    const saved = env.calls.find(call=>call.url.endsWith('/config')&&call.options?.method==='POST');
+    assert.equal(JSON.parse(saved.options.body).providers.backgroundGalleryLazy,'tavern');
+    assert.equal(JSON.parse(saved.options.body).reenableProviders,undefined);
+    assert.equal(env.w.document.querySelector('#ts-backgroundGalleryLazy').value,'native');
+    assert.equal(env.context.extensionSettings.tavernSprint.providers.backgroundGalleryLazy,'native');
+    assert.equal(env.context.extensionSettings.tavernSprint.providers.readCoalescing,'native');
+});
+
+test('a recovered feature can explicitly switch from BaiBaoKu back to TavernSprint', async t => {
+    const bridge = characterBridge(true);
+    const state = {
+        providers:{...features.defaultProviders(),characterCatalog:'baibaoku'},
+        capabilities:capabilitySet(), consent:consentFor('account-a'),
+        providerFallbacks:{characterCatalog:adapterMismatch.reason},
+    };
+    const env = await mount({early:false, bridge, requestResponse(url, options) {
+        if (!url.endsWith('/config')) return;
+        if (options?.method !== 'POST') return Response.json(state);
+        const body = JSON.parse(options.body);
+        if (body.reenableProviders?.includes('characterCatalog')) {
+            return Response.json({providers:body.providers,capabilities:state.capabilities,consent:state.consent});
+        }
+        return Response.json({...state,providers:{...body.providers,characterCatalog:'native'}});
+    } });
+    t.after(env.dispose);
+    const field = env.w.document.querySelector('#ts-characterCatalog');
+    assert.equal(field.value,'baibaoku');
+    assert.equal(field.querySelector('option[value=tavern]').disabled,false);
+    field.value='tavern';
+    field.dispatchEvent(new env.w.Event('change',{bubbles:true}));
+    env.w.document.querySelector('.ts-save').click(); await flush();
+    const saved = env.calls.find(call=>call.url.endsWith('/config')&&call.options?.method==='POST');
+    assert.deepEqual(JSON.parse(saved.options.body).reenableProviders,['characterCatalog']);
+    const companion = env.calls.find(call=>call.url.includes('fast-config'));
+    assert.deepEqual(JSON.parse(companion.options.body),{characterListAccelerationEnabled:false});
+    assert.equal(bridge.characterListAccelerationEnabled,false);
+    assert.equal(env.context.extensionSettings.tavernSprint.providers.characterCatalog,'tavern');
+    assert.equal(env.w.document.querySelector('#ts-characterCatalog').value,'tavern');
+    assert.equal(env.toasts.at(-1)?.type,'success');
+});
+
+for (const mode of ['incompatible','held','wrong-scope','scope-conflict']) test(`stale character ownership preflights ${mode} before any companion writes`, async t => {
+    const bridge = characterBridge(true);
+    const initial = {providers:features.defaultProviders(),capabilities:capabilitySet(),consent:consentFor('account-a')};
+    const latest = mode === 'held' ? {...initial,providerFallbacks:{characterStreaming:adapterMismatch.reason}}
+        : {...initial,capabilities:{...initial.capabilities,characterStreaming:adapterMismatch},
+            consent:consentFor(mode==='wrong-scope'?'account-b':'account-a')};
+    let reads=0;
+    const env = await mount({early:false, bridge, requestResponse(url, options) {
+        if (!url.endsWith('/config')) return;
+        if (options?.method !== 'POST') {
+            if (reads++ === 0) return Response.json(initial);
+            return mode==='scope-conflict'
+                ? Response.json({code:'CONFIG_SCOPE_CHANGED'},{status:409})
+                : Response.json(latest);
+        }
+        const selected = JSON.parse(options.body).providers;
+        return Response.json({...latest,providers:{...selected,characterStreaming:'native'}});
+    } });
+    t.after(env.dispose);
+    env.w.document.querySelector('#ts-characterStreaming').value='tavern';
+    env.w.document.querySelector('.ts-save').click(); await flush();
+    assert.equal(reads,2);
+    const preflight = env.calls.filter(call=>call.url.endsWith('/config')&&call.options?.method!=='POST')[1];
+    assert.equal(new Headers(preflight.options.headers).get('X-TavernSprint-Config-Scope'),'account-a');
+    assert.equal(bridge.characterListAccelerationEnabled,true);
+    assert.equal(env.calls.some(call=>call.url.includes('fast-config')),false);
+    if (mode==='wrong-scope' || mode==='scope-conflict') {
+        assert.equal(env.toasts.at(-1)?.type,'error');
+        assert.match(env.toasts.at(-1).message,/账号已改变/);
+        assert.equal(env.calls.some(call=>call.options?.method==='POST'),false);
+        return;
+    }
+    assert.equal(env.toasts.at(-1)?.type,'success');
+    const saved = env.calls.find(call=>call.url.endsWith('/config')&&call.options?.method==='POST');
+    assert.equal(JSON.parse(saved.options.body).expectedScope,'account-a');
+    assert.equal(JSON.parse(saved.options.body).reenableProviders,undefined);
+    assert.equal(env.w.document.querySelector('#ts-characterStreaming').value,'native');
 });
 
 async function mountWithUnavailableProviders(t, choices, unavailable) {
@@ -654,6 +871,8 @@ test('saving an unrelated feature leaves existing competing ownership choices un
 
 test('frontend-only installations keep native saving and confirm separate requests on consecutive saves', async t => {
     const env = await mount({ early: false, legacyNative: true, requestResponse: (url, options) => url.endsWith('/config') && options?.method !== 'POST' ? new Response('', { status: 404 }) : undefined }); t.after(env.dispose);
+    assert.equal(new Headers(env.calls[0].options.headers).has('X-TavernSprint-Config-Scope'),false);
+    assert.equal(env.w.tavernSprint.snapshot().active,true);
     env.context.extensionSettings.otherUnsaved = { preserved: true };
     for (let index = 0; index < 2; index++) {
         env.w.document.querySelector('.ts-save').click(); await flush();
@@ -916,17 +1135,21 @@ test('first compression installation explains required server restart',async()=>
     assert.equal(env.w.document.querySelector('.ts-restart').hidden,false);assert.match(env.w.document.querySelector('.ts-restart').textContent,/全局压缩/);
     env.w.document.querySelector('.ts-save').click();await flush();assert.equal(env.toasts.at(-1).type,'success');assert.doesNotMatch(env.toasts.at(-1).message,/无需重启/);env.dispose();
 });
-test('browser without storage cannot enable cache optimizations',async()=>{
-    const env=await mount();for(const name of ['worldCache','presetCache','assetCache','silencePreload','characterResourceCache'])assert.equal(env.w.document.querySelector(`#ts-${name} option[value=tavern]`).disabled,true);env.dispose();
+test('frontend-only installations cannot configure server cache features',async()=>{
+    const env=await mount({early:false,requestResponse:url=>url.endsWith('/config') ? new Response('',{status:404}) : undefined});
+    for(const name of ['worldCache','presetCache','assetCache','silencePreload','characterResourceCache'])assert.equal(env.w.document.querySelector(`#ts-${name} option[value=tavern]`).disabled,true);
+    env.dispose();
 });
 
-test('asynchronous worker failure disables only cache controls and retains unrelated drafts',async()=>{
+test('asynchronous worker failure explains the local limit without blocking preferences or dropping drafts',async()=>{
     const env=await mount();const w=env.w;
     Object.assign(w,{isSecureContext:true,caches:{}});Object.defineProperty(w.navigator,'serviceWorker',{value:{},configurable:true});
     w.__tavernSprintAssetCache={snapshot:()=>({supported:true,active:true})};await env.listeners.get('settled')();
     const select=w.document.querySelector('#ts-assetCache');select.value='tavern';w.document.querySelector('#ts-corePreload').value='native';
     w.__tavernSprintAssetCache.snapshot=()=>({supported:false,active:false,reason:'Other Service Worker'});w.dispatchEvent(new w.Event('tavern-sprint:asset-cache-status'));
-    assert.equal(select.querySelector('option[value=tavern]').disabled,true);assert.equal(select.value,'tavern');assert.equal(w.document.querySelector('#ts-corePreload').value,'native');env.dispose();
+    assert.equal(select.querySelector('option[value=tavern]').disabled,false);
+    assert.match(select.closest('.ts-feature').querySelector('.ts-feature-help').textContent,/Other Service Worker/);
+    assert.equal(select.value,'tavern');assert.equal(w.document.querySelector('#ts-corePreload').value,'native');env.dispose();
 });
 
 
@@ -1596,7 +1819,7 @@ test('temporary cache failure preserves saved optimizations through rendering an
         for(const name of ['thumbnailCache','characterResourceCache']) {
             const select=env.w.document.querySelector(`#ts-${name}`);
             assert.equal(select.value,'tavern');
-            assert.equal(select.querySelector('option[value=tavern]').disabled,true);
+            assert.equal(select.querySelector('option[value=tavern]').disabled,false);
         }
         env.w.document.querySelector('.ts-save').click();await flush();
         assert.equal(env.toasts.at(-1).type,'error');

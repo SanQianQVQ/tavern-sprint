@@ -1,4 +1,5 @@
 import { getI18n } from './i18n.js';
+import { hasCurrentConsent } from './consent.js';
 import { createPrivateStore } from './private-store.js';
 import { installAssetCache } from './asset-cache.js';
 import { CACHE_CATEGORIES, effectivePolicy, policyKey, privateKey, validatePolicy, emptyOperation } from './cache-policy.js';
@@ -12,7 +13,12 @@ export function createCacheManager({ globals = globalThis, getHeaders = () => ({
     const check = signal => { if (closed) throw new DOMException('缓存管理已关闭', 'AbortError'); signal?.throwIfAborted(); };
     async function identity(signal) {
         check(signal);
-        const response = await globals.fetch('/api/plugins/tavern-sprint/config', { cache: 'no-store', signal: signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal });
+        const consent = globals.__tavernSprintConsent;
+        const expectedScope = scope ?? (hasCurrentConsent(consent) ? consent.scope : undefined);
+        const response = await globals.fetch('/api/plugins/tavern-sprint/config', {
+            cache: 'no-store', signal: signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal,
+            ...(expectedScope ? { headers:{'X-TavernSprint-Config-Scope':expectedScope} } : {}),
+        });
         if (!response.ok) {
             const error = new Error(`无法确认当前用户身份 (${response.status})，未操作本地缓存`);
             error.render = () => t`无法确认当前用户身份 (${response.status})，未操作本地缓存`;
@@ -20,10 +26,11 @@ export function createCacheManager({ globals = globalThis, getHeaders = () => ({
         }
         const config = await response.json(); check(signal);
         const current = config.privateData?.scope;
-        if (typeof current !== 'string' || !current || (scope && current !== scope)) throw new Error('用户身份已变化，请重新打开缓存管理');
+        const boundScope = scope ?? expectedScope;
+        if (typeof current !== 'string' || !current || (boundScope && current !== boundScope)) throw new Error('用户身份已变化，请重新打开缓存管理');
+        const runtime = globals.__tavernSprintPrivateData?.snapshot();
+        if (runtime?.active && runtime.scope !== current) throw new Error('用户身份已变化，请刷新页面后管理缓存');
         scope = current;
-        const runtime = globals.__tavernSprintPrivateData;
-        if (runtime?.snapshot().active && runtime.snapshot().scope !== scope) throw new Error('用户身份已变化，请刷新页面后管理缓存');
         return config;
     }
     async function assets(action, options = {}) {

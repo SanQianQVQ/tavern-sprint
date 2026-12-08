@@ -1,8 +1,10 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { atomicWrite, patchFailure } from './patch.js';
+import { atomicWrite, incompatibleCapability, patchFailure } from './patch.js';
+import { verifiedSourceFiles } from './graph.js';
 
 const FILE = 'public/scripts/world-info.js';
+const SETTINGS_FILE = 'src/endpoints/settings.js';
 const RECORD = '.tavern-sprint-world-names-patch.json';
 const MARKER = 'TavernSprint world names';
 const ORIGINAL = `export async function updateWorldInfoList() {
@@ -56,8 +58,7 @@ async function readConsumer(root) {
     return { file, stat, source: await fs.readFile(file, 'utf8') };
 }
 
-async function compatible(root, source) {
-    const settings = await fs.readFile(path.join(root, 'src/endpoints/settings.js'), 'utf8');
+function compatible(settings, source) {
     const compact = value => value.replace(/\s+/g, '');
     return compact(settings).includes(compact(NATIVE_NAMES))
         && source.split(ORIGINAL).length === 2
@@ -67,15 +68,20 @@ async function compatible(root, source) {
 export async function worldNamesPatchStatus(root) {
     try {
         const { source } = await readConsumer(root), normalized = strip(source);
-        const supported = source !== normalized && await compatible(root, normalized);
-        return { supported, reason: supported ? '' : '世界书名称读取或列表消费者尚未适配' };
+        if (source===normalized) return {supported:false,reason:'世界书名称读取或列表消费者尚未适配'};
+        const settings=await fs.readFile(path.join(root,SETTINGS_FILE),'utf8');
+        if (compatible(settings,normalized)) return {supported:true,reason:''};
+        const reason='世界书名称筛选、排序或列表消费者结构不兼容';
+        return settings.trim() && await verifiedSourceFiles(root,FILE,SETTINGS_FILE)
+            ? incompatibleCapability(reason) : {supported:false,reason};
     } catch (error) { return { supported: false, reason: `${FILE}: ${error.code || error.message}` }; }
 }
 
 export async function installWorldNamesPatch(root) {
     try {
         const { file, stat, source } = await readConsumer(root), normalized = strip(source);
-        if (!await compatible(root, normalized)) return { supported: false, reason: '世界书名称筛选、排序或列表消费者结构不兼容' };
+        const settings=await fs.readFile(path.join(root,SETTINGS_FILE),'utf8');
+        if (!compatible(settings,normalized)) return { supported: false, reason: '世界书名称筛选、排序或列表消费者结构不兼容' };
         if (normalized !== source) return { supported: true, reason: '' };
         const record = { version: 1, file: FILE, original: ORIGINAL, replacement: REPLACEMENT, status: 'prepared' };
         await atomicWrite(path.join(root, RECORD), JSON.stringify(record, null, 2));

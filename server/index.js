@@ -29,7 +29,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ASSET_CACHE_FEATURES, FEATURES, defaultProviders } from '../shared/features.js';
-import { PATCH, installPatch, installQuickReplyPatch, removePatch, atomicWrite } from './patch.js';
+import { PATCH, installPatch, installQuickReplyPatch, removePatch, atomicWrite, incompatibleCapability } from './patch.js';
 import { QR_PATCHED, quickReplyAdapter, readQuickReplies } from './quick-replies.js';
 import { installStartupPatches, loadStartupAdapters, startupCapabilities, settingsStartupCapability, QR_STREAM_PATCHED, CHARACTER_FRESH_EXPORT } from './startup-patch.js';
 import { characterFrames, quickReplyFrames, writeFrames, FRAME_CONTENT_TYPE } from './startup.js';
@@ -49,7 +49,7 @@ import { installQuickReplyCatalogPatch, quickReplyCatalogPatchStatus, QUICK_REPL
 import { EntityCatalogRegistry, ENTITY_COLLECTIONS } from './entity-catalog.js';
 import { installCharacterCatalogPatch, characterCatalogPatchStatus } from './character-catalog-patch.js';
 import { installChatIndexPatch, chatIndexCapability, createChatIndexRegistry } from './chat-index-patch.js';
-import { ModuleAnalysis, safeFile, extensionEntries, buildGraph, buildStyleGraph } from './graph.js';
+import { ModuleAnalysis, safeFile, verifiedSourceFiles, extensionEntries, buildGraph, buildStyleGraph } from './graph.js';
 import { installStartupReadAheadPatch, startupReadAheadPatchStatus, STARTUP_READ_AHEAD_PATCH_FILES } from './startup-read-ahead-patch.js';
 import { installBackgroundGalleryPatch, backgroundGalleryPatchStatus, BACKGROUND_GALLERY_PATCH_FILES } from './background-gallery-patch.js';
 import { installCharacterWorkerPatch, characterWorkerPatchStatus, characterWorkerCapability, createCharacterReadRegistry, CHARACTER_WORKER_FILES } from './character-worker-patch.js';
@@ -80,6 +80,45 @@ function validateConfig(input) {
     }
     return result;
 }
+function requireConfigurationScope(expected, actual) {
+    if (expected !== undefined && expected !== actual) {
+        throw Object.assign(new Error('Configuration account changed'),{status:409,code:'CONFIG_SCOPE_CHANGED'});
+    }
+}
+function validateReenableProviders(input) {
+    if (input === undefined) return undefined;
+    if (!Array.isArray(input) || !input.every(name=>typeof name==='string' && Object.hasOwn(FEATURES,name))) {
+        throw badRequest('reenableProviders must contain known feature names');
+    }
+    return new Set(input);
+}
+function resolveProviderChoices(previous, selected, capabilities, canPersist, reenableProviders) {
+    let providers=selected, fallbackChanges, providerFallbacks=previous.providerFallbacks, temporaryFallback=false;
+    const reasons={};
+    for (const [key, capability] of Object.entries(capabilities)) {
+        const recorded=typeof previous.providerFallbacks?.[key]==='string';
+        const confirmed=capability.confirmedIncompatible===true && !capability.requiresRestart;
+        const canReenable=canPersist && recorded && reenableProviders?.has(key) && capability.supported===true && !capability.requiresRestart;
+        if (selected[key]==='tavern' && (!capability.supported || (recorded && !canReenable))) {
+            if (providers===selected) providers={...selected};
+            providers[key]='native';
+            reasons[key]=recorded ? previous.providerFallbacks[key] : capability.reason;
+            if (canPersist && (confirmed || recorded)) {
+                (fallbackChanges ??= {})[key]='native';
+                if (!recorded && (previous.providers[key] ?? FEATURES[key].default)==='tavern') {
+                    if (providerFallbacks===previous.providerFallbacks) providerFallbacks={...providerFallbacks};
+                    providerFallbacks[key]=capability.reason;
+                }
+            } else temporaryFallback=true;
+        } else if (selected[key]==='tavern' && canReenable) {
+            if (providerFallbacks===previous.providerFallbacks) providerFallbacks={...providerFallbacks};
+            delete providerFallbacks[key];
+        }
+    }
+    if (providerFallbacks!==previous.providerFallbacks && !Object.keys(providerFallbacks).length) providerFallbacks=undefined;
+    const configuredProviders=fallbackChanges ? {...selected,...fallbackChanges} : selected;
+    return {providers,configuredProviders,temporaryFallback,reasons,providerFallbacks,fallbackChanges};
+}
 async function readUserJson(user, name, fallback) {
     const file = await safeFile(user.directories.root, name);
     if (!file) {
@@ -94,6 +133,8 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
     root = path.resolve(root);
     if (!await deploymentAccepted(root)) throw Object.assign(new Error('Deployment consent required'), {code:'DEPLOYMENT_CONSENT_REQUIRED', status:403});
     const consent = createConsentService(root);
+    const pairedBoot = globalThis[Symbol.for('TavernSprint.pairedBoot')];
+    const providersWritable = () => !pairedBoot || pairedBoot.ready === true;
     const cacheRoot = path.resolve(dataRoot, '_cache', 'tavern-sprint');
     const caches = Object.fromEntries(['entities', 'characters', 'chat-lines'].map(name => [name, path.join(cacheRoot, name)]));
     const cacheIssues = {};
@@ -208,7 +249,8 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
             fs.readFile(path.join(root,'public/scripts/extensions.js'),'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; }),
             fs.readFile(path.join(root,'package.json'),'utf8'),
         ]);
-        const core = html.includes(PATCH) && Boolean(await safeFile(path.join(root,'public'),'script.js')) && html.includes('src="script.js"');
+        const coreEntrypoint = html.includes(PATCH) && Boolean(await safeFile(path.join(root,'public'),'script.js'));
+        const core = coreEntrypoint && html.includes('src="script.js"');
         const extensions = core && loader.includes('`/scripts/extensions/${name}/${manifest.js}`') && loader.includes('extension_settings.disabledExtensions.includes(name)');
         const qr = await quickReplyAdapter(root).catch(error => ({supported:false,consumer:'',reason:`无法检查 Quick Reply 读取接口 (${error.code || error.name})`}));
         const quickReplyRead = qr.supported && (qr.consumer.includes(QR_PATCHED) || qr.consumer.includes(QR_STREAM_PATCHED));
@@ -218,6 +260,9 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
         const freshInstalled = characterSource.includes(CHARACTER_FRESH_EXPORT);
         const catalogRestart = catalogConsumer.supported && freshInstalled && !freshReader && !startupAdapters.charactersError;
         const catalogSource = await fs.readFile(path.join(root,'public/script.js'),'utf8');
+        const coreMismatch=!core&&coreEntrypoint&&catalogSource.trim()&&await verifiedSourceFiles(root,'public/index.html','public/script.js');
+        const extensionMismatch=!extensions&&core&&loader.trim()&&catalogSource.trim()
+            && await verifiedSourceFiles(root,'public/index.html','public/script.js','public/scripts/extensions.js');
         let catalogCore;
         try { catalogCore = normalizeChatRenderPatch(catalogSource, 'public/script.js'); }
         catch { catalogCore = ''; } // A modified optional adapter cannot validate the single-card contract.
@@ -234,6 +279,9 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
             : !summaryWorker || workerChanged ? {supported:false, requiresRestart:workerChanged, reason:workerChanged ? '角色解析规则已变更；需要重启酒馆服务器' : summaryWorkerReason}
                 : {supported:true, reason:''});
         const backgroundSupported = catalogSupported && backgroundConsumer.supported && pngCapability.supported && Boolean(summaryWorker) && !workerChanged;
+        const catalogRequiresRestart = catalogRestart || Boolean(searchAdapter.requiresRestart) || Boolean(pngCapability.requiresRestart) || workerChanged;
+        const catalogMismatch=!catalogRequiresRestart && catalogConsumer.supported && freshReader && !singleCard
+            && catalogCore.trim() && await verifiedSourceFiles(root,'public/script.js','src/endpoints/characters.js');
         const backgroundReason = !backgroundConsumer.supported ? backgroundConsumer.reason
             : !pngCapability.supported ? pngCapability.reason
             : workerChanged ? '后台角色解析规则已变更；需要重启酒馆服务器'
@@ -275,14 +323,17 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
             ...Object.fromEntries(ASSET_CACHE_FEATURES.map(name=>[name,{supported:core && staticMapping.supported,reason:!core?'早期入口尚未安装':staticMapping.reason}])),
             presetLazy:presetCapability,
             quickReplyLazy:{supported:qrCapability.supported, reason:qrCapability.reason, requiresRestart:Boolean(qrCapability.requiresRestart)},
-            characterCatalog:cacheIssues.characters || {supported:catalogSupported,requiresRestart:catalogRestart || Boolean(searchAdapter.requiresRestart) || Boolean(pngCapability.requiresRestart) || workerChanged,
+            characterCatalog:cacheIssues.characters || {supported:catalogSupported,requiresRestart:catalogRequiresRestart,
+                ...(catalogMismatch ? {confirmedIncompatible:true} : {}),
                 background:backgroundSupported, backgroundReason,
                 reason:catalogReason || (catalogSupported && !backgroundSupported ? `完整索引可用；后台启动不可用：${backgroundReason}` : '')},
             chatIndex:cacheIssues['chat-lines'] || chatCapability,
             worldNames:await worldNamesPatchStatus(root),
             quickReplyRead:{supported:quickReplyRead, reason:quickReplyRead ? '' : qr.reason || qrInstalled.reason || 'Quick Reply 读取接口或 consumer 补丁结构不兼容'},
-            corePreload:{supported:core, reason:core ? '' : installed.reason || '早期入口或 script.js 模块入口已变更'},
-            extensionPreload:{supported:extensions, reason:extensions ? '' : '早期入口或扩展加载器结构不兼容'},
+            corePreload:coreMismatch ? incompatibleCapability('早期入口或 script.js 模块入口已变更')
+                : {supported:core,reason:core?'':installed.reason||'早期入口或 script.js 模块入口已变更'},
+            extensionPreload:extensionMismatch ? incompatibleCapability('扩展加载器结构不兼容')
+                : {supported:extensions,reason:extensions?'':'早期入口或扩展加载器结构不兼容'},
         }};
     }
     const capabilityCache = new CapabilityCache([
@@ -307,12 +358,21 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
         return task;
     }
     const readProviderState = user => readUserJson(user,'tavern-sprint.json',{providers:defaultProviders()});
-    const writeProviders = async (user,providers,uploadCompression) => {
-        const previous = await readProviderState(user);
-        await atomicWrite(path.join(user.directories.root,'tavern-sprint.json'),JSON.stringify({
-            providers, uploadCompression:uploadCompression ?? previous.uploadCompression,
-        },null,2));
-    };
+    async function writeProviderState(user,state) {
+        if (!providersWritable()) throw Object.assign(new Error('Candidate startup not confirmed'),{status:503,code:'UPDATE_BOOT_PENDING'});
+        await atomicWrite(path.join(user.directories.root,'tavern-sprint.json'),JSON.stringify(state,null,2));
+    }
+    function onboardingSelection(state,providers) {
+        if (!state.providerFallbacks) return {...state,providers};
+        // Onboarding already checks live capabilities and compares saved providers
+        // before changing them. Keep history for choices it didn't re-enable.
+        const remaining=Object.entries(state.providerFallbacks).filter(([name])=>providers[name]!=='tavern'||state.providers[name]==='tavern');
+        return {...state,providers,providerFallbacks:remaining.length?Object.fromEntries(remaining):undefined};
+    }
+    async function writeProviders(user,providers) {
+        const previous=await readProviderState(user);
+        await writeProviderState(user,onboardingSelection(previous,providers));
+    }
     async function readTransfers(user,state) {
         state ??= await readProviderState(user);
         return {
@@ -324,14 +384,16 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
         };
     }
     async function applyTransfers(user,providers,requested) {
-        const current = await readTransfers(user);
+        const previous = await readUserJson(user,'tavern-sprint.json',null);
+        const state = previous ?? {providers};
+        const current = await readTransfers(user,state);
         if (requested.download && !current.compression.isAdmin) throw Object.assign(new Error('全局压缩仅管理员可以修改'),{status:403});
         if (requested.download && !current.compression.configured && !current.compression.supported) {
             throw Object.assign(new Error('全局压缩尚不可用'),{status:409});
         }
-        const upload = onboardingUpload(current.uploadCompression,requested);
-        const previous = requested.download ? await readUserJson(user,'tavern-sprint.json',null) : null;
-        await writeProviders(user,providers,upload);
+        const next={...onboardingSelection(state,providers),
+            uploadCompression:onboardingUpload(current.uploadCompression,requested) ?? state.uploadCompression};
+        await writeProviderState(user,next);
         if (requested.download) {
             try { await compression.enableRecommended(user); }
             catch (error) {
@@ -345,21 +407,22 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
                 throw error;
             }
         }
-        return readTransfers(user);
+        return readTransfers(user,next);
     }
     const saveUpload = (user,input) => serialize(user,async () => {
         await consent.requireAccepted(user);
         const policy = validateUploadPolicy(input);
         if (policy.mode !== 'native' && !uploadClient.supported) throw Object.assign(new Error('保存请求压缩暂不可用'),{status:409});
         const state = await readProviderState(user);
-        await writeProviders(user,validateConfig(state),policy);
+        await writeProviderState(user,{...state,providers:validateConfig(state),uploadCompression:policy});
         return (await readTransfers(user,{...state,uploadCompression:policy})).uploadCompression;
     });
     const onboarding = createOnboarding({root,consent,serialize,readUserJson,status,userExtensionsEnabled,writeProviders,readTransfers,applyTransfers,
         readProviders:async user => validateConfig(await readProviderState(user)),
     });
-    async function configUnlocked(user, requestedProviders) {
+    async function configUnlocked(user, {requestedProviders, expectedScope, reenable, persistFallbacks = false} = {}) {
         const accepted = requestedProviders ? await consent.requireAccepted(user) : await consent.status(user);
+        requireConfigurationScope(expectedScope,accepted.scope);
         if (!accepted.accepted) {
             chatRegistry.configure(user, false);
             characterReads.configure(user, false);
@@ -368,12 +431,11 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
             return nativeConfig(accepted);
         }
         const previous = await readProviderState(user);
-        const configuredProviders = requestedProviders ?? validateConfig(previous);
-        let providers = configuredProviders;
+        const selected = requestedProviders ?? validateConfig(previous);
         const current = await status();
         const {capabilities} = current;
         const helperFeatures=['helperEvents','helperHtml'];
-        const selectedHelpers=helperFeatures.filter(feature=>providers[feature]==='tavern'&&capabilities[feature].supported);
+        const selectedHelpers=helperFeatures.filter(feature=>selected[feature]==='tavern'&&capabilities[feature].supported);
         const settings=selectedHelpers.length?await readUserJson(user,'settings.json',{}):null;
         const helperCapabilities=await helperResources.capabilities(user,{
             features:selectedHelpers,disabledExtensions:settings?.extension_settings?.disabledExtensions||[],
@@ -381,15 +443,19 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
         for(const feature of helperFeatures){
             if(capabilities[feature].supported)capabilities[feature]=helperCapabilities[feature];
         }
-        const reasons = {};
-        for (const [key, capability] of Object.entries(capabilities)) {
-            if (!capability.supported && configuredProviders[key] === 'tavern') {
-                if (providers === configuredProviders) providers = {...configuredProviders};
-                providers[key] = 'native';
-                reasons[key] = capability.reason;
+        const canPersist=(persistFallbacks || requestedProviders !== undefined) && providersWritable();
+        let resolution=resolveProviderChoices(previous,selected,capabilities,canPersist,reenable);
+        if (requestedProviders || (canPersist && (resolution.fallbackChanges || resolution.providerFallbacks!==previous.providerFallbacks))) {
+            try {
+                await writeProviderState(user,{...previous,providerFallbacks:resolution.providerFallbacks,
+                    providers:requestedProviders?resolution.configuredProviders:{...previous.providers,...resolution.fallbackChanges}});
+            } catch (error) {
+                if (requestedProviders || (!error.patchWriteFailure && typeof error.errno!=='number')) throw error;
+                console.warn('[TavernSprint] 无法保存不兼容优化的设置，当前按酒馆默认运行。');
+                resolution=resolveProviderChoices(previous,selected,capabilities,false);
             }
         }
-        if (requestedProviders) await writeProviders(user,configuredProviders);
+        const {providers,configuredProviders,temporaryFallback,reasons,providerFallbacks}=resolution;
         chatRegistry.configure(user,providers.chatIndex==='tavern' && capabilities.chatIndex.supported);
         const userRoot = path.resolve(user.directories.root);
         const realUserRoot = await fs.realpath(userRoot);
@@ -400,14 +466,18 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
         if (user.directories.characters) pngRegistry.configure(user,current.characterPng.supported && ['characterCatalog','characterStreaming'].some(feature=>providers[feature]==='tavern' && capabilities[feature].supported));
         const result = {providers, reasons, ...current, consent:accepted, privateData:{scope:await privateDataScope(user)},
             ...await readTransfers(user,previous)};
-        if (providers !== configuredProviders) result.configuredProviders = configuredProviders;
+        if (temporaryFallback) result.configuredProviders = configuredProviders;
+        if (providerFallbacks) result.providerFallbacks = providerFallbacks;
         return result;
     }
-    const getConfig = user => serialize(user, () => configUnlocked(user));
-    const saveConfig = (user, input) => serialize(user, () => configUnlocked(user,validateConfig(input)));
-    async function plan(user, phase = 'all') {
+    const getRuntimeConfig = (user,expectedScope) => serialize(user, () => configUnlocked(user,{expectedScope}));
+    const getConfig = (user,expectedScope) => serialize(user, () => configUnlocked(user,{expectedScope,persistFallbacks:true}));
+    const saveConfig = (user, input) => serialize(user, () => configUnlocked(user,{
+        requestedProviders:validateConfig(input), expectedScope:input.expectedScope, reenable:validateReenableProviders(input.reenableProviders),
+    }));
+    async function plan(user, phase = 'all', expectedScope) {
         if (!['all', 'core', 'extensions'].includes(phase)) throw badRequest('Unknown preload phase');
-        const current = await getConfig(user);
+        const current = await getConfig(user,expectedScope);
         const {providers} = current;
         const core = phase !== 'extensions' && providers.corePreload === 'tavern' && current.capabilities.corePreload.supported
             ? await buildGraph({root,user,entries:['/script.js'],allowed:new Set(),analysis}) : [];
@@ -445,7 +515,7 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
         if(disposed || !searchAdapter.supported) return Promise.reject(unavailable());
         return searchAdapter.search(catalog,input,options);
     };
-    return {status, getConfig, saveConfig, saveUpload, onboarding, plan, analysis, compression, cdn, staticAssets, helperResources, privateData, quickReplies:readQuickReplies, startupAdapters, catalog, chatRegistry, pngRegistry,
+    return {status, getConfig, getRuntimeConfig, saveConfig, saveUpload, onboarding, plan, analysis, compression, cdn, staticAssets, helperResources, privateData, quickReplies:readQuickReplies, startupAdapters, catalog, chatRegistry, pngRegistry,
         characterReads, heavyTasks,
         entityCatalog:(user,collection)=>entityRegistry.forUser(user,collection), dispose, search};
 }
@@ -505,23 +575,33 @@ export async function init(router) {
         try { await preparation; } finally { preparation = null; }
         res.json(await consentStatus(req.user));
     }));
-    router.get('/config', route(async (req,res) => res.json(service ? {...await service.getConfig(req.user), consent:await consentStatus(req.user)} : nativeConfig(await consentStatus(req.user)))));
-    router.get('/plan', route(async (req,res) => res.json(service ? {...await service.plan(req.user), consent:await consentStatus(req.user)} : nativeConfig(await consentStatus(req.user)))));
-    for (const phase of ['core', 'extensions']) router.get(`/plan/${phase}`, route(async (req,res) => res.json(service ? {...await service.plan(req.user,phase), consent:await consentStatus(req.user)} : nativeConfig(await consentStatus(req.user)))));
+    const readConfiguration=read=>route(async(req,res)=>{
+        const scope=req.headers?.['x-tavernsprint-config-scope'];
+        const config=service?await read(req,scope):null;
+        const current=await consentStatus(req.user);
+        if (!config) requireConfigurationScope(scope,current.scope);
+        res.json(config?{...config,consent:current}:nativeConfig(current));
+    });
+    router.get('/config',readConfiguration((req,scope)=>req.headers?.['x-tavernsprint-runtime-config']==='1'
+        ? service.getRuntimeConfig(req.user,scope)
+        : service.getConfig(req.user,scope)));
+    for (const phase of ['all','core','extensions']) {
+        router.get(phase==='all'?'/plan':`/plan/${phase}`,readConfiguration((req,scope)=>service.plan(req.user,phase,scope)));
+    }
     router.get('/static-assets/plan', route(async (req,res) => {
         const current = await consentStatus(req.user);
         if (!current.accepted || !service) return res.json({version:1, namespace:current.scope, consent:current, enabled:false, external:false, characterResources:false, silencePreload:false, assets:[]});
-        const config = await service.getConfig(req.user);
+        const config = await service.getRuntimeConfig(req.user);
         res.json({...await service.staticAssets.plan(req.user,config.providers), consent:current});
     }));
     // Legacy source adapters may call these reads before consent; preserve native reads.
     router.post('/world-names',route(async(req,res)=>{
-        const config=service ? await service.getConfig(req.user) : nativeConfig(await consentStatus(req.user));
+        const config=service ? await service.getRuntimeConfig(req.user) : nativeConfig(await consentStatus(req.user));
         if(config.providers.worldNames!=='tavern' || !config.capabilities.worldNames.supported) return res.redirect(307,'/api/settings/get');
         return res.json(await readWorldNames(req.user));
     }));
     router.post('/quick-replies',route(async (req,res) => {
-        const {providers} = service ? await service.getConfig(req.user) : nativeConfig(await consentStatus(req.user));
+        const {providers} = service ? await service.getRuntimeConfig(req.user) : nativeConfig(await consentStatus(req.user));
         if (providers.quickReplyRead !== 'tavern') return res.redirect(307,'/api/settings/get');
         return res.json(await service.quickReplies(req.user));
     }));
@@ -589,12 +669,12 @@ export async function init(router) {
         mountUpdateRoutes(router, activeUpdates);
         mountCdnRoutes(router, service.cdn);
         activeUpdates.start();
-        mountPrivateDataRoutes(router,{service:service.privateData,getConfig:service.getConfig});
+        mountPrivateDataRoutes(router,{service:service.privateData,getConfig:service.getRuntimeConfig});
         router.get('/compression',route(async(req,res)=>res.json(service.compression.status(req.user))));
         router.post('/compression',route(async(req,res)=>res.json(await service.compression.save(req.user,req.body))));
         router.post('/upload-compression',route(async(req,res)=>res.json(await service.saveUpload(req.user,req.body))));
         router.get('/static-assets/read',route(async(req,res)=>{
-            const config=await service.getConfig(req.user),policy=service.compression.policy();
+            const config=await service.getRuntimeConfig(req.user),policy=service.compression.policy();
             const asset=await service.staticAssets.read(req.user,config.providers,req.query,{acceptEncoding:req.headers['accept-encoding'],
                 compressionMode:policy.mode,gzipLevel:policy.gzipLevel,zstdLevel:policy.zstdLevel,range:req.headers.range});
             res.type(asset.type);res.vary('Accept-Encoding');
@@ -604,7 +684,7 @@ export async function init(router) {
         router.get('/status',route(async (_req,res) => res.json(await service.status())));
         router.post('/config',route(async (req,res) => res.json({...await service.saveConfig(req.user,req.body), consent:await consentStatus(req.user)})));
         for(const kind of ['settings','characters','quick-replies']) router.post(`/startup/${kind}`,route(async(req,res)=>{
-            const config=await service.getConfig(req.user);
+            const config=await service.getRuntimeConfig(req.user);
             const feature=kind==='characters'?'characterStreaming':'settingsStreaming';
             if(config.providers[feature]!=='tavern' || !config.capabilities[feature]?.supported || (kind==='quick-replies' && config.providers.quickReplyRead!=='tavern')) return res.redirect(307,kind==='characters'?'/api/characters/all':'/api/settings/get');
             res.type(FRAME_CONTENT_TYPE);
@@ -612,7 +692,7 @@ export async function init(router) {
             return writeFrames(res,kind==='characters'?characterFrames(req,service.startupAdapters.charactersModule):quickReplyFrames(req.user));
         }));
         router.post('/startup/settings-lazy',route(async(req,res)=>{
-            const config = await service.getConfig(req.user);
+            const config = await service.getRuntimeConfig(req.user);
             if (config.providers.presetLazy !== 'tavern' || !config.capabilities.presetLazy.supported) return res.status(503).json({code:'PRESET_LAZY_DISABLED'});
             res.type(FRAME_CONTENT_TYPE);
             return writeFrames(res, settingsFrames(req.user, service.startupAdapters.settingsFlags, {omitPresetCollections:true}));
@@ -620,7 +700,7 @@ export async function init(router) {
         for (const collection of Object.keys(ENTITY_COLLECTIONS)) {
             const feature = collection === 'quickreplies' ? 'quickReplyLazy' : 'presetLazy';
             const entityRoute = action => route(async(req,res)=>{
-                const config = await service.getConfig(req.user);
+                const config = await service.getRuntimeConfig(req.user);
                 if (config.providers[feature] !== 'tavern' || !config.capabilities[feature].supported) return res.status(503).json({code:'ENTITY_CATALOG_DISABLED'});
                 return action(await service.entityCatalog(req.user, collection), req, res);
             });
@@ -643,7 +723,7 @@ export async function init(router) {
             }));
         }
         const catalogRoute = (action, {background = false} = {}) => route(async(req,res)=>{
-            const config=await service.getConfig(req.user);
+            const config=await service.getRuntimeConfig(req.user);
             if(config.providers.characterCatalog!=='tavern' || !config.capabilities.characterCatalog.supported
                 || (background && config.capabilities.characterCatalog.background !== true)) return res.status(503).json({code:'CATALOG_DISABLED'});
             return action(await service.catalog(req.user),req,res,config);

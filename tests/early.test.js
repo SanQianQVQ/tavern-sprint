@@ -1,5 +1,5 @@
 import { TERMS_VERSION } from '../shared/terms.js';
-const acceptedResponse = (value, options) => Response.json({...value,consent:{activation:{state:'active'},version:TERMS_VERSION,accepted:true,deploymentAccepted:true,scope:'test-user'}},options);
+const acceptedResponse = (value, options, scope='test-user') => Response.json({...value,consent:{activation:{state:'active'},version:TERMS_VERSION,accepted:true,deploymentAccepted:true,scope}},options);
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
@@ -32,15 +32,14 @@ test('core configuration and preloads do not wait for the extension plan', async
  let finishExtensions;
  const calls=[];
  assert.equal(typeof early.startPreloading,'function');
- const running=early.startPreloading(document,async url=>{
-  calls.push(url);
+ const running=early.startPreloading(document,async (url, options)=>{
+  calls.push([url,new Headers(options.headers).get('X-TavernSprint-Config-Scope')]);
   if(url.endsWith('/core'))return acceptedResponse({core:['/core.js'],extensions:[],providers:{extensionPreload:'tavern'},capabilities:{extensionPreload:{supported:true}}});
   return new Promise(resolve=>{finishExtensions=resolve;});
  });
  const plan=await running.plan;
  assert.deepEqual(plan.core,['/core.js']);
  assert.equal(document.querySelector('link').getAttribute('href'),'/core.js');
- assert.deepEqual(calls,['/api/plugins/tavern-sprint/plan/core','/api/plugins/tavern-sprint/plan/extensions']);
  finishExtensions(acceptedResponse({extensions:['/core.js','/extension.js']}));
  await new Promise(resolve=>setImmediate(resolve));
  assert.equal(document.querySelectorAll('link').length,1);
@@ -49,6 +48,26 @@ test('core configuration and preloads do not wait for the extension plan', async
  assert.equal(document.querySelectorAll('link').length,2);
  document.querySelector('link[href="/extension.js"]').dispatchEvent(new Event('load'));
  assert.deepEqual(await running.preload,{requested:2,failed:0,core:{requested:1,failed:0},extensions:{requested:1,failed:0}});
+ assert.deepEqual(calls,[['/api/plugins/tavern-sprint/plan/core',null],['/api/plugins/tavern-sprint/plan/extensions','test-user']]);
+});
+
+test('the extension plan never preloads another account’s resources', async t => {
+ const dom=new JSDOM('',{url:'http://localhost/'}), {document,Event,MutationObserver}=dom.window;
+ dom.window.DOMTokenList.prototype.supports=()=>true;
+ const observer=new MutationObserver(()=>document.querySelectorAll('link').forEach(link=>link.dispatchEvent(new Event('load'))));
+ observer.observe(document.head,{childList:true});
+ t.after(()=>{observer.disconnect();dom.window.close();});
+ const calls=[];
+ const running=early.startPreloading(document,async (url, options)=>{
+  calls.push(new Headers(options.headers).get('X-TavernSprint-Config-Scope'));
+  return url.endsWith('/core')
+   ? acceptedResponse({core:[],providers:{extensionPreload:'tavern'},capabilities:{extensionPreload:{supported:true}}})
+   : acceptedResponse({extensions:['/other-account.js']},undefined,'other-user');
+ },{globals:{}});
+ await running.plan;
+ await assert.rejects(running.preload,{status:409});
+ assert.deepEqual(calls,[null,'test-user']);
+ assert.equal(document.querySelector('link[href="/other-account.js"]'),null);
 });
 
 test('disabled extension preload makes no extension plan request', async () => {

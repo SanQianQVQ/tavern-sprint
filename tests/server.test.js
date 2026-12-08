@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 
 const api = await import('../server/index.js').catch(() => ({}));
@@ -188,6 +189,175 @@ test('explicit saves persist requested providers even while ineffective and pres
     const persisted = JSON.parse(await fs.readFile(configFile,'utf8'));
     assert.equal(persisted.providers.corePreload,'tavern');
     assert.deepEqual(persisted.uploadCompression,uploadCompression);
+});
+test('a confirmed host mismatch switches only the chosen optimization back once and fences stale saves',async t=>{
+    const f=await fixture(t), configFile=path.join(f.user.directories.root,'tavern-sprint.json');
+    const loader='public/scripts/extensions.js';
+    const loaderSource=await fs.readFile(path.join(f.root,loader),'utf8');
+    const original={providers:{corePreload:'tavern',extensionPreload:'tavern',characterCatalog:'baibaoku',quickReplyRead:'native'},uploadCompression:{mode:'gzip',preset:'fast'}};
+    await fs.writeFile(configFile,JSON.stringify(original));
+    const service=await api.createService(f.root);t.after(()=>service.dispose());
+    assert.equal((await service.getConfig(f.user)).providers.extensionPreload,'tavern');
+    await f.put(loader,'export async function startExtensions() {}');
+    let writes=0;
+    const rename=fs.rename;
+    t.mock.method(fs,'rename',async(from,to)=>{
+        if (to===configFile) writes++;
+        return rename(from,to);
+    });
+    await assert.rejects(service.getConfig(f.user,'stale-account-scope'),{status:409,code:'CONFIG_SCOPE_CHANGED'});
+    await assert.rejects(service.plan(f.user,'core','stale-account-scope'),{status:409,code:'CONFIG_SCOPE_CHANGED'});
+    assert.equal(writes,0);
+    const [plan,config]=await Promise.all([service.plan(f.user),service.getConfig(f.user)]);
+    assert.equal(writes,1);
+    assert.equal(config.capabilities.extensionPreload.confirmedIncompatible,true);
+    assert.equal(plan.providers.extensionPreload,'native');
+    assert.equal(plan.providerFallbacks.extensionPreload,config.capabilities.extensionPreload.reason);
+    assert.deepEqual(JSON.parse(await fs.readFile(configFile,'utf8')),{...original,
+        providers:{...original.providers,extensionPreload:'native'},providerFallbacks:plan.providerFallbacks});
+    const next={...original.providers,heavyTaskBudget:'tavern'};
+    const stale=await service.saveConfig(f.user,{providers:next,expectedScope:config.consent.scope,reenableProviders:['extensionPreload']});
+    assert.equal((stale.configuredProviders??stale.providers).extensionPreload,'native');
+    assert.equal((stale.configuredProviders??stale.providers).heavyTaskBudget,'tavern');
+    assert.equal(stale.providers.characterCatalog,'baibaoku');
+    assert.deepEqual(stale.providerFallbacks,plan.providerFallbacks);
+    const saved=await fs.readFile(configFile,'utf8');
+    await assert.rejects(service.saveConfig(f.user,{providers:{},expectedScope:'stale-account-scope'}),{status:409,code:'CONFIG_SCOPE_CHANGED'});
+    assert.equal(await fs.readFile(configFile,'utf8'),saved);
+    const preview=await service.onboarding.preview(f.user,true);
+    const staleOnboarding={scope:preview.scope,expectedProviders:{...preview.providers,extensionPreload:'tavern'},changes:{mvuPreload:'tavern'}};
+    await assert.rejects(service.onboarding.apply(f.user,staleOnboarding),{code:'ONBOARDING_PROVIDERS_CHANGED'});
+    const onboarded=await service.onboarding.apply(f.user,{...staleOnboarding,expectedProviders:preview.providers});
+    assert.equal(onboarded.providers.extensionPreload,'native');
+    assert.equal(onboarded.providers.mvuPreload,'tavern');
+    const uploadPolicy={mode:'native',preset:'balanced',levels:{gzip:6,br:4,zstd:3},takeOverChat:false};
+    await service.saveUpload(f.user,uploadPolicy);
+    const afterUpload=JSON.parse(await fs.readFile(configFile,'utf8'));
+    assert.deepEqual(afterUpload.providerFallbacks,plan.providerFallbacks);
+    assert.equal(afterUpload.providers.extensionPreload,'native');
+    assert.deepEqual(afterUpload.uploadCompression,uploadPolicy);
+    await fs.rm(path.join(f.root,loader));
+    const unverified=await service.saveConfig(f.user,{providers:next});
+    assert.equal(unverified.capabilities.extensionPreload.confirmedIncompatible,undefined);
+    assert.equal((unverified.configuredProviders??unverified.providers).extensionPreload,'native');
+    await f.put(loader,loaderSource);
+    assert.equal((await service.getConfig(f.user)).providers.extensionPreload,'native');
+    const oldPage=await service.saveConfig(f.user,{providers:next});
+    assert.equal((oldPage.configuredProviders??oldPage.providers).extensionPreload,'native');
+    assert.deepEqual(oldPage.providerFallbacks,plan.providerFallbacks);
+    const enabled=await service.saveConfig(f.user,{providers:next,reenableProviders:['extensionPreload']});
+    assert.equal(enabled.providers.extensionPreload,'tavern');
+    assert.equal(enabled.providerFallbacks,undefined);
+});
+test('a failed automatic provider write leaves healthy settings usable and never reports a saved fallback',async t=>{
+    const f=await fixture(t), configFile=path.join(f.user.directories.root,'tavern-sprint.json');
+    const saved='{ "providers": { "extensionPreload":"tavern", "corePreload":"tavern" } }\n';
+    await fs.writeFile(configFile,saved);
+    await f.put('public/scripts/extensions.js','export async function startExtensions() {}');
+    const service=await api.createService(f.root);t.after(()=>service.dispose());
+    const rename=fs.rename, warnings=[];
+    t.mock.method(console,'warn',(...args)=>warnings.push(args.join(' ')));
+    t.mock.method(fs,'rename',async(from,to)=>{
+        if (to===configFile) throw Object.assign(new Error(`read-only: ${configFile}`),{code:'EROFS'});
+        return rename(from,to);
+    });
+    const state=await service.plan(f.user,'core');
+    assert.equal(state.providers.extensionPreload,'native');
+    assert.equal(state.configuredProviders.extensionPreload,'tavern');
+    assert.equal(state.providerFallbacks,undefined);
+    assert.equal(state.capabilities.extensionPreload.confirmedIncompatible,true);
+    assert.ok(state.core.includes('/scripts/dep.js?v=2'));
+    assert.equal(await fs.readFile(configFile,'utf8'),saved);
+    assert.ok(warnings.length);
+    assert.ok(warnings.every(message=>!message.includes(configFile)));
+    await assert.rejects(service.saveConfig(f.user,{providers:{extensionPreload:'tavern'}}),{code:'EROFS'});
+});
+for (const source of ['whitespace','linked file','linked ancestor']) {
+    test(`a ${source} extension loader is not evidence for a permanent fallback`,async t=>{
+        const f=await fixture(t), configFile=path.join(f.user.directories.root,'tavern-sprint.json');
+        const loader=path.join(f.root,'public/scripts/extensions.js');
+        const saved='{ "providers": { "extensionPreload":"tavern" } }\n';
+        await fs.writeFile(configFile,saved);
+        const service=await api.createService(f.root);t.after(()=>service.dispose());
+        if (source==='whitespace') await fs.writeFile(loader,' \n');
+        if (source==='linked file') {
+            await f.put('alt-loader.js','export async function startExtensions() {}');
+            await fs.rm(loader);await fs.symlink(path.join(f.root,'alt-loader.js'),loader);
+        }
+        if (source==='linked ancestor') {
+            const directory=path.dirname(loader),alternate=path.join(f.root,'alternate-scripts');
+            await fs.rename(directory,alternate);
+            await f.put('alternate-scripts/extensions.js','export async function startExtensions() {}');
+            await fs.symlink(alternate,directory,'dir');
+        }
+        const config=await service.getConfig(f.user);
+        assert.equal(config.providers.extensionPreload,'native');
+        assert.equal(config.capabilities.extensionPreload.confirmedIncompatible,undefined);
+        assert.equal(config.configuredProviders.extensionPreload,'tavern');
+        assert.equal(await fs.readFile(configFile,'utf8'),saved);
+    });
+}
+test('an empty core script does not certify a missing native HTML entry point',async t=>{
+    const f=await fixture(t), configFile=path.join(f.user.directories.root,'tavern-sprint.json');
+    const saved='{"providers":{"corePreload":"tavern"}}';
+    await fs.writeFile(configFile,saved);
+    const service=await api.createService(f.root);t.after(()=>service.dispose());
+    const html=await fs.readFile(path.join(f.root,'public/index.html'),'utf8');
+    await f.put('public/index.html',html.replace('src="script.js"','src="other.js"'));
+    await f.put('public/script.js',' \n');
+    const config=await service.getConfig(f.user);
+    assert.equal(config.providers.corePreload,'native');
+    assert.equal(config.capabilities.corePreload.confirmedIncompatible,undefined);
+    assert.equal(config.configuredProviders.corePreload,'tavern');
+    assert.equal(await fs.readFile(configFile,'utf8'),saved);
+});
+test('an unconfirmed paired candidate cannot write a known provider mismatch',async t=>{
+    const f=await fixture(t), configFile=path.join(f.user.directories.root,'tavern-sprint.json');
+    const saved='{ "providers": { "extensionPreload":"tavern" } }\n';
+    await fs.writeFile(configFile,saved);
+    await f.put('public/scripts/extensions.js','export async function startExtensions() {}');
+    const key=Symbol.for('TavernSprint.pairedBoot'), previous=globalThis[key];
+    const boot={ready:false};globalThis[key]=boot;
+    t.after(()=>{ if (previous===undefined) delete globalThis[key]; else globalThis[key]=previous; });
+    const service=await api.createService(f.root);t.after(()=>service.dispose());
+    const candidate=await service.plan(f.user);
+    assert.equal(candidate.capabilities.extensionPreload.confirmedIncompatible,true);
+    assert.equal(candidate.providers.extensionPreload,'native');
+    assert.equal(candidate.configuredProviders.extensionPreload,'tavern');
+    await assert.rejects(service.saveConfig(f.user,{providers:{extensionPreload:'native'}}),{status:503});
+    assert.equal(await fs.readFile(configFile,'utf8'),saved);
+    boot.ready=true;
+    assert.ok((await service.getConfig(f.user)).providerFallbacks.extensionPreload);
+});
+test('a prepared character worker requiring restart leaves its opt-in unchanged',async t=>{
+    const f=await fixture(t), configFile=path.join(f.user.directories.root,'tavern-sprint.json');
+    await f.put('package.json','{"type":"module","version":"1.19.1"}');
+    const native=await fs.readFile(new URL('./fixtures/character-worker-consumer.js',import.meta.url),'utf8');
+    await f.put('src/endpoints/characters.js',native);
+    await import(pathToFileURL(path.join(f.root,'src/endpoints/characters.js')));
+    const saved='{ "providers": { "characterWorker":"tavern" } }\n';
+    await fs.writeFile(configFile,saved);
+    const service=await api.createService(f.root);t.after(()=>service.dispose());
+    const config=await service.getConfig(f.user);
+    assert.equal(config.capabilities.characterWorker.requiresRestart,true);
+    assert.equal(config.capabilities.characterWorker.confirmedIncompatible,undefined);
+    assert.equal(config.providers.characterWorker,'native');
+    assert.equal(config.configuredProviders.characterWorker,'tavern');
+    assert.equal(await fs.readFile(configFile,'utf8'),saved);
+});
+test('a loaded character reader with a mismatched native consumer confirms character streaming is incompatible',async t=>{
+    const f=await fixture(t), configFile=path.join(f.user.directories.root,'tavern-sprint.json');
+    const {CHARACTER_EXPORT}=await import('../server/startup-patch.js');
+    await f.put('package.json','{"type":"module","version":"1.19.1"}');
+    await f.put('src/endpoints/characters.js',`const processCharacter=()=>null;const useShallowCharacters=true;${CHARACTER_EXPORT}`);
+    await f.put('public/script.js','export async function getCharacters() { /* incompatible native consumer */ }');
+    await fs.writeFile(configFile,'{"providers":{"characterStreaming":"tavern"}}');
+    const service=await api.createService(f.root);t.after(()=>service.dispose());
+    const result=await service.getConfig(f.user);
+    assert.equal(result.capabilities.characterStreaming.confirmedIncompatible,true);
+    assert.equal(result.providers.characterStreaming,'native');
+    assert.equal(result.providerFallbacks.characterStreaming,result.capabilities.characterStreaming.reason);
+    assert.equal(JSON.parse(await fs.readFile(configFile,'utf8')).providers.characterStreaming,'native');
 });
 test('malformed module escapes are ignored without failing the plan', async t => {
     const f = await fixture(t);

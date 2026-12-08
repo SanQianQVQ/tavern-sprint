@@ -382,7 +382,10 @@ export async function loadQuickReplyCatalog(classes, {globals=globalThis, planPr
         let plan;
         if(planPromise)plan=await planPromise;
         else {
-            const response=await fetchImpl('/api/plugins/tavern-sprint/config',{cache:'no-store',signal:lifetime.signal});
+            const headers={'X-TavernSprint-Runtime-Config':'1'};
+            const scope=globals.__tavernSprintConsent?.scope;
+            if(scope)headers['X-TavernSprint-Config-Scope']=scope;
+            const response=await fetchImpl('/api/plugins/tavern-sprint/config',{cache:'no-store',signal:lifetime.signal,headers});
             pending.check();
             if([404,503].includes(response.status)){await response.body?.cancel();return fallback();}
             if(!response.ok)throw fail(`配置读取失败 (${response.status})`);

@@ -270,7 +270,10 @@ async function readStartupNow(kind,init,{fetchImpl,planPromise=globalThis.__tave
         catch(error) {if(error.status!==404 && error.status!==503)throw error;}
     }
     else {
-        const response=await fetchImpl(`${API}/config`,{cache:'no-store',signal:request.signal});
+        const headers={'X-TavernSprint-Runtime-Config':'1'};
+        const scope=globals.__tavernSprintConsent?.scope;
+        if(scope)headers['X-TavernSprint-Config-Scope']=scope;
+        const response=await fetchImpl(`${API}/config`,{cache:'no-store',signal:request.signal,headers});
         checkCurrent();
         if(response.status===404 || response.status===503)plan=null;
         else if(!response.ok)return {response,data:undefined};
