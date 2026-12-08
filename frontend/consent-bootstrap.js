@@ -1,8 +1,8 @@
 import { getI18n } from './i18n.js';
 import { readConsent, acceptConsent, acceptDeployment, suspendConsentWorker, stopConsentFeatures, hasCurrentConsent } from './consent.js';
-import { createConsentUi } from './consent-ui.js';
+import { createConsentUi, offerCocktailCompatibilityNotice } from './consent-ui.js';
 
-export async function bootConsent({ globals = globalThis, document = globals.document, activate = () => import('./index.js'), read = readConsent, suspend = suspendConsentWorker, loadOnboarding = () => import('./onboarding.js') } = {}) {
+export async function bootConsent({ globals = globalThis, document = globals.document, activate = () => import('./index.js'), read = readConsent, suspend = suspendConsentWorker, loadOnboarding = () => import('./onboarding.js'), loadRegistry = () => import('/scripts/extensions.js'), loadUser = () => import('/scripts/user.js') } = {}) {
     const context = globals.SillyTavern.getContext();
     const i18n = getI18n(globals);
     globals.__tavernSprintConsentAccepted = false;
@@ -11,30 +11,36 @@ export async function bootConsent({ globals = globalThis, document = globals.doc
     function showSavedConsent() {
         ui.setState({recoveryAvailable:state.isAdmin === true,confirmed:true,reloadRequired:true,error:'确认已保存。请刷新页面后启用 TavernSprint。'});
     }
-    function scheduleOnboarding(onNoOffer) {
+    function afterAppReady(task) {
         const readyEvent = context.eventTypes?.APP_READY;
-        if (state?.mode !== 'server' || !hasCurrentConsent(state) || !readyEvent || !context.eventSource?.once || scheduledScope === state.scope) return false;
-        scheduledScope = state.scope;
-        const scope = state.scope;
-        // APP_READY replays for late subscribers. Do not wait on discovery or UI in the host event.
+        if (!readyEvent || !context.eventSource?.once) return false;
+        // APP_READY replays for late subscribers. Keep optional UI out of host initialization.
         context.eventSource.once(readyEvent, () => {
-            const offer = async () => {
-                if (state?.scope !== scope || !hasCurrentConsent(state)) return;
-                let shown = false;
-                try {
-                    const { offerOnboarding } = await loadOnboarding();
-                    if (state?.scope !== scope || !hasCurrentConsent(state)) return;
-                    shown = await offerOnboarding({globals, document, context, i18n, scope, onShow:()=>ui.close()});
-                } finally {
-                    if (!shown && state?.scope === scope && hasCurrentConsent(state)) onNoOffer?.();
-                }
-            };
-            const run = () => { void offer().catch(error => globals.console.warn('[TavernSprint]',error)); };
+            const run = () => { void Promise.resolve().then(task).catch(error => globals.console.warn('[TavernSprint]',error)); };
             if (typeof globals.requestIdleCallback === 'function') globals.requestIdleCallback(run, {timeout:1500});
             else globals.setTimeout(run, 0);
         });
         return true;
     }
+
+    function scheduleOnboarding(onNoOffer, onDismiss) {
+        if (state?.mode !== 'server' || !hasCurrentConsent(state) || scheduledScope === state.scope) return false;
+        const scope = state.scope;
+        const scheduled = afterAppReady(async () => {
+            if (state?.scope !== scope || !hasCurrentConsent(state)) return;
+            let shown = false;
+            try {
+                const { offerOnboarding } = await loadOnboarding();
+                if (state?.scope !== scope || !hasCurrentConsent(state)) return;
+                shown = await offerOnboarding({globals, document, context, i18n, scope, onShow:()=>ui.close(), onDismiss});
+            } finally {
+                if (!shown && state?.scope === scope && hasCurrentConsent(state)) onNoOffer?.();
+            }
+        });
+        if (scheduled) scheduledScope = scope;
+        return scheduled;
+    }
+
     const ui = createConsentUi({document,i18n,onRetry:check,onRecovery:async()=>{
         const {createRecoveryUi}=await import('./recovery.js');
         recovery ||= createRecoveryUi({document,i18n,fetchImpl:globals.fetch.bind(globals),getHeaders:()=>context.getRequestHeaders()});
@@ -68,9 +74,22 @@ export async function bootConsent({ globals = globalThis, document = globals.doc
                     } else showSavedConsent();
                     ui.open();return;
                 }
-                globals.__tavernSprintConsent = state;
+                const consent = state;
+                globals.__tavernSprintConsent = consent;
                 globals.__tavernSprintConsentAccepted = true;
-                started = true;ui.removeLauncher();scheduleOnboarding();await activate();return;
+                started = true;ui.removeLauncher();
+                const activation = Promise.resolve(activate());
+                const afterWelcome = () => {
+                    void activation.then(() => offerCocktailCompatibilityNotice({
+                        globals, document, i18n, consent, loadRegistry, loadUser,
+                        signal:globals[Symbol.for('tavern-sprint.runtime')]?.configurationSignal,
+                        isCurrent:()=>globals.__tavernSprintConsent === consent && globals.__tavernSprintConsentAccepted === true,
+                    })).catch(error => globals.console.warn('[TavernSprint]',error));
+                };
+                if (consent.mode === 'server') scheduleOnboarding(afterWelcome, afterWelcome);
+                else afterAppReady(afterWelcome);
+                await activation;
+                return;
             }
             requiresReload = true;
             await stopConsentFeatures(globals);
