@@ -6,11 +6,17 @@ import { randomUUID } from 'node:crypto';
 import { UPDATE_ORIGIN,runCommand,runOfficialGit,installStagedDependencies,readJson,writeJson,ensureUpdateDirectory,updateDirectory,updateError,explainUpdateError,commandOptions,inspectRepository,updateFiles,ZIP_UNSUPPORTED } from './update-common.js';
 import { updatePatchStatus } from './update-patch.js';
 import { createPairUpdater } from './update-pair-service.js';
+import { readUpdateReleaseNotes, releaseChanged } from './update-releases.js';
 
 const packageRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const DEFAULT_POLICY={checkEnabled:true,autoUpdate:false};
 const CHECK_INTERVAL=6*60*60*1000;
 function requireAdmin(user) {if(!user?.profile?.admin)throw updateError('仅管理员可以更改服务器更新策略或暂存服务器更新',403);}
+function runningZipScope(user) {
+    const root = user?.directories?.root;
+    const profile = user?.profile;
+    return root ? JSON.stringify([root, profile?.handle, profile?.created, profile?.admin === true]) : null;
+}
 export async function createUpdateService(root,{pluginRoot=packageRoot,runner=runCommand,fetchImpl,accountsEnabled,getDataRoot,runningBackendVersion}={}) {
     root=await fs.realpath(root);pluginRoot=await fs.realpath(pluginRoot);
     const directory=updateDirectory(root);
@@ -27,6 +33,7 @@ export async function createUpdateService(root,{pluginRoot=packageRoot,runner=ru
     const frontend=createFrontendUpdater(root,{serverRoot:pluginRoot,runner});
     const bridge=compatibility?.pairProtocol===1;
     let nonGitPair=false;
+    const runningZipIdentities=new Map();
     const patchStatus=({zip=false}={})=>updatePatchStatus(root,{pluginRoot,zip});
     const pair=bridge ? createPairUpdater(root,{
         directory,pluginRoot,packageVersion:pkg.version,runningBackendVersion,compatibility,runner,fetchImpl,signal:controller.signal,
@@ -198,16 +205,46 @@ export async function createUpdateService(root,{pluginRoot=packageRoot,runner=ru
         if(gitIssue)throw Object.assign(updateError(gitIssue,503),{code:'GIT_UNAVAILABLE'});
         try{return await frontend[method](user,input);}catch(error){throw await failure(error);}
     }
+    async function readRunningZipIdentity(user,target,frontendVersion) {
+        const scope = runningZipScope(user);
+        if (closed || !scope || !pair) return null;
+        const identity = await pair.readRunningZipIdentity(user,target,frontendVersion);
+        if (closed) return null;
+        // Only the provider can confirm a ZIP identity; disclose it solely within the same account and role.
+        if (identity) runningZipIdentities.set(scope, identity);
+        return identity;
+    }
+    async function requireStagedRelease({ tag, commit, releaseId }) {
+        const release = (await pair?.pending())?.release;
+        if (!release || tag !== release.tag || commit !== release.commit || releaseId !== String(release.id)) throw releaseChanged();
+    }
+    async function releaseNotes(user,input) {
+        const { role, tag, commit } = input || {};
+        if (role === 'running') {
+            // A page can outlive an update or rollback; use this process's startup identity.
+            const installed = server.currentCommit ? { tag: `v${server.currentVersion}`, commit: server.currentCommit }
+                : runningZipIdentities.get(runningZipScope(user));
+            if (!installed || commit !== installed.commit || tag !== installed.tag) throw releaseChanged();
+        } else if (role === 'staged') {
+            await requireStagedRelease(input);
+        } else if (role !== 'target') {
+            throw updateError('更新说明位置无效', 400);
+        }
+        const notes = await readUpdateReleaseNotes(input,{fetchImpl,signal:controller.signal});
+        if (role === 'staged') await requireStagedRelease(input);
+        return notes;
+    }
     function start() {schedule(60_000);}
     async function dispose() {closed=true;clearTimeout(timer);controller.abort();await busy?.catch(()=>{});await policyWrites.catch(()=>{});await frontend.dispose();}
     return {status,check,stage,setPolicy,start,dispose,checkFrontend:(user,input)=>frontendAction('check',user,input),updateFrontend:(user,input)=>frontendAction('update',user,input),
+        releaseNotes,
         checkPair:(user,input)=>withPair(manager=>manager.check(user,input)),
         async preparePair(user,input) {requireAdmin(user);await withPair(manager=>manager.prepare(user,input));return status(user);},
         async cancelPair(user) {requireAdmin(user);await withPair(manager=>manager.cancel(user));return status(user);},
-        readRunningZipIdentity:(user,target,frontendVersion)=>closed ? null : pair?.readRunningZipIdentity(user,target,frontendVersion) ?? null,
+        readRunningZipIdentity,
     };
 }
-const updateRoute=handler=>async(req,res)=>{try{res.json(await handler(req));}catch(error){res.status(error.status||500).json({error:error.message,...(error.code?{code:error.code}:{})});}};
+const updateRoute=handler=>async(req,res)=>{try{res.json(await handler(req,res));}catch(error){res.status(error.status||500).json({error:error.message,...(error.code?{code:error.code}:{})});}};
 
 export function mountRecoveryUpdateRoutes(router,getService) {
     const route=action=>updateRoute(async req=>{
@@ -234,6 +271,10 @@ export function mountUpdateRoutes(router,service) {
     router.post('/updates/frontend/check',route(req=>service.checkFrontend(req.user,req.body)));
     router.post('/updates/frontend/update',route(req=>service.updateFrontend(req.user,req.body)));
     router.get('/updates/status',route(req=>service.status(req.user)));
+    router.get('/updates/release-notes',route((req,res)=>{
+        res.set('Cache-Control','private, no-store');
+        return service.releaseNotes(req.user,req.query);
+    }));
     router.post('/updates/check',route(req=>service.check(req.user)));
     router.post('/updates/stage',route(req=>service.stage(req.user)));
     router.post('/updates/policy',route(req=>service.setPolicy(req.user,req.body)));

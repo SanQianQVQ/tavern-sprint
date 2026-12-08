@@ -131,6 +131,442 @@ test('paired maintenance reviews and prepares the preview, then cancels without 
     assert.equal(env.calls.some(call => /\/(frontend\/update|updates\/stage)$/.test(call.url)), false);
 });
 
+test('release notes open on demand, discard late responses, and keep running and staged identities separate', async t => {
+    let finishStatus, finishFirstRead, pending;
+    const stableCandidate = { id: 43, tag: 'v0.1.31', version: '0.1.31', channel: 'stable', commit: 'c'.repeat(40) };
+    const reads = [];
+    const status = () => {
+        const value = pairedStatus({ release: stableRelease, pending });
+        value.server = { currentVersion: stableRelease.version, currentCommit: stableRelease.commit };
+        value.paired.candidate = stableCandidate;
+        return value;
+    };
+    const env = await mount({ frontendVersion: stableRelease.version, serverVersion: stableRelease.version, requestResponse(url, options) {
+        if (url.endsWith('/updates/status')) return new Promise(resolve => { finishStatus = resolve; });
+        if (url.endsWith('/pair/check')) return Response.json({ candidate: previewRelease, current: false });
+        if (url.endsWith('/pair/prepare')) { pending = previewRelease; return Response.json(status()); }
+        if (url.endsWith('/pair/cancel')) { pending = undefined; return Response.json(status()); }
+        if (url.includes('/release-notes?')) {
+            reads.push(Object.fromEntries(new URL(url, 'http://localhost').searchParams));
+            assert.equal(options.method, 'GET');
+            if (reads.length === 1) return new Promise(resolve => { finishFirstRead = resolve; });
+            if (reads.length === 2) return Response.json({ body: null });
+            return Response.json({ error: 'Upstream unavailable', code: 'UPDATE_RELEASES_UNAVAILABLE' }, { status: 502 });
+        }
+    } });
+    t.after(env.dispose);
+    const doc = env.w.document, read = selector => doc.querySelector(selector);
+    const running = read('[aria-controls="ts-running-release-notes"]');
+    const target = read('[aria-controls="ts-target-release-notes"]');
+    read('#ts-tab-maintenance').click();
+    assert.equal(running.disabled, true);
+    assert.equal(target.hidden, true);
+    running.click();
+    assert.equal(read('#ts-running-release-notes').hidden, true);
+    finishStatus(Response.json(status())); await flush();
+    assert.equal(running.disabled, false);
+    running.focus();
+    assert.equal(doc.activeElement, running);
+    const runningHeading = read('.ts-running-channel');
+    assert.equal(running.parentElement, runningHeading);
+    assert.ok(runningHeading.contains(read('.ts-running-channel-name')));
+    assert.equal(running.getAttribute('aria-describedby'), 'ts-running-title ts-running-release-version');
+    assert.equal(read('.ts-update-summary [data-component] button'), null);
+    assert.equal(target.hidden, false);
+    const title = read('.ts-pair-target-name');
+    const announcement = read('.ts-pair-target-announcement');
+    assert.ok(target.parentElement.contains(title));
+    assert.equal(title.hasAttribute('role'), false);
+    assert.equal(announcement.getAttribute('role'), 'status');
+    assert.ok(announcement.classList.contains('sr-only'));
+    assert.equal(announcement.closest('[hidden], [aria-hidden="true"]'), null);
+    assert.equal(target.closest('[role="status"]'), null);
+    assert.equal(announcement.textContent, `可安装版本 · 正式版 · ${stableCandidate.version}`);
+    assert.equal(target.getAttribute('aria-describedby'), 'ts-pair-target-name ts-target-release-version');
+    assert.equal(read('.ts-pair-release button'), null);
+    assert.equal(read('.ts-release-tooltip, .ts-release-notes-toggle[title], .ts-release-notes-toggle[aria-label]'), null);
+    for (const button of [running, target]) {
+        assert.equal(button.textContent.trim(), '更新说明');
+        assert.equal(button.querySelector('svg').getAttribute('aria-hidden'), 'true');
+        assert.equal(button.getAttribute('aria-expanded'), 'false');
+    }
+    for (const [locale, label] of [['en', 'Release notes'], ['ar', 'ملاحظات الإصدار']]) {
+        await env.localization.setLanguage(locale);
+        assert.equal(running.textContent.trim(), label);
+        assert.equal(target.textContent.trim(), label);
+        assert.equal(announcement.textContent, [title.textContent, read('.ts-pair-target-channel').textContent, stableCandidate.version].join(' · '));
+    }
+    await env.localization.setLanguage('zh-CN');
+    assert.deepEqual(reads, []);
+
+    target.click();
+    assert.equal(target.getAttribute('aria-expanded'), 'true');
+    selectUpdateChannel(doc, 'preview');
+    assert.equal(announcement.textContent, '正在检查更新…');
+    await flush();
+    assert.equal(announcement.textContent, `可安装版本 · 测试版 · ${previewRelease.version}`);
+    assert.equal(target.getAttribute('aria-expanded'), 'false');
+    assert.equal(read('#ts-target-release-notes').hidden, true);
+    running.click(); await flush();
+    assert.equal(read('#ts-running-release-notes').hidden, false);
+    assert.match(read('#ts-running-release-notes').textContent, /暂无更新说明/);
+    finishFirstRead(Response.json({ body: 'STALE' })); await flush();
+    assert.doesNotMatch(read('.ts-updates').textContent, /STALE/);
+
+    target.click(); await flush();
+    assert.match(read('#ts-target-release-notes').textContent, /无法读取更新说明/);
+    assert.equal(read('.ts-pair-install').disabled, false);
+    read('.ts-pair-install').click(); read('.ts-pair-prepare').click(); await flush();
+    assert.equal(title.textContent, '待重启');
+    assert.equal(announcement.textContent, `待重启 · 测试版 · ${previewRelease.version}`);
+    assert.equal(target.getAttribute('aria-expanded'), 'false');
+    target.click(); await flush();
+    assert.equal(read('#ts-target-release-notes').hidden, false);
+    assert.ok(read('.ts-pair-restart').compareDocumentPosition(read('#ts-target-release-notes')) & env.w.Node.DOCUMENT_POSITION_FOLLOWING);
+    read('.ts-pair-cancel').click(); await flush();
+    assert.equal(read('#ts-target-release-notes').hidden, true);
+    assert.equal(target.hidden, true);
+    assert.equal(announcement.textContent, '已取消暂存');
+    assert.deepEqual(reads, [['target', stableCandidate], ['running', stableRelease], ['target', previewRelease], ['staged', previewRelease]]
+        .map(([role, { tag, commit, id }]) => ({ role, tag, commit, releaseId: String(id) })));
+});
+
+test('cancelling a staged pair announces the operation without repeating the old version', async t => {
+    let finishCancel;
+    const env = await mount({ requestResponse(url) {
+        if (url.endsWith('/updates/status')) return Response.json(pairedStatus({ pending: previewRelease }));
+        if (url.endsWith('/pair/cancel')) return new Promise(resolve => { finishCancel = resolve; });
+    } });
+    t.after(env.dispose);
+    const read = selector => env.w.document.querySelector(selector);
+    read('#ts-tab-maintenance').click(); await flush();
+    const announcement = read('.ts-pair-target-announcement');
+    const operation = read('.ts-pair-status');
+    const cancel = read('.ts-pair-cancel');
+    assert.equal(announcement.textContent, `待重启 · 测试版 · ${previewRelease.version}`);
+
+    const targetMessages = [];
+    const observer = new env.w.MutationObserver(records => {
+        for (const record of records) {
+            for (const node of record.addedNodes) targetMessages.push(node.textContent);
+        }
+    });
+    observer.observe(announcement, { childList: true });
+    t.after(() => observer.disconnect());
+    cancel.click(); await flush();
+    assert.equal(operation.hidden, false);
+    assert.equal(operation.textContent, '正在取消暂存…');
+    assert.deepEqual(targetMessages, []);
+
+    await env.localization.setLanguage('en'); await flush();
+    assert.equal(operation.textContent, env.localization.t('正在取消暂存…'));
+    assert.deepEqual(targetMessages, []);
+    finishCancel(Response.json({ error: 'Cancellation failed' }, { status: 503 })); await flush();
+    assert.equal(operation.hidden, false);
+    assert.equal(operation.textContent, env.localization.t('更新操作未完成'));
+    assert.deepEqual(targetMessages, []);
+
+    cancel.click(); await flush();
+    finishCancel(Response.json(pairedStatus())); await flush();
+    assert.equal(operation.hidden, true);
+    assert.deepEqual(targetMessages, [env.localization.t('已取消暂存')]);
+});
+
+test('the running release notes entry works without a confirmed channel or a connection', async t => {
+    for (const offline of [false, true]) {
+        const env = await mount({ frontendVersion: stableRelease.version, serverVersion: stableRelease.version });
+        t.after(env.dispose);
+        if (offline) Object.defineProperty(env.w.navigator, 'onLine', { value: false });
+        const read = selector => env.w.document.querySelector(selector);
+        read('#ts-tab-maintenance').click(); await flush();
+        const button = read('[data-release-notes="running"]');
+        assert.equal(button.closest('[hidden]'), null);
+        assert.equal(button.disabled, false);
+        assert.equal(read('.ts-running-channel-name').hidden, true);
+        assert.equal(read('.ts-running-channel-name').textContent, '');
+        button.click(); await flush();
+        assert.equal(button.getAttribute('aria-expanded'), 'true');
+        assert.equal(read('#ts-running-release-notes').hidden, false);
+        assert.match(read('#ts-running-release-notes').textContent, offline ? /当前离线/ : /无法确认此版本的官方发布/);
+        assert.equal(env.calls.some(call => call.url.includes('/release-notes?')), false);
+    }
+});
+
+const zipRunningRelease = { tag: stableRelease.tag, version: stableRelease.version, commit: 'd'.repeat(40) };
+function zipNotesStatus(options) {
+    const status = pairedStatus(options);
+    status.server = { currentVersion: zipRunningRelease.version, currentCommit: '' };
+    status.capabilities.canPairSchedule = false;
+    return status;
+}
+
+for (const leaveBeforeStatus of [false, true]) {
+    test(`running ZIP release notes use the existing background status${leaveBeforeStatus ? ' without starting after leaving' : ' on first Maintenance entry'}`, async t => {
+        let finishStatus, finishIdentity, statusReads = 0, pending = previewRelease;
+        const env = await mount({ appReady: true, frontendVersion: zipRunningRelease.version, serverVersion: zipRunningRelease.version, requestResponse(url) {
+            if (url.endsWith('/updates/status')) {
+                if (++statusReads === 1) return new Promise(resolve => { finishStatus = resolve; });
+                return Response.json(zipNotesStatus({ pending, release: stableRelease }));
+            }
+            if (url.endsWith('/pair/running-zip-identity')) return new Promise(resolve => { finishIdentity = resolve; });
+            if (url.endsWith('/pair/cancel')) {
+                pending = undefined;
+                return Response.json(zipNotesStatus({ release: stableRelease }));
+            }
+            if (url.includes('/updates/release-notes?')) return Response.json({ body: null });
+        } });
+        t.after(env.dispose);
+        const read = selector => env.w.document.querySelector(selector);
+        const identityCalls = () => env.calls.filter(call => call.url.endsWith('/pair/running-zip-identity'));
+        const bodyCalls = () => env.calls.filter(call => call.url.includes('/updates/release-notes?'));
+        const running = read('[data-release-notes="running"]');
+        const maintenance = read('#ts-tab-maintenance');
+        env.listeners.get('ready')(); await flush(); env.runIdle(); await flush();
+        assert.equal(statusReads, 1);
+        assert.equal(identityCalls().length, 0);
+        maintenance.click(); await flush();
+        assert.equal(running.disabled, true);
+        assert.equal(statusReads, 1);
+        assert.equal(identityCalls().length, 0);
+        if (leaveBeforeStatus) read('#ts-tab-performance').click();
+        finishStatus(Response.json(zipNotesStatus({ pending, release: stableRelease }))); await flush();
+        if (leaveBeforeStatus) {
+            assert.equal(identityCalls().length, 0);
+            maintenance.click(); await flush();
+            assert.equal(statusReads, 2);
+        } else assert.equal(statusReads, 1);
+        assert.equal(identityCalls().length, 1);
+        assert.deepEqual(JSON.parse(identityCalls()[0].options.body), {
+            extensionName: 'tavern-sprint', global: false, frontendVersion: zipRunningRelease.version,
+        });
+        assert.equal(running.disabled, true);
+        assert.equal(bodyCalls().length, 0);
+        read('#ts-tab-performance').click();
+        finishIdentity(Response.json(zipRunningRelease)); await flush();
+        assert.equal(read('#ts-running-release-notes').hidden, true);
+        maintenance.click(); await flush();
+        assert.equal(identityCalls().length, 1);
+        assert.equal(running.disabled, false);
+        read('[data-release-notes="target"]').click(); await flush();
+        read('.ts-pair-cancel').click(); await flush();
+        running.click(); await flush();
+        assert.equal(read('#ts-target-release-notes').hidden, true);
+        assert.match(read('#ts-running-release-notes').textContent, /暂无更新说明/);
+        assert.deepEqual(bodyCalls().map(call => Object.fromEntries(new URL(call.url, 'http://localhost').searchParams)), [
+            { role: 'staged', tag: previewRelease.tag, commit: previewRelease.commit, releaseId: String(previewRelease.id) },
+            { role: 'running', tag: zipRunningRelease.tag, commit: zipRunningRelease.commit },
+        ]);
+        assert.equal(identityCalls().length, 1);
+    });
+}
+
+for (const outcome of ['identified', 'status failed', 'left Maintenance']) {
+    test(`running ZIP notes resume Maintenance after a transfer-only save: ${outcome}`, async t => {
+        const policy = { mode: 'native', gzipLevel: 6, brotliQuality: 4 };
+        const initial = { supported: true, isAdmin: true, policy, active: policy };
+        let finishSave, statusReads = 0, identityReads = 0;
+        const env = await mount({
+            compression: initial, nativeAvailable: false,
+            frontendVersion: zipRunningRelease.version, serverVersion: zipRunningRelease.version,
+            requestResponse(url, options) {
+                if (url.endsWith('/compression')) {
+                    const saved = JSON.parse(options.body);
+                    return new Promise(resolve => { finishSave = () => resolve(Response.json({ ...initial, policy: saved, active: saved })); });
+                }
+                if (url.endsWith('/updates/status')) {
+                    if (++statusReads > 1) return new Promise(() => {});
+                    return outcome === 'status failed' ? Response.json({ error: 'Status unavailable' }, { status: 503 }) : Response.json(zipNotesStatus());
+                }
+                if (url.endsWith('/pair/running-zip-identity')) {
+                    identityReads++;
+                    return Response.json(zipRunningRelease);
+                }
+                if (url.includes('/updates/release-notes?')) return Response.json({ body: null });
+            },
+        });
+        t.after(env.dispose);
+        const read = selector => env.w.document.querySelector(selector);
+        const mode = read('.ts-compression-mode');
+        mode.value = 'gzip';
+        mode.dispatchEvent(new env.w.Event('change', { bubbles: true }));
+        read('.ts-save').click(); await flush();
+        assert.equal(typeof finishSave, 'function');
+        read('#ts-tab-maintenance').click(); await flush();
+        const running = read('[data-release-notes="running"]');
+        assert.equal(running.disabled, true);
+        assert.equal(statusReads, 0);
+        if (outcome === 'left Maintenance') read('#ts-tab-performance').click();
+        finishSave(); await flush(); await flush();
+        assert.equal(statusReads, outcome === 'left Maintenance' ? 0 : 1);
+        assert.equal(identityReads, outcome === 'identified' ? 1 : 0);
+        assert.equal(env.calls.some(call => call.url === '/api/settings/save'), false);
+        if (outcome !== 'left Maintenance') {
+            assert.equal(running.disabled, false);
+            running.click(); await flush();
+            assert.match(read('#ts-running-release-notes').textContent, outcome === 'identified' ? /暂无更新说明/ : /无法确认此版本的官方发布/);
+        }
+    });
+}
+
+for (const phase of ['companion preflight', 'configuration save']) {
+    test(`an account scope mismatch during ${phase} discards the deferred ZIP Maintenance entry`, async t => {
+        const initial = { version: zipRunningRelease.version, providers: features.defaultProviders(),
+            capabilities: capabilitySet(), consent: consentFor('account-a') };
+        const preflight = phase === 'companion preflight';
+        let finishSave;
+        const env = await mount({ early: false, bridge: preflight ? characterBridge(true) : undefined,
+            frontendVersion: initial.version, requestResponse(url, options) {
+                if (url.endsWith('/config')) {
+                    if (options?.method === 'POST' || new Headers(options?.headers).get('X-TavernSprint-Config-Scope') === 'account-a') {
+                        return new Promise(resolve => { finishSave = resolve; });
+                    }
+                    return Response.json(initial);
+                }
+                if (url.endsWith('/updates/status')) return Response.json(zipNotesStatus());
+                if (url.endsWith('/pair/running-zip-identity')) return Response.json(zipRunningRelease);
+            },
+        });
+        t.after(env.dispose);
+        const read = selector => env.w.document.querySelector(selector);
+        const updatePaths = () => env.calls.map(call => call.url).filter(url => url.includes('/updates/'));
+        const existingSaveReads = preflight ? [] : ['/api/plugins/tavern-sprint/updates/status'];
+        assert.deepEqual(updatePaths(), []);
+        read(preflight ? '#ts-characterStreaming' : '#ts-readCoalescing').value = preflight ? 'tavern' : 'native';
+        read('.ts-save').click(); await flush();
+        assert.equal(typeof finishSave, 'function');
+        read('#ts-tab-maintenance').click(); await flush();
+        assert.deepEqual(updatePaths(), existingSaveReads);
+
+        finishSave(preflight ? Response.json({ ...initial, consent: consentFor('account-b') })
+            : Response.json({ error: 'Configuration account changed', code: 'CONFIG_SCOPE_CHANGED' }, { status: 409 }));
+        await flush();
+        assert.deepEqual(updatePaths(), existingSaveReads);
+        assert.match(env.toasts.at(-1)?.message, /账号已改变/);
+        read('#ts-tab-performance').click();
+        read('#ts-tab-maintenance').click(); await flush();
+        assert.deepEqual(updatePaths(), existingSaveReads);
+    });
+}
+
+test('an invalidated page closes in-flight notes and cannot read its known running or target releases again', async t => {
+    const initial = { version: stableRelease.version, providers: features.defaultProviders(),
+        capabilities: capabilitySet(), consent: consentFor('account-a') };
+    const status = pairedStatus({ release: stableRelease });
+    status.server = { currentVersion: stableRelease.version, currentCommit: stableRelease.commit };
+    status.paired.candidate = { id: 43, tag: 'v0.1.31', version: '0.1.31', channel: 'stable', commit: 'c'.repeat(40) };
+    let finishSave, finishNotes, noteSignal;
+    const noteRoles = [];
+    const env = await mount({ early: false, frontendVersion: initial.version, requestResponse(url, options) {
+        if (url.endsWith('/config')) {
+            if (options?.method === 'POST') return new Promise(resolve => { finishSave = resolve; });
+            return Response.json(initial);
+        }
+        if (url.endsWith('/updates/status')) return Response.json(status);
+        if (url.includes('/updates/release-notes?')) {
+            const role = new URL(url, 'http://localhost').searchParams.get('role');
+            noteRoles.push(role);
+            if (role === 'target') return Response.json({ body: null });
+            noteSignal = options.signal;
+            return new Promise(resolve => { finishNotes = resolve; });
+        }
+    } });
+    t.after(env.dispose);
+    const read = selector => env.w.document.querySelector(selector);
+    const running = read('[data-release-notes="running"]');
+    const target = read('[data-release-notes="target"]');
+    const maintenance = read('#ts-tab-maintenance');
+    const runningNotes = read('#ts-running-release-notes');
+    const targetNotes = read('#ts-target-release-notes');
+    maintenance.click(); await flush();
+    target.click(); await flush();
+    assert.match(targetNotes.textContent, /暂无更新说明/);
+    assert.deepEqual(noteRoles, ['target']);
+
+    read('#ts-tab-performance').click();
+    read('#ts-readCoalescing').value = 'native';
+    read('.ts-save').click(); await flush();
+    assert.equal(typeof finishSave, 'function');
+    maintenance.click(); await flush();
+    running.click(); await flush();
+    assert.equal(runningNotes.hidden, false);
+    assert.equal(noteSignal.aborted, false);
+    assert.deepEqual(noteRoles, ['target', 'running']);
+
+    finishSave(Response.json({ code: 'CONFIG_SCOPE_CHANGED' }, { status: 409 })); await flush();
+    assert.equal(running.getAttribute('aria-expanded'), 'false');
+    assert.equal(runningNotes.hidden, true);
+    assert.equal(noteSignal.aborted, true);
+    finishNotes(Response.json({ body: 'STALE NOTES' })); await flush();
+    assert.equal(runningNotes.textContent, '');
+
+    for (const [button, region] of [[running, runningNotes], [target, targetNotes]]) {
+        button.click(); await flush();
+        assert.equal(region.hidden, false);
+        assert.match(region.textContent, /页面或账号已改变.*请刷新后重试/);
+    }
+    assert.deepEqual(noteRoles, ['target', 'running']);
+});
+
+test('leaving the page cancels a deferred ZIP Maintenance entry after transfer confirmation', async t => {
+    const policy = { mode: 'native', gzipLevel: 6, brotliQuality: 4 };
+    const initial = { supported: true, isAdmin: true, policy, active: policy };
+    let finishSave;
+    const env = await mount({ compression: initial, nativeAvailable: false,
+        frontendVersion: zipRunningRelease.version, serverVersion: zipRunningRelease.version, requestResponse(url, options) {
+            if (url.endsWith('/compression')) {
+                const saved = JSON.parse(options.body);
+                return new Promise(resolve => { finishSave = () => resolve(Response.json({ ...initial, policy: saved, active: saved })); });
+            }
+            if (url.endsWith('/updates/status')) return Response.json(zipNotesStatus());
+            if (url.endsWith('/pair/running-zip-identity')) return Response.json(zipRunningRelease);
+        },
+    });
+    t.after(env.dispose);
+    const read = selector => env.w.document.querySelector(selector);
+    const mode = read('.ts-compression-mode');
+    mode.value = 'gzip';
+    mode.dispatchEvent(new env.w.Event('change', { bubbles: true }));
+    read('.ts-save').click(); await flush();
+    assert.equal(typeof finishSave, 'function');
+    read('#ts-tab-maintenance').click(); await flush();
+    assert.equal(read('[data-release-notes="running"]').disabled, true);
+    env.w.dispatchEvent(new env.w.Event('pagehide'));
+    assert.equal(env.w.__tavernSprintConsentAccepted, false);
+    finishSave(); await flush();
+    assert.equal(env.calls.some(call => call.url.includes('/updates/')), false);
+    assert.equal(read('.ts-update-status').textContent, '尚未检查远端');
+});
+
+test('a failed ZIP identity read leaves the running notes unknown and preserves update controls', async t => {
+    let checks = 0, identityReads = 0;
+    const env = await mount({ frontendVersion: zipRunningRelease.version, serverVersion: zipRunningRelease.version, requestResponse(url) {
+        if (url.endsWith('/updates/status')) return Response.json(zipNotesStatus({ admin: false }));
+        if (url.endsWith('/pair/running-zip-identity')) {
+            identityReads++;
+            return Response.json({ error: 'Identity unavailable' }, { status: 503 });
+        }
+        if (url.endsWith('/pair/check')) {
+            checks++;
+            return Response.json({ candidate: previewRelease, current: false });
+        }
+    } });
+    t.after(env.dispose);
+    const read = selector => env.w.document.querySelector(selector);
+    read('#ts-tab-maintenance').click(); await flush();
+    const running = read('[data-release-notes="running"]');
+    assert.equal(identityReads, 1);
+    assert.equal(running.disabled, false);
+    running.click(); await flush();
+    assert.match(read('#ts-running-release-notes').textContent, /无法确认此版本的官方发布/);
+    assert.equal(env.calls.some(call => call.url.includes('/updates/release-notes?')), false);
+    assert.equal(read('#ts-update-channel').disabled, true);
+    assert.equal(read('.ts-check-update').disabled, false);
+    read('.ts-check-update').click(); await flush();
+    assert.equal(checks, 1);
+    assert.equal(identityReads, 1);
+    assert.equal(env.toasts.some(toast => toast.type === 'error'), false);
+});
+
 test('a non-admin can view the actual pair without changing channels or update policy', async t => {
     const env = await mount({ frontendVersion: previewRelease.version, serverVersion: previewRelease.version, requestResponse(url) {
         if (url.endsWith('/updates/status')) return Response.json(pairedStatus({ admin: false, channel: 'preview', release: previewRelease }));

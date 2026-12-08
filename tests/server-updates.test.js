@@ -139,6 +139,189 @@ test('update route methods return admin denials as 403 and expose independent se
     let status;await routes.get('GET /updates/status')({user}, {json(value){status=value;}});assert.equal(status.isAdmin,false);assert.equal(status.policy.autoUpdate,false);
 });
 
+test('an upstream release-notes failure does not change update state or require admin to read', async t => {
+    const f = await fixture(t);
+    let upstreamReads = 0;
+    const service = await updates.createUpdateService(f.root, {
+        pluginRoot: f.pluginRoot, runner: f.runner, fetchImpl: async () => {
+            upstreamReads++;
+            throw new TypeError('Upstream unreachable');
+        },
+    });
+    t.after(() => service.dispose());
+    const routes = new Map();
+    updates.mountUpdateRoutes({ get: (name, handler) => routes.set(name, handler), post() {} }, service);
+    const before = await service.status(user);
+    assert.equal(upstreamReads, 0);
+    let status = 200, body;
+    const response = {
+        set(name, value) { assert.deepEqual([name, value], ['Cache-Control', 'private, no-store']); },
+        status(value) { status = value; return this; },
+        json(value) { body = value; },
+    };
+    const notes = routes.get('/updates/release-notes');
+    await notes({ user, query: { role: 'running', tag: 'v1.0.0', commit: before.server.currentCommit } }, response);
+    assert.equal(upstreamReads, 1);
+    assert.equal(status, 502);
+    assert.equal(body.code, 'UPDATE_RELEASES_UNAVAILABLE');
+    assert.deepEqual(await service.status(user), before);
+    assert.equal((await service.check(user)).server.updateAvailable, true);
+});
+
+test('running release notes reject the old process identity after a restart without rejecting the same target', async t => {
+    const f = await fixture(t);
+    const oldCommit = (await exec('git', ['rev-parse', 'HEAD'], { cwd: f.pluginRoot })).stdout.trim();
+    const releases = {
+        'v1.0.0': { id: 1, commit: oldCommit, body: 'Previous release' },
+        'v2.0.0': { id: 2, commit: f.latest, body: 'Current release' },
+    };
+    let reads = 0;
+    const fetchImpl = async url => {
+        reads++;
+        const tag = decodeURIComponent(url).split('/').at(-1);
+        const { id, commit, body } = releases[tag];
+        if (url.includes('/commits/')) return new Response(commit);
+        return Response.json({ id, tag_name: tag, body, prerelease: false, draft: false, published_at: '2026-12-07T06:00:00Z' });
+    };
+    const options = { pluginRoot: f.pluginRoot, runner: f.runner, fetchImpl };
+    const before = await updates.createUpdateService(f.root, options);
+    t.after(() => before.dispose());
+    const status = (await before.status(user)).server;
+    const oldPage = { role: 'running', tag: `v${status.currentVersion}`, commit: status.currentCommit };
+    assert.deepEqual(await before.releaseNotes(user, oldPage), { body: 'Previous release' });
+    await before.dispose();
+    await exec('git', ['fetch', f.remote, 'main'], { cwd: f.pluginRoot });
+    await exec('git', ['merge', '--ff-only', 'FETCH_HEAD'], { cwd: f.pluginRoot });
+    const restarted = await updates.createUpdateService(f.root, options);
+    t.after(() => restarted.dispose());
+    await assert.rejects(restarted.releaseNotes(user, oldPage), { status: 409, code: 'UPDATE_RELEASE_CHANGED' });
+    assert.equal(reads, 2);
+    await assert.rejects(restarted.releaseNotes(user, { ...oldPage, role: ['running'] }), { status: 400 });
+    assert.equal(reads, 2);
+    assert.deepEqual(await restarted.releaseNotes(user, { role: 'running', tag: 'v2.0.0', commit: f.latest }), { body: 'Current release' });
+    assert.deepEqual(await restarted.releaseNotes(user, { ...oldPage, role: 'target' }), { body: 'Previous release' });
+});
+
+test('ZIP running notes require this process to identify the authenticated account and role', async t => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'ts-running-zip-notes-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const pluginRoot = path.join(root, 'plugins/tavern-sprint');
+    const frontend = path.join(root, 'public/scripts/extensions/third-party/tavern-sprint');
+    const dataRoot = path.join(root, 'data');
+    const account = (handle, admin = true, created = 1) => ({
+        profile: { handle, admin, created },
+        directories: { root: path.join(dataRoot, handle), extensions: path.join(dataRoot, handle, 'extensions') },
+    });
+    const first = account('first'), second = account('second');
+    await fs.mkdir(first.directories.extensions, { recursive: true });
+    await fs.mkdir(second.directories.extensions, { recursive: true });
+    const identity = { tag: 'v1.0.0', version: '1.0.0', commit: 'a'.repeat(40) };
+    const compatibility = { pairProtocol: 1, dataEpoch: 1 };
+    await put(pluginRoot, 'package.json', JSON.stringify({ name: 'tavern-sprint', version: identity.version }));
+    await put(pluginRoot, 'server/update-release.json', JSON.stringify(compatibility));
+    await put(frontend, 'manifest.json', JSON.stringify({ version: identity.version, homePage: 'https://github.com/SanQianQVQ/tavern-sprint' }));
+    for (const [location, component, file] of [[pluginRoot, 'backend', 'package.json'], [frontend, 'frontend', 'manifest.json']]) {
+        await put(location, 'install-manifest.json', JSON.stringify({
+            schemaVersion: 1, component, ...identity, ...compatibility,
+            host: { node: '>=20.3.0', sillyTavern: '1.19.1' },
+            ...(component === 'backend' ? { platforms: [{ platform: process.platform, arch: process.arch }] } : {}),
+            files: { [file]: { sha256: 'b'.repeat(64), size: 1, executable: false } },
+        }));
+    }
+    let officialReads = 0;
+    const options = { pluginRoot, runningBackendVersion: identity.version, getDataRoot: () => dataRoot, accountsEnabled: async () => true,
+        fetchImpl: async url => {
+            officialReads++;
+            if (url.endsWith('/releases/tags/' + identity.tag)) return Response.json({
+                id: 3, tag_name: identity.tag, body: 'Running ZIP notes', prerelease: false, draft: false, published_at: '2026-12-07T06:00:00Z',
+            });
+            assert.ok(url.endsWith('/commits/refs%2Ftags%2F' + identity.tag), url);
+            return new Response(identity.commit);
+        },
+    };
+    const service = await updates.createUpdateService(root, options);
+    t.after(() => service.dispose());
+    const makeRequest = service => {
+        const routes = new Map();
+        updates.mountUpdateRoutes({ get: (name, handler) => routes.set('GET ' + name, handler), post: (name, handler) => routes.set('POST ' + name, handler) }, service);
+        return async (route, request) => {
+            let status = 200, body;
+            await routes.get(route)(request, {
+                set() {},
+                status(value) { status = value; return this; },
+                json(value) { body = value; },
+            });
+            return { status, body };
+        };
+    };
+    const request = makeRequest(service);
+    const readNotes = (request, user, query = {}) => request('GET /updates/release-notes', {
+        user, query: { role: 'running', tag: identity.tag, commit: identity.commit, ...query },
+    });
+    const identify = user => request('POST /updates/pair/running-zip-identity', {
+        user, body: { global: true, extensionName: 'tavern-sprint', frontendVersion: identity.version },
+    });
+    assert.equal((await service.status(first)).server.currentCommit, '');
+    assert.equal((await readNotes(request, first)).status, 409);
+    assert.equal(officialReads, 0);
+    assert.deepEqual(await identify(first), { status: 200, body: identity });
+    assert.equal(officialReads, 0);
+    for (const isolated of [second, account('first', false), account('first', true, 2)]) {
+        assert.equal((await readNotes(request, isolated)).body.code, 'UPDATE_RELEASE_CHANGED');
+    }
+    assert.deepEqual(await identify(account('first', false)), { status: 200, body: null });
+    assert.equal((await readNotes(request, first, { commit: 'f'.repeat(40) })).status, 409);
+    assert.equal(officialReads, 0);
+    assert.deepEqual(await identify(second), { status: 200, body: identity });
+
+    // Once identified, the notes GET does not open or validate either installation manifest again.
+    await fs.rename(path.join(frontend, 'install-manifest.json'), path.join(frontend, 'saved-manifest.json'));
+    for (const user of [first, second]) {
+        assert.deepEqual(await readNotes(request, user), { status: 200, body: { body: 'Running ZIP notes' } });
+    }
+    await service.dispose();
+    const restarted = await updates.createUpdateService(root, options);
+    t.after(() => restarted.dispose());
+    assert.equal((await readNotes(makeRequest(restarted), first)).status, 409);
+    assert.equal(officialReads, 4);
+});
+
+test('staged release notes require the queued identity before and after the remote read', async t => {
+    const f = await fixture(t);
+    await put(f.pluginRoot, 'server/update-release.json', '{"pairProtocol":1,"dataEpoch":1}');
+    const release = { id: 2, tag: 'v2.0.0', version: '2.0.0', commit: f.latest, channel: 'stable' };
+    await put(f.root, '.tavern-sprint-updates/pending-pair.json', JSON.stringify({
+        release, frontend: { stage: 'stage-frontend' }, server: { stage: 'stage-server' },
+    }));
+    let reads = 0, startFetch, finishFetch, pause = false;
+    const fetching = new Promise(resolve => { startFetch = resolve; });
+    const waitForCancellation = new Promise(resolve => { finishFetch = resolve; });
+    const service = await updates.createUpdateService(f.root, {
+        pluginRoot: f.pluginRoot, runner: f.runner,
+        fetchImpl: async url => {
+            reads++;
+            if (url.includes('/commits/')) return new Response(release.commit);
+            if (pause) { startFetch(); await waitForCancellation; }
+            return Response.json({ id: release.id, tag_name: release.tag, body: 'Queued release', prerelease: false, draft: false, published_at: '2026-12-07T06:00:00Z' });
+        },
+    });
+    t.after(() => service.dispose());
+    const queued = { role: 'staged', tag: release.tag, commit: release.commit, releaseId: String(release.id) };
+    await assert.rejects(service.releaseNotes(user, { ...queued, releaseId: '1' }), { code: 'UPDATE_RELEASE_CHANGED' });
+    assert.equal(reads, 0);
+    assert.deepEqual(await service.releaseNotes(user, queued), { body: 'Queued release' });
+    pause = true;
+    const reading = assert.rejects(service.releaseNotes(user, queued), { code: 'UPDATE_RELEASE_CHANGED' });
+    await fetching;
+    try { await service.cancelPair(admin); }
+    finally { finishFetch(); }
+    await reading;
+    assert.equal((await service.status(user)).paired.pending, undefined);
+    const completedReads = reads;
+    await assert.rejects(service.releaseNotes(user, queued), { code: 'UPDATE_RELEASE_CHANGED' });
+    assert.equal(reads, completedReads);
+});
+
 test('normal host entry applies pending update before importing host modules',async t=>{
     const f=await fixture(t);const service=await updates.createUpdateService(f.root,{pluginRoot:f.pluginRoot,runner:f.runner});t.after(()=>service.dispose());await service.stage(admin);
     await put(f.root,'package.json','{"type":"module"}');

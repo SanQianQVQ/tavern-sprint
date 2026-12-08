@@ -9,7 +9,7 @@ const failure = (message, code) => Object.assign(updateError(message, 502), { co
 function parseTag(tag) {
     if (typeof tag !== 'string') return null;
     const match = RELEASE_TAG.exec(tag);
-    if (!match) return null;
+    if (!match || match[0] !== tag) return null;
     const [, major, minor, patch, phase, build] = match;
     return {
         channel: phase ? 'preview' : 'stable',
@@ -62,7 +62,7 @@ export async function discoverUpdateReleases(channel = 'stable', options) {
     return (await releaseRecords(channel, options)).map(({ release }) => release);
 }
 
-const releaseChanged = () => Object.assign(updateError('该发布已撤回或提交已变化，请重新检查更新'), { code: 'UPDATE_RELEASE_CHANGED' });
+export const releaseChanged = () => Object.assign(updateError('该发布已撤回或提交已变化，请重新检查更新'), { code: 'UPDATE_RELEASE_CHANGED' });
 
 export async function resolveUpdateTag(tag, cwd, { runner = runCommand, signal } = {}) {
     if (!parseTag(tag)) throw updateError('官方发布标签格式无效', 400);
@@ -87,6 +87,43 @@ export async function verifyPublishedUpdateRelease(release, cwd, { runner, signa
     const published = parseRelease(await response.json())?.release;
     if (!published || ['id', 'tag', 'version', 'channel'].some(key => published[key] !== release[key])
         || await resolveUpdateTag(published.tag, cwd, { runner, signal }) !== release.commit) throw releaseChanged();
+}
+
+export async function readUpdateReleaseNotes({ tag, commit, releaseId } = {}, { fetchImpl = globalThis.fetch, signal } = {}) {
+    const id = typeof releaseId === 'string' ? Number(releaseId) : NaN;
+    if (!parseTag(tag) || typeof commit !== 'string' || commit.length !== 40 || !/^[a-f0-9]{40}$/.test(commit)
+        || (releaseId !== undefined && (String(id) !== releaseId || !Number.isSafeInteger(id) || id <= 0))) {
+        throw updateError('官方发布身份无效', 400);
+    }
+    const timeout = AbortSignal.timeout(12_000);
+    const options = requestOptions(signal ? AbortSignal.any([signal, timeout]) : timeout);
+    const unavailable = () => failure('无法读取官方更新说明', 'UPDATE_RELEASES_UNAVAILABLE');
+    try {
+        const path = releaseId === undefined ? `tags/${tag}` : id;
+        const response = await fetchImpl(`${REPOSITORY_API}/releases/${path}`, options);
+        let body = null;
+        if ([404, 410].includes(response.status)) {
+            if (releaseId !== undefined) throw releaseChanged();
+        } else {
+            if (!response.ok) throw unavailable();
+            const record = await response.json();
+            const published = parseRelease(record)?.release;
+            if (published?.tag !== tag || (releaseId !== undefined && published.id !== id)) throw releaseChanged();
+            if (record.body !== null && typeof record.body !== 'string') throw unavailable();
+            if (record.body?.trim()) body = record.body;
+        }
+
+        // Release target_commitish may be a branch. Resolve the tag itself before returning the body.
+        const ref = encodeURIComponent(`refs/tags/${tag}`);
+        const pinned = await fetchImpl(`${REPOSITORY_API}/commits/${ref}`, { ...options, headers: { Accept: 'application/vnd.github.sha' } });
+        if ([404, 410].includes(pinned.status)) throw releaseChanged();
+        if (!pinned.ok) throw unavailable();
+        if ((await pinned.text()).trim() !== commit) throw releaseChanged();
+        return { body };
+    } catch (error) {
+        if (error.code === 'UPDATE_RELEASE_CHANGED' || error.code === 'UPDATE_RELEASES_UNAVAILABLE') throw error;
+        throw unavailable();
+    }
 }
 
 export async function readUpdateCompatibility(commit, { fetchImpl = globalThis.fetch, signal } = {}) {
