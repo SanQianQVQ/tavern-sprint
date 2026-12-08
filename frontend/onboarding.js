@@ -49,7 +49,7 @@ async function captureLibraryTakeover(selected, {fetchImpl, headers, signal}) {
 
 export async function offerOnboarding({
     globals = globalThis, document = globals.document, context, i18n, scope,
-    onShow = () => {}, registry, loadRegistry = () => import('/scripts/extensions.js'),
+    onShow = () => {}, onDismiss, registry, loadRegistry = () => import('/scripts/extensions.js'),
     loadNative = () => import('/script.js'), createUi,
 }) {
     const lifetime = new globals.AbortController();
@@ -99,7 +99,7 @@ export async function offerOnboarding({
         createUi ??= (await import('./onboarding-ui.js')).createOnboardingUi;
         if (!(await request('/claim', {scope})).claimed) return;
 
-        ui = createUi({document, i18n, onReload:()=>globals.location.reload(), onClose:abort, onApply:async selectedIds => {
+        ui = createUi({document, i18n, onReload:()=>globals.location.reload(), onClose:()=>{ abort(); onDismiss?.(); }, onApply:async selectedIds => {
             const fresh = await read(true);
             const nextPlan = build(fresh);
             if (Object.keys(snapshot.providers).some(key=>snapshot.providers[key] !== fresh.providers[key])

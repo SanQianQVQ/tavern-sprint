@@ -71,3 +71,80 @@ export function createConsentUi({ document = globalThis.document, i18n, onAccept
     render();
     return {open, close(){if (dialog.open) close();}, setState({error='',reason='',disabled=false,reloadRequired=false,confirmed=false,deploymentRequired:needsDeployment=false,retryDeployment=false,recoveryAvailable:canRecover=false}={}) { find('.ts-consent-deployment-retry').hidden=!retryDeployment; deploymentRequired=needsDeployment;recoveryAvailable=canRecover;message=error;failureReason=reason;blocked=disabled;accepted=confirmed;find('.ts-consent-retry').hidden=!disabled;find('.ts-consent-reload').hidden=!reloadRequired;render(); }, removeLauncher(){launcher.remove();}};
 }
+
+const COCKTAIL_NOTICE = 'tavernSprint.cocktailCompatibilityNotice.v1';
+const COCKTAIL_COMPATIBILITY_DOC = 'https://github.com/SanQianQVQ/tavern-sprint/blob/main/docs/compatibility.md#与鸡尾酒一同使用';
+
+export async function offerCocktailCompatibilityNotice({ globals, document, i18n, consent, loadRegistry, loadUser, signal, isCurrent }) {
+    // These handles are set during initialization, unlike the early duplicate-load flags.
+    if (!isCurrent() || signal?.aborted
+        || !(globals.__stChatRenderOptimizer || globals.__stStartupOptimizer || globals.__stRegexRefreshOptimizer)) return;
+
+    const { mode } = consent;
+    let scope = mode === 'server' ? consent.scope : null;
+    if (mode === 'frontend') {
+        const user = await loadUser();
+        // The host's default handle is authoritative only when account controls are off.
+        scope = user.accountsEnabled === false ? user.getCurrentUserHandle?.() : user.currentUser?.handle;
+    }
+    if (!isCurrent() || signal?.aborted || typeof scope !== 'string' || !scope) return;
+    const receipt = `${COCKTAIL_NOTICE}:${mode}:${encodeURIComponent(scope)}`;
+    const storage = globals.localStorage;
+    if (!storage || storage.getItem(receipt) === 'true') return;
+
+    const registry = await loadRegistry();
+    if (!isCurrent() || signal?.aborted || storage.getItem(receipt) === 'true'
+        || document.querySelector('#ts-cocktail-compatibility, dialog.ts-consent-dialog[open], dialog.ts-onboarding-dialog[open]')) return;
+    const extension = registry.findExtension?.('cocktail');
+    if (extension?.enabled !== true) return;
+    const version = registry.getExtensionManifest?.(extension.name)?.version;
+    if (typeof version !== 'string' || !/^0\.1\.(?:0|[1-9]|1[0-7])$/.test(version)) return;
+
+    const focusBefore = document.activeElement;
+    const dialog = document.createElement('dialog');
+    dialog.id = 'ts-cocktail-compatibility';
+    dialog.className = 'ts-cocktail-dialog';
+    dialog.setAttribute('aria-labelledby', 'ts-cocktail-compatibility-title');
+    dialog.setAttribute('aria-describedby', 'ts-cocktail-compatibility-copy');
+    dialog.innerHTML = `
+        <h2 id="ts-cocktail-compatibility-title" tabindex="-1"></h2>
+        <div class="ts-onboarding-content" id="ts-cocktail-compatibility-copy"><p></p><p class="ts-onboarding-muted"></p></div>
+        <footer>
+            <a class="menu_button" data-action="secondary" target="_blank" rel="noopener noreferrer"></a>
+            <button type="button" class="menu_button" data-action="primary"></button>
+        </footer>`;
+    const heading = dialog.querySelector('h2');
+    const [message, more] = dialog.querySelectorAll('p');
+    const details = dialog.querySelector('a');
+    const acknowledge = dialog.querySelector('button');
+    details.href = COCKTAIL_COMPATIBILITY_DOC;
+    function render() {
+        dialog.lang = i18n.locale;
+        dialog.dir = i18n.direction;
+        heading.textContent = i18n.t('鸡尾酒兼容提示');
+        message.textContent = i18n.t('检测到已启用鸡尾酒 {0}。使用其聊天渲染优化时，点击「显示更多」可能重复显示楼层。', version);
+        more.textContent = i18n.t('启动预取和正则刷新也可能在特定设置下受到影响。');
+        details.textContent = i18n.t('查看兼容说明');
+        acknowledge.textContent = i18n.t('知道了');
+    }
+    const unsubscribe = i18n.subscribe(render);
+    function close() {
+        signal?.removeEventListener('abort', close);
+        unsubscribe();
+        dialog.close();
+        dialog.remove();
+        if (!signal?.aborted) focusBefore?.focus();
+    }
+    acknowledge.addEventListener('click', () => {
+        try {
+            if (isCurrent() && !signal?.aborted) storage.setItem(receipt, 'true');
+        } catch (error) { globals.console.warn('[TavernSprint]', error); }
+        close();
+    });
+    dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
+    signal?.addEventListener('abort', close, {once:true});
+    render();
+    document.body.append(dialog);
+    dialog.showModal();
+    heading.focus();
+}

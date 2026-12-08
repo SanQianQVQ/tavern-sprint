@@ -441,7 +441,7 @@
 [data-tavern-sprint-managed]:focus-visible { outline:2px solid var(--SmartThemeQuoteColor, #999); outline-offset:3px; border-radius:3px; }
 [data-tavern-sprint-managed] .ts-companion-owner { flex-basis:100%; margin-inline-start:1.8em; color:var(--SmartThemeBodyColor, inherit); opacity:.8; font-size:max(12px,.9em); line-height:1.4; }
 
-.ts-onboarding-dialog {
+:is(.ts-onboarding-dialog, .ts-cocktail-dialog) {
     --ts-onboarding-ink: var(--SmartThemeBodyColor, #eee);
     --ts-onboarding-surface: var(--SmartThemeBlurTintColor, #24262b);
     --ts-onboarding-line: color-mix(in srgb, var(--ts-onboarding-ink) 24%, var(--ts-onboarding-surface));
@@ -461,17 +461,17 @@
     font-size: .9375rem;
     line-height: 1.55;
 }
-.ts-onboarding-dialog[open] { display: flex; flex-direction: column; }
-.ts-onboarding-dialog > :is(header, h2, footer) { flex-shrink: 0; }
-.ts-onboarding-dialog .ts-onboarding-content { min-block-size: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
-.ts-onboarding-dialog::backdrop { background: rgb(0 0 0 / .65); }
+:is(.ts-onboarding-dialog, .ts-cocktail-dialog)[open] { display: flex; flex-direction: column; }
+:is(.ts-onboarding-dialog, .ts-cocktail-dialog) > :is(header, h2, footer) { flex-shrink: 0; }
+:is(.ts-onboarding-dialog, .ts-cocktail-dialog) .ts-onboarding-content { min-block-size: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+:is(.ts-onboarding-dialog, .ts-cocktail-dialog)::backdrop { background: rgb(0 0 0 / .65); }
 .ts-onboarding-dialog [hidden] { display: none !important; }
 .ts-onboarding-dialog :is([role="alert"], [role="status"]):empty { margin: 0; padding: 0; border: 0; }
 .ts-onboarding-dialog header { display: flex; justify-content: space-between; align-items: baseline; gap: .75rem; color: var(--ts-onboarding-muted); font-size: .8125rem; }
 .ts-onboarding-dialog header [data-step] { direction: ltr; unicode-bidi: isolate; font-variant-numeric: tabular-nums; }
-.ts-onboarding-dialog h2 { margin: .45rem 0 .6rem; font-size: clamp(1.25rem, 4vw, 1.5rem); font-weight: 650; line-height: 1.32; }
-.ts-onboarding-dialog p { margin: 0; overflow-wrap: anywhere; }
-.ts-onboarding-dialog .ts-onboarding-muted { margin-block-start: .55rem; color: var(--ts-onboarding-muted); }
+:is(.ts-onboarding-dialog, .ts-cocktail-dialog) h2 { margin: .45rem 0 .6rem; font-size: clamp(1.25rem, 4vw, 1.5rem); font-weight: 650; line-height: 1.32; }
+:is(.ts-onboarding-dialog, .ts-cocktail-dialog) p { margin: 0; overflow-wrap: anywhere; }
+:is(.ts-onboarding-dialog, .ts-cocktail-dialog) .ts-onboarding-muted { margin-block-start: .55rem; color: var(--ts-onboarding-muted); }
 .ts-onboarding-dialog .ts-onboarding-detected {
     margin-block-start: .95rem;
     padding: .6rem .75rem;
@@ -490,8 +490,8 @@
 .ts-onboarding-dialog .ts-onboarding-option small, .ts-onboarding-dialog [data-compression] { color: var(--ts-onboarding-muted); font-size: .8125rem; }
 .ts-onboarding-dialog .ts-onboarding-option [data-unavailable] { margin-block-start: .15rem; font-weight: 600; }
 .ts-onboarding-dialog .ts-onboarding-error { margin-block-start: .8rem; padding-inline-start: .6rem; border-inline-start: 2px solid var(--ts-onboarding-accent); }
-.ts-onboarding-dialog footer { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .5rem; margin-block-start: 1.1rem; padding-block-start: .8rem; border-block-start: 1px solid var(--ts-onboarding-line); }
-.ts-onboarding-dialog .menu_button {
+:is(.ts-onboarding-dialog, .ts-cocktail-dialog) footer { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .5rem; margin-block-start: 1.1rem; padding-block-start: .8rem; border-block-start: 1px solid var(--ts-onboarding-line); }
+:is(.ts-onboarding-dialog, .ts-cocktail-dialog) .menu_button {
     box-sizing: border-box;
     inline-size: auto;
     max-inline-size: 100%;
@@ -506,12 +506,14 @@
     white-space: normal;
     overflow-wrap: anywhere;
 }
-.ts-onboarding-dialog .menu_button[data-action="primary"] { color: var(--ts-onboarding-surface); border-color: transparent; background: var(--ts-onboarding-accent); font-weight: 600; }
-.ts-onboarding-dialog .menu_button[data-action="primary"]:hover:not(:disabled, [aria-disabled="true"]) { background: color-mix(in srgb, var(--ts-onboarding-accent) 88%, var(--ts-onboarding-ink)); }
-.ts-onboarding-dialog .menu_button:hover:not(:disabled, [aria-disabled="true"]) { border-color: var(--ts-onboarding-accent); }
-.ts-onboarding-dialog .menu_button:is(:disabled, [aria-disabled="true"]) { opacity: .6; cursor: default; }
-.ts-onboarding-dialog :focus-visible { outline: 2px solid var(--ts-onboarding-accent); outline-offset: 3px; }
-.ts-onboarding-dialog h2:focus { outline: none; }
+:is(.ts-onboarding-dialog, .ts-cocktail-dialog) .menu_button[data-action="primary"] { color: var(--ts-onboarding-surface); border-color: transparent; background: var(--ts-onboarding-accent); font-weight: 600; }
+:is(.ts-onboarding-dialog, .ts-cocktail-dialog) .menu_button[data-action="primary"]:hover:not(:disabled, [aria-disabled="true"]) { background: color-mix(in srgb, var(--ts-onboarding-accent) 88%, var(--ts-onboarding-ink)); }
+:is(.ts-onboarding-dialog, .ts-cocktail-dialog) .menu_button:hover:not(:disabled, [aria-disabled="true"]) { border-color: var(--ts-onboarding-accent); }
+:is(.ts-onboarding-dialog, .ts-cocktail-dialog) .menu_button:is(:disabled, [aria-disabled="true"]) { opacity: .6; cursor: default; }
+:is(.ts-onboarding-dialog, .ts-cocktail-dialog) :focus-visible { outline: 2px solid var(--ts-onboarding-accent); outline-offset: 3px; }
+:is(.ts-onboarding-dialog, .ts-cocktail-dialog) h2:focus { outline: none; }
 @media (max-width: 460px) {
-    .ts-onboarding-dialog footer { flex-direction: column; align-items: stretch; }
+    :is(.ts-onboarding-dialog, .ts-cocktail-dialog) footer { flex-direction: column; align-items: stretch; }
 }
+
+.ts-cocktail-dialog .menu_button[data-action="secondary"] { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
