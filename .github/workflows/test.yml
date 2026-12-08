@@ -118,10 +118,15 @@ jobs:
             set --
           fi
           node tools/offline-native-addon.mjs stage "$PLATFORM" "$TARGET_ARCH" "$TARGET_ABI" native-input "$@"
-          if ! node --test tests/update-locks.test.js > "$RUNNER_TEMP/native-lock-tests.log" 2>&1; then
-            echo "Native lock tests failed: $PLATFORM/$TARGET_ARCH ABI $TARGET_ABI"
-            exit 1
+          report="$RUNNER_TEMP/native-lock-summary.log"
+          if node --test --test-reporter=./tools/offline-lock-reporter.mjs --test-reporter-destination="$report" \
+              tests/update-locks.test.js > "$RUNNER_TEMP/native-lock-tests.log" 2>&1 &&
+              [[ -s "$report" ]] && grep -Fxq 'Native lock report complete' "$report"; then
+            exit 0
           fi
+          if [[ -f "$report" ]]; then cat "$report"; fi
+          echo "Native lock tests failed: $PLATFORM/$TARGET_ARCH ABI $TARGET_ABI"
+          exit 1
       - uses: actions/upload-artifact@v4
         with:
           name: offline-native-${{ matrix.platform }}-${{ matrix.arch }}-${{ matrix.target.abi }}

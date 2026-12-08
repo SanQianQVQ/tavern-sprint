@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { runNative } from './offline-native-errors.mjs';
@@ -91,6 +92,20 @@ await runNative(stage.get(command) ?? 'addon-usage', platform, arch, () => {
             'ADDON_REPLACEMENT', 'only Windows must use the freshly built addon');
         const source = replacement ?? path.join(bindings, name);
         audit(source, platform);
+        if (platform === 'win32') {
+            // A native initializer can abort or write directly to stderr.
+            // Probe the rebuilt file in a silent child before testing its package.
+            const probe = spawnSync(process.execPath, ['--input-type=commonjs', '-e', `
+                try {
+                    const binding = require(process.argv[1]);
+                    process.exitCode = typeof binding.flock === 'function' ? 0 : 11;
+                } catch (error) {
+                    process.exitCode = error?.code === 'ERR_DLOPEN_FAILED' ? 10 : 12;
+                }
+            `, '--', path.resolve(source)], {stdio: 'ignore'});
+            const probeCode = {10: 'ERR_DLOPEN_FAILED', 11: 'ADDON_FLOCK_EXPORT'}[probe.status] ?? 'ADDON_LOAD';
+            requireAddon(probe.status === 0, probeCode, 'could not load the rebuilt native flock addon');
+        }
         mkdirSync(path.dirname(staged), {recursive: true});
         cpSync(source, staged);
 
