@@ -118,15 +118,21 @@ export function reconcileToolkitOwnership(providers, { globals = globalThis } = 
     }
 }
 
+export function validateCharacterOwnership(providers) {
+    if (providers?.characterCatalog === 'baibaoku' && providers.characterStreaming === 'tavern') {
+        throw new Error('柏宝库角色读取与 TavernSprint 角色分帧不能同时启用，请只选择一个读取方');
+    }
+}
+
 /** Only explicit character ownership may change BaiBaoKu's overlapping reader. */
 export async function reconcileCharacterOwnership(plan, init, { globals = globalThis, fetchImpl = globals.fetch, force = false } = {}) {
     const lifetime = globals[Symbol.for('tavern-sprint.runtime')]?.configurationSignal;
     const checkCurrent = () => { init.signal?.throwIfAborted(); lifetime?.throwIfAborted(); };
     checkCurrent();
     const providers = plan?.providers;
+    validateCharacterOwnership(providers);
     const external = providers?.characterCatalog === 'baibaoku';
     const tavern = ['characterCatalog', 'characterStreaming'].some(name => providers?.[name] === 'tavern' && plan?.capabilities?.[name]?.supported === true);
-    if (external && providers?.characterStreaming === 'tavern') throw new Error('柏宝库角色读取与 TavernSprint 角色分帧不能同时启用，请只选择一个读取方');
     if (!external && !tavern) return;
     const bridge = globals.__baibaokuEarlyBridge;
     if (bridge?.installed !== true && !external) return;

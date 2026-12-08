@@ -57,7 +57,7 @@ export function startPreloading(document, fetchImpl = globalThis.fetch, { global
     }
     const rawPlan = readPlan('core').catch(async error => { await suspendConsentWorker(globals); throw error; }).then(async current => {
         // Runtime fallbacks must not overwrite the user's saved provider choices.
-        current.configuredProviders = { ...current.providers };
+        current.configuredProviders ??= { ...current.providers };
         if (!hasCurrentConsent(current.consent)) {
             current.providers = Object.fromEntries(Object.keys(current.providers || {}).map(name => [name, 'native']));
             current.core = []; current.extensions = []; current.styles = [];

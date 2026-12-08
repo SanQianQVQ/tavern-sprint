@@ -346,3 +346,19 @@ test('early native fallback retains configured provider choices separately for s
  assert.equal(plan.configuredProviders?.thumbnailCache,'tavern');
  assert.equal(plan.configuredProviders?.characterResourceCache,'tavern');
 });
+
+test('early startup retains the server-configured choices after server and browser fallbacks',async t=>{
+ const {document}=new JSDOM('',{url:'http://localhost/'}).window;t.after(()=>document.defaultView.close());
+ document.defaultView.DOMTokenList.prototype.supports=()=>true;
+ const requests=[];
+ const running=early.startPreloading(document,async url=>{
+  requests.push(url);
+  return acceptedResponse({core:[],providers:{characterWorker:'native',thumbnailCache:'tavern'},
+   configuredProviders:{characterWorker:'tavern',thumbnailCache:'tavern'},
+   capabilities:{characterWorker:{supported:false},thumbnailCache:{supported:true}}});
+ },{globals:{}});
+ const plan=await running.plan;await running.preload;
+ assert.deepEqual(plan.providers,{characterWorker:'native',thumbnailCache:'native'});
+ assert.deepEqual(plan.configuredProviders,{characterWorker:'tavern',thumbnailCache:'tavern'});
+ assert.deepEqual(requests,['/api/plugins/tavern-sprint/plan/core']);
+});

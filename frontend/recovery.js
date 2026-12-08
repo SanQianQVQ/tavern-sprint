@@ -37,7 +37,7 @@ export function createRecoveryUi({
         dialog.lang=locale;dialog.dir=direction;
         find('h2').textContent=t('管理员维护');
         const description=find('.ts-recovery-description');
-        description.textContent=t(paired ? '检查和暂存前后端正式版更新，不启用优化功能。' : '此处只检查和暂存服务端更新，不启用优化功能。');
+        description.textContent=t(paired ? '检查和暂存前后端正式版更新，保留现有配置和授权。' : '此处只检查和暂存服务端更新，保留现有配置和授权。');
         description.hidden=!snapshot;
         find('.ts-recovery-frontend').hidden=!paired;
         find('.ts-recovery-frontend dt').textContent=t('前端版本');
@@ -56,8 +56,7 @@ export function createRecoveryUi({
         if (paired) {
             if (staged) {
                 status='待重启';
-                note='正在运行的版本没有改变。保存聊天，按原方式重启酒馆，再刷新页面。';
-                if (zip) detail='请保持联网，重启时会再次核对官方安装包。';
+                note='暂存更新不会改变当前正在运行的版本。请保存聊天后重启酒馆，再刷新页面。请在全过程中保持互联网连接。';
             } else if (offer) {
                 status=!canPrepare?'有更新':zip?'发现版本':paired.channel==='preview'?'返回正式版':'可安装版本';
                 if (canPrepare) {

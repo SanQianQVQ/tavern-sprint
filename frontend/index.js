@@ -8,7 +8,7 @@ import { createCachePanel } from './cache-panel.js';
 import { createCdnPanel } from './cdn-panel.js';
 import { createDiagnostics } from './diagnostics.js';
 import { cacheCapability } from './cache-capabilities.js';
-import { applyStartupOwnership, reconcileCharacterOwnership, reconcileSettingsOwnership, reconcileToolkitOwnership, captureCompanionOwnership, settingsOwnershipTarget } from './startup.js';
+import { applyStartupOwnership, reconcileCharacterOwnership, reconcileSettingsOwnership, reconcileToolkitOwnership, captureCompanionOwnership, settingsOwnershipTarget, validateCharacterOwnership } from './startup.js';
 import { assetCacheRequested, installAssetCache } from './asset-cache.js';
 import { createConnectionMonitor } from './connection.js';
 import { ASSET_CACHE_FEATURES, FEATURES, defaultProviders } from '../shared/features.js';
@@ -51,6 +51,7 @@ function readCapabilities(activationSettled = false) {
     return applyStartupOwnership(result, globalThis);
 }
 const bootProviders = { ...providers };
+const bootEffectiveProviders = server?.providers ?? bootProviders;
 const bootCore = server?.core || [];
 let activationSettled = false;
 let replacingRuntime = false;
@@ -62,7 +63,7 @@ managementLifetime.signal.addEventListener('abort', () => companionControls?.dis
 let saving = false;
 let preloadMetrics;
 let capabilities = readCapabilities();
-if (server && assetCacheRequested(providers)) {
+if (server && assetCacheRequested(bootEffectiveProviders)) {
     const earlyCache = globalThis.__tavernSprintAssetCache;
     if (!earlyCache) installAssetCache();
     else void Promise.resolve(earlyCache.ready).then(() => {
@@ -77,7 +78,7 @@ if (server && assetCacheRequested(providers)) {
         void cache.ready.finally(() => { clearTimeout(timer); managementLifetime.signal.removeEventListener('abort', cancel); });
     });
 }
-let runtime = installRuntime({ providers, capabilities, registry, configurationWrites: true, mvuRefreshMode: bootMvuRefreshMode, onCompanionReload });
+let runtime = installRuntime({ providers: bootEffectiveProviders, capabilities, registry, configurationWrites: true, mvuRefreshMode: bootMvuRefreshMode, onCompanionReload });
 let activeUpload = server?.uploadCompression;
 const chatUploadOwnership = createChatUploadOwnership({globals:globalThis,registry});
 managementLifetime.signal.addEventListener('abort',chatUploadOwnership.release,{once:true});
@@ -151,7 +152,7 @@ panel.innerHTML = `<div class="inline-drawer"><div class="inline-drawer-toggle i
             <p class="ts-note">前端和服务端将一起准备并在下次重启时安装。这会影响此酒馆部署。</p>
             <div class="ts-update-actions"><button type="button" class="menu_button ts-pair-dismiss">取消</button><button type="button" class="menu_button ts-pair-primary ts-pair-prepare">确认并暂存</button></div>
           </section>
-          <ol class="ts-pair-restart" hidden><li>保存聊天</li><li class="ts-pair-restart-host">重启酒馆</li><li>刷新页面</li></ol>
+          <p class="ts-pair-restart" hidden>暂存更新不会改变当前正在运行的版本。请保存聊天后重启酒馆，再刷新页面。请在全过程中保持互联网连接。</p>
           <p class="ts-note ts-pair-status" role="status" hidden></p>
         </div>
       </div>
@@ -323,10 +324,40 @@ const groups = [
     {id:'ts-group-6',title:'扩展资源缓存',description:'静态资源与 MVU 预热',icon:'ui',area:'cache',names:[...ASSET_CACHE_FEATURES.filter(name=>name!=='thumbnailCache'&&!FEATURES[name].experimental),'mvuPreload']},
 ];
 let diagnosticFeatures = [], companionOwners = {}, characterReadActive = false, companionSwitching = {};
+const characterProviders = ['characterCatalog', 'characterStreaming'];
+const settingsProviders = ['settingsStreaming', 'quickReplyRead', 'presetLazy', 'quickReplyLazy', 'saveQueue'];
+const companionFamilies = [characterProviders, settingsProviders, ['lazyAvatars'], ['chatRendering']];
+function companionTargetsForSave(selected) {
+    const changed = companionFamilies.filter(family => family.some(name => selected[name] !== providers[name]));
+    if (!changed.length) return {};
+    // A temporarily unavailable provider is still part of the saved choice.
+    if (changed.includes(characterProviders)) validateCharacterOwnership(selected);
+    if (changed.includes(settingsProviders)) settingsOwnershipTarget(selected);
+    const observed = readCapabilities(activationSettled);
+    function availableProvider(name, choice) {
+        if (choice === 'native') return choice;
+        const capability = observed[name];
+        if (choice === 'tavern') {
+            const switchable = capability?.conflict && capability.underlyingSupported;
+            return server?.capabilities?.[name]?.supported === false || (capability?.supported === false && !switchable) ? 'native' : choice;
+        }
+        return capability?.providerAvailability?.[choice]?.available === true ? choice : 'native';
+    }
+    const targets = {};
+    for (const family of changed) {
+        const next = family.map(name => availableProvider(name, selected[name]));
+        // Test availability before comparing, so choosing an unavailable option
+        // cannot make a previously saved choice switch the companion.
+        if (family.some((name, index) => next[index] !== availableProvider(name, providers[name]))) {
+            family.forEach((name, index) => { targets[name] = next[index]; });
+        }
+    }
+    return targets;
+}
 function updateCharacterLock() {
     const bridge = globalThis.__baibaokuEarlyBridge;
     const background = globalThis.__tavernSprintCharacterBackground?.snapshot?.();
-    const catalogActive = bootProviders.characterCatalog === 'tavern' && (background
+    const catalogActive = bootEffectiveProviders.characterCatalog === 'tavern' && (background
         ? !background.error && (background.complete || ['indexing', 'interactive'].includes(background.phase))
         : globalThis.__tavernSprintCharacterSearch?.snapshot?.().active);
     const owned = Boolean(runtime.snapshot().active && bridge?.installed === true && bridge.characterListAccelerationEnabled === false && (characterReadActive || catalogActive));
@@ -364,7 +395,7 @@ function updateStatuses() {
         i18n.bindText(draft, () => ['unsaved','reload','restart'].includes(status.state) ? status.label : ''); draft.hidden = !draft.textContent;
 
     }
-    const actual = name => featureStatus({ name, draft: bootProviders[name], saved: bootProviders[name], boot: bootProviders[name], capability: { ...observed[name], companionReloadRequired: false }, runtime: current, globals: globalThis, resources }).state === 'active';
+    const actual = name => featureStatus({ name, draft: bootEffectiveProviders[name], saved: bootEffectiveProviders[name], boot: bootEffectiveProviders[name], capability: { ...observed[name], companionReloadRequired: false }, runtime: current, globals: globalThis, resources }).state === 'active';
     const settingsFeatures = ['settingsStreaming', 'quickReplyRead', 'presetLazy', 'quickReplyLazy', 'saveQueue'].filter(name => name === 'saveQueue' ? current.providers.saveQueue === 'tavern' : actual(name));
     const bridge = globalThis.__baibaokuEarlyBridge;
     const settingsOwned = current.active && bridge?.installed === true && bridge.settingsAccelerationEnabled === false && settingsFeatures.length > 0;
@@ -493,7 +524,7 @@ context.eventSource?.once?.(context.eventTypes?.EXTENSION_SETTINGS_LOADED, async
     }
     activationSettled = true;
     capabilities = readCapabilities(true);
-    runtime = installRuntime({ providers: bootProviders, capabilities, registry, activationSettled: true, configurationWrites: true, mvuRefreshMode: bootMvuRefreshMode, onCompanionReload, companionReloadRequired });
+    runtime = installRuntime({ providers: bootEffectiveProviders, capabilities, registry, activationSettled: true, configurationWrites: true, mvuRefreshMode: bootMvuRefreshMode, onCompanionReload, companionReloadRequired });
     watchManagementIdentity();
     transferPanel.render();
     renderControls();
@@ -521,51 +552,63 @@ panel.querySelector('.ts-save').addEventListener('click', async event => {
         setPageFeedback(savingPage, () => t(processingMessage), 'processing');
         for (const [select] of controls) select.disabled = true;
         if (!transferOnly) {
-            const settingsTarget = settingsOwnershipTarget(selected);
-            companionChange = captureCompanionOwnership(selected);
-            companionSwitching = {
-                lazyAvatars: selected.lazyAvatars !== 'native', chatRendering: selected.chatRendering !== 'native',
-                settings: settingsTarget !== undefined,
-                characters: selected.characterCatalog === 'baibaoku' || ['characterCatalog', 'characterStreaming'].some(name => selected[name] === 'tavern'),
-            };
-            updateStatuses();
+            const ownership = savingMaintenance ? null : companionTargetsForSave(selected);
+            if (ownership && Object.keys(ownership).length) {
+                const settingsTarget = settingsOwnershipTarget(ownership);
+                companionChange = captureCompanionOwnership(ownership);
+                companionSwitching = {
+                    lazyAvatars: Boolean(ownership.lazyAvatars && ownership.lazyAvatars !== 'native'),
+                    chatRendering: Boolean(ownership.chatRendering && ownership.chatRendering !== 'native'),
+                    settings: settingsTarget !== undefined,
+                    characters: ownership.characterCatalog === 'baibaoku' || characterProviders.some(name => ownership[name] === 'tavern'),
+                };
+                updateStatuses();
+            }
             const native = await import('/script.js');
             signal.throwIfAborted();
             if (typeof native.tavernSprintSaveSettingsConfirmed !== 'function' && typeof native.saveSettings !== 'function') throw new Error(t('当前页面缺少酒馆保存确认接口。请先刷新；若仍不可用，请管理员安装最新版服务器插件，在原启动终端或托管面板重启酒馆服务器，再刷新本页。'));
-            remoteWritten = true;
-            await reconcileCharacterOwnership({ providers: selected, capabilities: server?.capabilities }, { headers: context.getRequestHeaders(), signal }, { globals: globalThis, fetchImpl: fetch, force: true });
-            signal.throwIfAborted();
+            if (companionSwitching.characters) {
+                remoteWritten = true;
+                await reconcileCharacterOwnership({ providers: ownership, capabilities: server?.capabilities }, { headers: context.getRequestHeaders(), signal }, { globals: globalThis, fetchImpl: fetch, force: true });
+                signal.throwIfAborted();
+            }
             if (server && !updatePolicyInitialized && !updatePolicyDirty) {
                 try { await readUpdateStatus(true); updatePolicy = savingMaintenance ? selectedUpdatePolicy() : savedUpdatePolicy; }
                 catch (error) { if (error.status !== 404) throw error; }
                 signal.throwIfAborted();
             }
-            await reconcileSettingsOwnership(selected, { headers: context.getRequestHeaders(), signal }, { globals: globalThis, fetchImpl: fetch });
-            signal.throwIfAborted();
-            if (server) {
+            if (companionSwitching.settings) {
+                remoteWritten = true;
+                await reconcileSettingsOwnership(ownership, { headers: context.getRequestHeaders(), signal }, { globals: globalThis, fetchImpl: fetch });
+                signal.throwIfAborted();
+            }
+            if (!savingMaintenance && server) {
+                remoteWritten = true;
                 const response = await fetch(`${api}/config`, { method: 'POST', headers: context.getRequestHeaders(), body: JSON.stringify({ providers: selected }), signal });
                 signal.throwIfAborted();
                 if (!response.ok) throw new Error(t`TavernSprint 配置保存失败 (${response.status})`);
-                remoteWritten = true;
                 const result = await response.json();
                 signal.throwIfAborted();
-                if (Object.keys(FEATURES).some(name => result?.providers?.[name] !== selected[name])) throw new Error(t('服务器未确认全部所选提供者；请检查功能兼容状态后重试'));
+                const confirmed = result?.configuredProviders ?? result?.providers;
+                if (Object.keys(FEATURES).some(name => confirmed?.[name] !== selected[name])) throw new Error(t('服务器未确认全部所选提供者；请检查功能兼容状态后重试'));
                 server = result;
             }
             signal.throwIfAborted();
-            reconcileToolkitOwnership(selected);
+            if (companionSwitching.lazyAvatars || companionSwitching.chatRendering) reconcileToolkitOwnership(ownership);
             if (server && updatePolicyChanged && !updateServer) {
                 try { await readUpdateStatus(); } catch (error) { if (error.status !== 404) throw error; }
                 signal.throwIfAborted();
             }
             if (updateServer?.isAdmin && updatePolicyChanged) {
+                remoteWritten = true;
                 updateServer = await updateClient().savePolicy(updatePolicy);
                 signal.throwIfAborted();
                 if (updateServer.policy?.checkEnabled !== updatePolicy.checkEnabled || updateServer.policy?.autoUpdate !== updatePolicy.autoUpdate) throw new Error(t('服务器未确认更新策略'));
             }
             signal.throwIfAborted();
             const saveRequestId = Array.from(globalThis.crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16).padStart(8, '0')).join('');
-            context.extensionSettings[key] = { ...context.extensionSettings[key], providers: selected, updates: updatePolicy, mvuRefreshMode, saveRequestId };
+            context.extensionSettings[key] = { ...context.extensionSettings[key],
+                ...(savingMaintenance ? {} : { providers: selected, mvuRefreshMode }), updates: updatePolicy, saveRequestId };
             if (typeof native.tavernSprintSaveSettingsConfirmed === 'function') await native.tavernSprintSaveSettingsConfirmed(signal);
             else await runtime.confirmSettingsSave(saveRequestId, () => native.saveSettings(), signal);
             signal.throwIfAborted();
@@ -576,9 +619,9 @@ panel.querySelector('.ts-save').addEventListener('click', async event => {
             remoteWritten = true;
         }
         if (transfers.download) server.compression = await transferPanel.saveDownload(transfers.download,signal);
-        if (!transferOnly) {
+        if (!transferOnly && !savingMaintenance) {
             providers = { ...selected };
-            runtime.updateProviders(selected);
+            runtime.updateProviders(server?.providers ?? selected);
         }
         if (savingCache) savedMvuRefreshMode = mvuRefreshMode;
         if (savingPerformance) transferPanel.set(server);
@@ -722,10 +765,7 @@ function syncPairedUpdates(unavailable) {
         zip ? t('暂存时核对宿主和运行环境的兼容性。') : '',
     ].filter(Boolean).join(' '));
     preparePairButton.disabled = slot.querySelector('.ts-pair-dismiss').disabled = unavailable;
-    const restart = slot.querySelector('.ts-pair-restart');
-    restart.hidden = !staged;
-    i18n.bindText(restart.querySelector('.ts-pair-restart-host'), () => zip
-        ? [t('重启酒馆'), t('请保持联网，重启时会再次核对官方安装包。')].join(' · ') : t('重启酒馆'));
+    slot.querySelector('.ts-pair-restart').hidden = !staged;
 
     const status = slot.querySelector('.ts-pair-status');
     const secondary = feedback && !primary && (staged ? operation : feedback);
@@ -1007,11 +1047,11 @@ const scheduleUpdates = () => {
 if (context.eventTypes?.APP_READY) context.eventSource?.once?.(context.eventTypes.APP_READY, () => {
     // The host replays APP_READY for late listeners. Keep this background fill out
     // of its awaited event handlers and behind all critical preload downloads.
-    if (bootProviders.assetCache === 'tavern' && bootCore.length) {
+    if (bootEffectiveProviders.assetCache === 'tavern' && bootCore.length) {
         globalThis.__tavernSprintCoreCacheWarmup = (async () => {
             await globalThis.__tavernSprintEarly;
             if (!globalThis.__tavernSprintConsentAccepted) return;
-            await globalThis.__tavernSprintAssetCache?.prepare({ core: bootCore, providers: bootProviders });
+            await globalThis.__tavernSprintAssetCache?.prepare({ core: bootCore, providers: bootEffectiveProviders });
         })().catch(error => console.warn('[TavernSprint] Core cache preparation failed', error));
     }
     capabilities.mvuPreload = readCapabilities(true).mvuPreload;

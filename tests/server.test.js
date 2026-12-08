@@ -136,7 +136,7 @@ test('plan uses parser, preserves identity, scopes extensions and refreshes depe
     await f.put('users/a/settings.json', '{"extension_settings":{"disabledExtensions":["third-party/yes","third-party/off"]}}');
     assert.deepEqual((await service.plan(f.user)).extensions, []);
 });
-test('unsafe paths and symlinks never enter plans; config enums and unsupported choices enforced', async t => {
+test('unsafe paths and symlinks never enter plans; config enums enforced', async t => {
     assert.equal(typeof api.createService, 'function');
     const f = await fixture(t);
     await f.put('users/a/extensions/escape/manifest.json','{"js":"../../../../private.js"}');
@@ -148,10 +148,46 @@ test('unsafe paths and symlinks never enter plans; config enums and unsupported 
     assert.deepEqual(plan.core, ['/script.js']); assert.deepEqual(plan.extensions, []);
     await assert.rejects(service.saveConfig(f.user, {providers:{corePreload:'anything'}}), /provider/i);
     await assert.rejects(service.saveConfig(f.user, {providers:{unknown:'native'}}), /feature/i);
-    await service.saveConfig(f.user,{providers:{corePreload:'tavern'}});
+});
+test('config and plan reads keep the configured provider until capability returns', async t => {
+    const f = await fixture(t);
+    const service = await api.createService(f.root); t.after(() => service.dispose());
+    const configFile = path.join(f.user.directories.root,'tavern-sprint.json');
+    assert.equal((await service.getConfig(f.user)).providers.corePreload,'tavern');
+    await assert.rejects(fs.access(configFile),{code:'ENOENT'});
+    const saved = '{ "providers": { "corePreload":"tavern", "extensionPreload":"native", "startupParallel":"native", "quickReplyRead":"native" } }\n';
+    await fs.writeFile(configFile,saved);
     await api.removePatch(f.root);
-    assert.equal((await service.getConfig(f.user)).providers.corePreload, 'native');
-    assert.equal(JSON.parse(await fs.readFile(path.join(f.user.directories.root,'tavern-sprint.json'),'utf8')).providers.corePreload,'native');
+    const config = await service.getConfig(f.user);
+    assert.equal(config.providers.corePreload,'native');
+    assert.equal(config.configuredProviders.corePreload,'tavern');
+    assert.ok(config.reasons.corePreload);
+    const plan = await service.plan(f.user,'core');
+    assert.equal(plan.providers.corePreload,'native');
+    assert.equal(plan.configuredProviders.corePreload,'tavern');
+    assert.deepEqual(plan.core,[]);
+    assert.equal(await fs.readFile(configFile,'utf8'),saved);
+    assert.equal((await api.installPatch(f.root)).supported,true);
+    const restored = await service.plan(f.user,'core');
+    assert.equal(restored.providers.corePreload,'tavern');
+    assert.equal(restored.configuredProviders,undefined);
+    assert.ok(restored.core.includes('/scripts/dep.js?v=2'));
+    assert.equal(await fs.readFile(configFile,'utf8'),saved);
+});
+test('explicit saves persist requested providers even while ineffective and preserve upload policy', async t => {
+    const f = await fixture(t);
+    const service = await api.createService(f.root); t.after(() => service.dispose());
+    const configFile = path.join(f.user.directories.root,'tavern-sprint.json');
+    const uploadCompression={mode:'gzip',preset:'fast'};
+    await fs.writeFile(configFile,JSON.stringify({providers:{},uploadCompression}));
+    await api.removePatch(f.root);
+    const saved = await service.saveConfig(f.user,{providers:{corePreload:'tavern'}});
+    assert.equal(saved.providers.corePreload,'native');
+    assert.equal(saved.configuredProviders.corePreload,'tavern');
+    assert.equal(saved.uploadCompression.policy.mode,'gzip');
+    const persisted = JSON.parse(await fs.readFile(configFile,'utf8'));
+    assert.equal(persisted.providers.corePreload,'tavern');
+    assert.deepEqual(persisted.uploadCompression,uploadCompression);
 });
 test('malformed module escapes are ignored without failing the plan', async t => {
     const f = await fixture(t);
@@ -373,7 +409,7 @@ test('native PNG optimization follows the authenticated user character provider 
     assert.equal(await service.pngRegistry.read(file), undefined);
 });
 
-test('new startup experiments are persisted off and incompatible host adapters cannot be enabled', async t => {
+test('startup experiments default off and incompatible host adapters remain inactive', async t => {
     const f = await fixture(t);
     const service = await api.createService(f.root);
     t.after(() => service.dispose());

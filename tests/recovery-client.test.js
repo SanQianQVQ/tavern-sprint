@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
 const snapshot={isAdmin:true,server:{currentVersion:'0.1.18',state:'idle',updateAvailable:false},capabilities:{canCheck:true,canStage:true}};
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
+const pairedRestartGuide='暂存更新不会改变当前正在运行的版本。请保存聊天后重启酒馆，再刷新页面。请在全过程中保持互联网连接。';
 
 test('recovery dialog checks and stages through recovery endpoints without starting the optimizer',async()=>{
     const {createRecoveryUi}=await import('../frontend/recovery.js');
@@ -15,6 +16,8 @@ test('recovery dialog checks and stages through recovery endpoints without start
     const check=w.document.querySelector('.ts-recovery-check'),stage=w.document.querySelector('.ts-recovery-stage');
     assert.equal(stage.disabled,true);check.click();await tick();assert.equal(stage.disabled,false);
     stage.click();await tick();assert.equal(stage.disabled,true);assert.match(w.document.querySelector('.ts-recovery-status').textContent,/重启酒馆/);
+    assert.doesNotMatch(w.document.querySelector('.ts-recovery-dialog').textContent,/互联网/);
+    assert.match(w.document.querySelector('.ts-recovery-description').textContent,/保留现有配置和授权/);
     assert.deepEqual(calls.map(c=>c.url),['/api/plugins/tavern-sprint/recovery/updates/status','/api/plugins/tavern-sprint/recovery/updates/check','/api/plugins/tavern-sprint/recovery/updates/stage']);
     assert.equal(calls[2].options.headers['X-CSRF-Token'],'token');assert.equal(calls[2].options.method,'POST');
     assert.equal(w[Symbol.for('tavern-sprint.runtime')],undefined);
@@ -73,6 +76,7 @@ test('recovery distinguishes the running versions from a formal release staged f
     assert.deepEqual(calls,[['status',null]]);
     assert.equal(find('.ts-recovery-frontend-version').textContent,'0.1.30');
     assert.equal(find('.ts-recovery-version').textContent,'0.1.31');
+    assert.match(find('.ts-recovery-description').textContent,/保留现有配置和授权/);
     assert.equal(find('.ts-recovery-stage').hidden,true);
     find('.ts-recovery-check').click();await tick();
     assert.equal(find('.ts-recovery-target-version').textContent,'0.1.32');
@@ -81,7 +85,7 @@ test('recovery distinguishes the running versions from a formal release staged f
     assert.equal(find('.ts-recovery-version').textContent,'0.1.31');
     assert.equal(find('.ts-recovery-target-version').textContent,'0.1.32');
     assert.match(find('.ts-recovery-dialog').textContent,/待重启/);
-    assert.doesNotMatch(find('.ts-recovery-next').textContent,/保持联网/);
+    assert.equal(find('.ts-recovery-next').textContent,pairedRestartGuide);
     assert.equal(find('.ts-recovery-check').disabled,true);
     const cancel=find('.ts-recovery-cancel');assert.equal(cancel.hidden,false);cancel.click();await tick();
     assert.equal(cancel.hidden,true);
@@ -193,7 +197,7 @@ test('ZIP recovery explains compatibility, online restart, and a restart that di
     assert.match(find('.ts-recovery-next').textContent,/暂存时核对宿主和运行环境的兼容性/);
     find('.ts-recovery-stage').click();await tick();
     assert.equal(find('.ts-recovery-status strong').textContent,'待重启');
-    assert.match(find('.ts-recovery-next').textContent,/保持联网/);
+    assert.equal(find('.ts-recovery-next').textContent,pairedRestartGuide);
     paired={channel:'stable', state:'failed',failedBeforeSwap:true,message};
     await ui.open();
     assert.equal(find('.ts-recovery-status strong').textContent,'更新未应用');

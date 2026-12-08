@@ -41,7 +41,7 @@ export async function markDeploymentPrepared(root) {
     const file = path.join(root, DEPLOYMENT_CONSENT_FILE);
     const record = await readReceipt(file);
     if (!record) throw fail('DEPLOYMENT_CONSENT_REQUIRED');
-    await atomicWrite(file, JSON.stringify({...record, prepared:true}, null, 2));
+    if (record.prepared !== true) await atomicWrite(file, JSON.stringify({...record, prepared:true}, null, 2));
 }
 export async function acceptDeployment(root, version, {prepared = true} = {}) {
     if (version !== TERMS_VERSION) throw fail('TERMS_VERSION_MISMATCH', 409);

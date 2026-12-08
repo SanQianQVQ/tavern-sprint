@@ -358,8 +358,8 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
     const onboarding = createOnboarding({root,consent,serialize,readUserJson,status,userExtensionsEnabled,writeProviders,readTransfers,applyTransfers,
         readProviders:async user => validateConfig(await readProviderState(user)),
     });
-    async function configUnlocked(user, input) {
-        const accepted = input ? await consent.requireAccepted(user) : await consent.status(user);
+    async function configUnlocked(user, requestedProviders) {
+        const accepted = requestedProviders ? await consent.requireAccepted(user) : await consent.status(user);
         if (!accepted.accepted) {
             chatRegistry.configure(user, false);
             characterReads.configure(user, false);
@@ -368,7 +368,8 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
             return nativeConfig(accepted);
         }
         const previous = await readProviderState(user);
-        const providers = validateConfig(input || previous);
+        const configuredProviders = requestedProviders ?? validateConfig(previous);
+        let providers = configuredProviders;
         const current = await status();
         const {capabilities} = current;
         const helperFeatures=['helperEvents','helperHtml'];
@@ -382,11 +383,13 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
         }
         const reasons = {};
         for (const [key, capability] of Object.entries(capabilities)) {
-            if (!capability.supported && providers[key] === 'tavern') { providers[key] = 'native'; reasons[key] = capability.reason; }
+            if (!capability.supported && configuredProviders[key] === 'tavern') {
+                if (providers === configuredProviders) providers = {...configuredProviders};
+                providers[key] = 'native';
+                reasons[key] = capability.reason;
+            }
         }
-        if (input || JSON.stringify(previous.providers) !== JSON.stringify(providers)) {
-            await writeProviders(user,providers);
-        }
+        if (requestedProviders) await writeProviders(user,configuredProviders);
         chatRegistry.configure(user,providers.chatIndex==='tavern' && capabilities.chatIndex.supported);
         const userRoot = path.resolve(user.directories.root);
         const realUserRoot = await fs.realpath(userRoot);
@@ -395,14 +398,13 @@ export async function createService(root, {dataRoot = globalThis.DATA_ROOT ?? pa
         }
         characterReads.configure(user, providers.characterWorker === 'tavern' && capabilities.characterWorker.supported);
         if (user.directories.characters) pngRegistry.configure(user,current.characterPng.supported && ['characterCatalog','characterStreaming'].some(feature=>providers[feature]==='tavern' && capabilities[feature].supported));
-        return {providers, reasons, ...current, consent:accepted, privateData:{scope:await privateDataScope(user)},
+        const result = {providers, reasons, ...current, consent:accepted, privateData:{scope:await privateDataScope(user)},
             ...await readTransfers(user,previous)};
+        if (providers !== configuredProviders) result.configuredProviders = configuredProviders;
+        return result;
     }
     const getConfig = user => serialize(user, () => configUnlocked(user));
-    const saveConfig = (user, input) => serialize(user, () => {
-        validateConfig(input);
-        return configUnlocked(user,input);
-    });
+    const saveConfig = (user, input) => serialize(user, () => configUnlocked(user,validateConfig(input)));
     async function plan(user, phase = 'all') {
         if (!['all', 'core', 'extensions'].includes(phase)) throw badRequest('Unknown preload phase');
         const current = await getConfig(user);

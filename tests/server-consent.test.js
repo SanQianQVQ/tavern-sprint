@@ -75,6 +75,18 @@ test('prepare CLI installs dormant adapters without accepting terms or starting 
     assert.notEqual(obsolete.status,0);
 });
 
+test('prepare CLI keeps an already prepared deployment receipt byte for byte', async t => {
+    const f=await fixture(t), plugin=await installable(f);
+    const receipt=`{ "version":"${TERMS_VERSION}", "accepted":true, "acceptedAt":"2026-12-07T00:00:00Z", "prepared":true }\n`;
+    await f.put('.tavern-sprint-consent.json',receipt);
+    const result=spawnSync(process.execPath,[path.join(plugin,'tools/prepare-startup.js'),f.root],{encoding:'utf8'});
+    assert.equal(result.status,0,result.stderr);
+    const {prepared,consentRequired}=JSON.parse(result.stdout);
+    assert.equal(prepared,true);
+    assert.equal(consentRequired,false);
+    assert.equal(await fs.readFile(path.join(f.root,'.tavern-sprint-consent.json'),'utf8'),receipt);
+});
+
 test('account consent is versioned, isolated, and never replaces provider drafts before acceptance', async t => {
     const {acceptDeployment, createConsentService, ACCOUNT_CONSENT_FILE} = await import('../server/consent.js');
     const f=await fixture(t);
