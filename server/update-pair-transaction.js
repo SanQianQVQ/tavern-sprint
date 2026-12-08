@@ -81,6 +81,10 @@ function frontendBase(root, frontend, dataRoot) {
     return frontend.global ? [root, 'public/scripts/extensions/third-party'] : [dataRoot, 'default-user/extensions'];
 }
 const officialManifest = manifest => /^https:\/\/github\.com\/sanqianqvq\/tavern-sprint(?:\.git)?\/?$/i.test(manifest?.homePage);
+async function rejectNamedShadow(extensions, extensionName) {
+    const sameName = await stat(path.join(extensions, extensionName));
+    if (sameName?.isDirectory() || sameName?.isSymbolicLink()) throw updateError('有用户扩展会覆盖全局 TavernSprint；请先移除重复安装');
+}
 async function rejectGlobalShadows(dataRoot, extensionName) {
     for (const user of await fs.readdir(dataRoot, { withFileTypes:true })) {
         if (!user.isDirectory() && !user.isSymbolicLink()) continue;
@@ -88,8 +92,7 @@ async function rejectGlobalShadows(dataRoot, extensionName) {
         const entry = await stat(extensions);
         if (!entry) continue;
         if (!user.isDirectory() || !entry.isDirectory()) throw updateError('无法排除用户扩展覆盖：用户扩展目录使用了符号链接');
-        const sameName = await stat(path.join(extensions,extensionName));
-        if (sameName?.isDirectory() || sameName?.isSymbolicLink()) throw updateError('有用户扩展会覆盖全局 TavernSprint；请先移除重复安装');
+        await rejectNamedShadow(extensions, extensionName);
         for (const item of await fs.readdir(extensions, { withFileTypes:true })) {
             if (item.isSymbolicLink()) throw updateError('无法排除用户扩展覆盖：用户扩展使用了符号链接');
             if (!item.isDirectory()) continue;
@@ -101,11 +104,19 @@ async function rejectGlobalShadows(dataRoot, extensionName) {
         }
     }
 }
-export async function resolvePairedFrontend(root, frontend, { dataRoot, accountsEnabled } = {}) {
-    dataRoot = await effectiveDataRoot(dataRoot, root);
-    const [boundary, base] = frontendBase(root, frontend, dataRoot);
+export async function resolvePairedFrontend(root, frontend, { dataRoot, accountsEnabled, currentUserExtensions } = {}) {
+    const realDataRoot = await effectiveDataRoot(dataRoot, root);
+    const [boundary, base] = frontendBase(root, frontend, realDataRoot);
     if (!frontend.global && accountsEnabled !== false) throw updateError('仅关闭用户账号时，才可配对更新默认用户的前端扩展');
-    if (frontend.global) await rejectGlobalShadows(dataRoot, frontend.extensionName);
+    if (frontend.global) {
+        if (currentUserExtensions === undefined) {
+            await rejectGlobalShadows(realDataRoot, frontend.extensionName);
+        } else {
+            const relative = path.relative(path.resolve(root, dataRoot), path.resolve(root, currentUserExtensions));
+            const extensions = await directoryAt(realDataRoot, relative, { missing: true });
+            await rejectNamedShadow(extensions, frontend.extensionName);
+        }
+    }
     return directoryAt(boundary, path.join(base, frontend.extensionName));
 }
 

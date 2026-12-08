@@ -527,7 +527,7 @@ export async function init(router) {
     }));
     async function getUpdates() {
         if (activeUpdates) return activeUpdates;
-        updateInitialization ||= createUpdateService(root).then(updates=>{activeUpdates=updates;return updates;});
+        updateInitialization ||= createUpdateService(root,{runningBackendVersion:PLUGIN_VERSION}).then(updates=>{activeUpdates=updates;return updates;});
         try { return await updateInitialization; }
         finally { updateInitialization=null; }
     }

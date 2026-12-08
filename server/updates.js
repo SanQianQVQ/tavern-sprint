@@ -11,7 +11,7 @@ const packageRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'
 const DEFAULT_POLICY={checkEnabled:true,autoUpdate:false};
 const CHECK_INTERVAL=6*60*60*1000;
 function requireAdmin(user) {if(!user?.profile?.admin)throw updateError('仅管理员可以更改服务器更新策略或暂存服务器更新',403);}
-export async function createUpdateService(root,{pluginRoot=packageRoot,runner=runCommand,fetchImpl,accountsEnabled,getDataRoot}={}) {
+export async function createUpdateService(root,{pluginRoot=packageRoot,runner=runCommand,fetchImpl,accountsEnabled,getDataRoot,runningBackendVersion}={}) {
     root=await fs.realpath(root);pluginRoot=await fs.realpath(pluginRoot);
     const directory=updateDirectory(root);
     let policy={...DEFAULT_POLICY},saved={},storageIssue='';
@@ -29,7 +29,7 @@ export async function createUpdateService(root,{pluginRoot=packageRoot,runner=ru
     let nonGitPair=false;
     const patchStatus=({zip=false}={})=>updatePatchStatus(root,{pluginRoot,zip});
     const pair=bridge ? createPairUpdater(root,{
-        directory,pluginRoot,packageVersion:pkg.version,compatibility,runner,fetchImpl,signal:controller.signal,
+        directory,pluginRoot,packageVersion:pkg.version,runningBackendVersion,compatibility,runner,fetchImpl,signal:controller.signal,
         extensionTarget:(user,input)=>resolveFrontendUpdateTarget(root,pluginRoot,user,input),checkPatch:patchStatus,isZipSource:()=>nonGitPair,
         accountsEnabled,getDataRoot,
     }) : null;
@@ -204,6 +204,7 @@ export async function createUpdateService(root,{pluginRoot=packageRoot,runner=ru
         checkPair:(user,input)=>withPair(manager=>manager.check(user,input)),
         async preparePair(user,input) {requireAdmin(user);await withPair(manager=>manager.prepare(user,input));return status(user);},
         async cancelPair(user) {requireAdmin(user);await withPair(manager=>manager.cancel(user));return status(user);},
+        readRunningZipIdentity:(user,target,frontendVersion)=>closed ? null : pair?.readRunningZipIdentity(user,target,frontendVersion) ?? null,
     };
 }
 const updateRoute=handler=>async(req,res)=>{try{res.json(await handler(req));}catch(error){res.status(error.status||500).json({error:error.message,...(error.code?{code:error.code}:{})});}};
@@ -239,4 +240,5 @@ export function mountUpdateRoutes(router,service) {
     router.post('/updates/pair/check',route(req=>service.checkPair(req.user,req.body)));
     router.post('/updates/pair/prepare',route(req=>service.preparePair(req.user,req.body)));
     router.post('/updates/pair/cancel',route(req=>service.cancelPair(req.user)));
+    router.post('/updates/pair/running-zip-identity',route(req=>service.readRunningZipIdentity(req.user,req.body,req.body?.frontendVersion)));
 }

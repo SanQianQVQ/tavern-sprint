@@ -20,7 +20,7 @@ const requireAdmin = user => {
 };
 
 export function createPairUpdater(root, {
-    directory, pluginRoot, packageVersion, compatibility, runner, fetchImpl, signal, extensionTarget, checkPatch, isZipSource = () => false,
+    directory, pluginRoot, packageVersion, runningBackendVersion, compatibility, runner, fetchImpl, signal, extensionTarget, checkPatch, isZipSource = () => false,
     accountsEnabled = () => readPairedAccountsEnabled(root),
     getDataRoot = () => globalThis.DATA_ROOT ?? path.join(root, 'data'),
 }) {
@@ -47,12 +47,16 @@ export function createPairUpdater(root, {
             ...(zip && !queued && active.failedBeforeSwap === true ? { failedBeforeSwap: true } : {}),
             ...(scheduledChecked && channel === 'stable' ? { candidate: scheduledCandidate } : {}) };
     }
-    async function getTarget(user, input, { requireClean, scheduled = false }) {
+    async function getTarget(user, input, { requireClean, scheduled = false, runningFrontendVersion }) {
         if (typeof input?.global !== 'boolean' || typeof input.extensionName !== 'string') throw updateError('前端扩展目录无效', 400);
+        const running = runningFrontendVersion !== undefined;
         const configuredDataRoot = path.resolve(root, getDataRoot());
         const accounts = await accountsEnabled();
         const descriptor = { global: input.global, extensionName: input.extensionName };
-        const frontend = await resolvePairedFrontend(root, descriptor, { dataRoot: configuredDataRoot, accountsEnabled: accounts });
+        const frontend = await resolvePairedFrontend(root, descriptor, {
+            dataRoot: configuredDataRoot, accountsEnabled: accounts,
+            currentUserExtensions: running ? user.directories.extensions : undefined,
+        });
         const dataRoot = await fs.realpath(configuredDataRoot);
         // The legacy target resolver is the authenticated path boundary. Scheduled
         // work may only reuse a target that a real administrator already installed.
@@ -64,14 +68,16 @@ export function createPairUpdater(root, {
         const target = { descriptor, dataRoot, accounts, frontend };
         if (!serverGit) {
             const { readZipManifest } = await import('./update-zip-identity.js');
+            const backendVersion = running ? runningBackendVersion : packageVersion;
             const [backend, front] = await Promise.all([
-                readZipManifest(pluginRoot, { ...compatibility, component: 'backend', version: packageVersion }),
-                readZipManifest(frontend, { ...compatibility, component: 'frontend' }),
+                readZipManifest(pluginRoot, { ...compatibility, component: 'backend', version: backendVersion }),
+                readZipManifest(frontend, { ...compatibility, component: 'frontend', version: runningFrontendVersion }),
             ]);
             if (backend.tag !== front.tag || backend.commit !== front.commit
                 || backend.host.node !== front.host.node || backend.host.sillyTavern !== front.host.sillyTavern) throw updateError(ZIP_MIXED);
             return { ...target, zip: { tag: backend.tag, version: backend.version, commit: backend.commit } };
         }
+        if (running) return null;
         if (requireClean && (!serverGit.isDirectory() || !frontGit.isDirectory())) {
             throw updateError('需要独立的插件 Git 安装目录，不能直接更新链接工作树');
         }
@@ -80,6 +86,16 @@ export function createPairUpdater(root, {
             inspectRepository(frontend, runner, signal, { requireClean }),
         ]);
         return { ...target, serverRepo, frontRepo };
+    }
+    async function readRunningZipIdentity(user, target, frontendVersion) {
+        if (!isZipSource() || !runningBackendVersion || typeof frontendVersion !== 'string' || !frontendVersion
+            || !user?.directories?.root || !user.directories.extensions
+            || (target?.global === true && user.profile?.admin !== true)) return null;
+        try {
+            return (await getTarget(user, target, { runningFrontendVersion: frontendVersion }))?.zip ?? null;
+        } catch {
+            return null;
+        }
     }
     async function available(channel, { active, releaseId, commit, zip } = {}) {
         if (channel !== 'stable' && channel !== 'preview') throw updateError('更新通道无效', 400);
@@ -272,5 +288,5 @@ export function createPairUpdater(root, {
         if (!scheduledCandidate || active.failedCommit === scheduledCandidate.commit) return null;
         return { ...active.frontend, channel: 'stable', releaseId: scheduledCandidate.id, commit: scheduledCandidate.commit };
     }
-    return { status, pending, check, prepare, cancel, checkScheduled };
+    return { status, pending, check, prepare, cancel, checkScheduled, readRunningZipIdentity };
 }

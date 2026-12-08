@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { deflateRawSync } from 'node:zlib';
-import { createUpdateService } from '../server/updates.js';
+import { createUpdateService, mountUpdateRoutes } from '../server/updates.js';
 import { installUpdatePatches } from '../server/update-patch.js';
 import { runCommand } from '../server/update-common.js';
 
@@ -68,9 +68,13 @@ async function fixture(t, options = {}) {
     t.after(() => fs.rm(root, { recursive: true, force: true }));
     const backend = path.join(root, 'plugins/tavern-sprint');
     const dataRoot = path.join(root, 'data');
-    const frontend = path.join(dataRoot, 'default-user/extensions/tavern-sprint');
+    const userRoot = path.join(dataRoot, 'default-user');
+    const userExtensions = path.join(userRoot, 'extensions');
+    const frontend = options.globalFrontend
+        ? path.join(root, 'public/scripts/extensions/third-party/tavern-sprint')
+        : path.join(userExtensions, 'tavern-sprint');
     const directory = path.join(root, '.tavern-sprint-updates');
-    const admin = { profile: { admin: true }, directories: { root: path.dirname(path.dirname(frontend)), extensions: path.dirname(frontend) } };
+    const admin = { profile: { admin: true }, directories: { root: userRoot, extensions: userExtensions } };
     const putHost = (file, value) => put(root, file, value);
     const adapter = 'public/fixture-adapter.js';
     const consent = '.tavern-sprint-consent.json';
@@ -182,9 +186,11 @@ if (!result.pairedSupported) throw new Error(result.pairedReason || result.reaso
         const archive = filesByUrl.get(String(url));
         return archive ? new Response(archive) : metadataResponse(url);
     };
+    const commands = [];
     const service = await createUpdateService(root, {
+        runningBackendVersion: options.runningBackendVersion ?? a.version,
         pluginRoot: backend, fetchImpl, accountsEnabled: async () => false,
-        runner: async command => { throw new Error('ZIP invoked an external tool: ' + command); },
+        runner: async command => { commands.push(command); throw new Error('ZIP invoked an external tool: ' + command); },
     });
     t.after(() => service.dispose());
     const pendingFile = path.join(directory, 'pending-pair.json');
@@ -211,9 +217,96 @@ globalThis.fetch = async function(url) {
     return (${metadataResponse.toString()})(url);
 };`);
     const start = env => runCommand(process.execPath, ['--import=./fixture-zip-network.mjs', 'server.js'], { cwd: root, env: { ...process.env, ...env }, timeout: 10_000 });
-    return { root, directory, backend, frontend, pendingFile, pending, profile: admin, service, urls, prepare, installed, start,
+    return { root, directory, backend, frontend, pendingFile, pending, profile: admin, service, urls, commands, prepare, installed, start,
         read: file => fs.readFile(path.join(root, file), 'utf8'), adapter, consent, originalConsent, userFile, userData };
 }
+
+function runningZipIdentityRoute(service) {
+    const routes = new Map();
+    mountUpdateRoutes({ get() {}, post: (name, handler) => routes.set(name, handler) }, service);
+    const handler = routes.get('/updates/pair/running-zip-identity');
+    assert.equal(typeof handler, 'function', 'the consent-gated maintenance endpoint is registered');
+    return async (user, fields) => {
+        let status = 200, result;
+        const res = { status(value) { status = value; return this; }, json(value) { result = value; } };
+        const body = { global: input.global, extensionName: input.extensionName, frontendVersion: a.version, ...fields };
+        await handler({ user, body }, res);
+        assert.equal(status, 200);
+        return result;
+    };
+}
+
+test('maintenance reads the running ZIP pair without checking the candidate, local files, or remote', async t => {
+    const f = await fixture(t);
+    const queued = JSON.stringify({ release: { ...b, channel: 'stable' } });
+    await fs.writeFile(f.pendingFile, queued);
+    await fs.writeFile(path.join(f.backend, 'local-note.txt'), 'outside the archive inventory');
+    const before = await fs.readdir(f.directory);
+    const identity = runningZipIdentityRoute(f.service);
+    const status = await f.service.status(f.profile);
+    assert.equal(status.server.currentCommit, '');
+    assert.equal(status.paired.pending.commit, b.commit);
+    assert.deepEqual(await identity({ ...f.profile, profile: { admin: false } }), {
+        tag: a.tag, version: a.version, commit: a.commit,
+    });
+    assert.deepEqual(f.urls, []);
+    assert.deepEqual(f.commands, []);
+    assert.deepEqual(await fs.readdir(f.directory), before);
+    assert.equal(await fs.readFile(f.pendingFile, 'utf8'), queued);
+});
+
+test('maintenance returns no ZIP identity when the running or installed pair cannot be confirmed', async t => {
+    const f = await fixture(t);
+    const identity = runningZipIdentityRoute(f.service);
+    assert.equal(await identity(f.profile, { frontendVersion: b.version }), null);
+    assert.equal(await identity(f.profile, { frontendVersion: a.version.split('.') }), null);
+    assert.equal(await identity(f.profile, { extensionName: '../tavern-sprint' }), null);
+    const file = path.join(f.frontend, 'install-manifest.json');
+    const manifest = JSON.parse(await fs.readFile(file, 'utf8'));
+    await fs.mkdir(path.join(f.frontend, '.git'));
+    assert.equal(await identity(f.profile), null);
+    await fs.rmdir(path.join(f.frontend, '.git'));
+    await fs.writeFile(file, JSON.stringify({ ...manifest, commit: b.commit }));
+    assert.equal(await identity(f.profile), null);
+    await fs.writeFile(file, JSON.stringify({ ...manifest, tag: b.tag }));
+    assert.equal(await identity(f.profile), null);
+    await fs.rm(file);
+    assert.equal(await identity(f.profile), null);
+    assert.deepEqual(f.urls, []);
+    assert.deepEqual(f.commands, []);
+});
+
+test('maintenance requires the loaded backend version, rather than the package version on disk', async t => {
+    const f = await fixture(t, { runningBackendVersion: b.version });
+    assert.equal((await f.service.status(f.profile)).server.currentVersion, a.version);
+    assert.equal(await runningZipIdentityRoute(f.service)(f.profile), null);
+});
+
+test('maintenance does not expose global ZIP identity to a non-admin or an unauthenticated caller', async t => {
+    const f = await fixture(t, { globalFrontend: true });
+    const identity = runningZipIdentityRoute(f.service);
+    assert.deepEqual(await identity(f.profile, { global: true }), { tag: a.tag, version: a.version, commit: a.commit });
+    assert.equal(await identity({ ...f.profile, profile: { admin: false } }, { global: true }), null);
+    assert.equal(await identity(undefined, { global: true }), null);
+});
+
+test('global ZIP identity checks the current account for shadows while updates still check all accounts', async t => {
+    const f = await fixture(t, { globalFrontend: true });
+    const identity = runningZipIdentityRoute(f.service);
+    const target = { ...input, global: true };
+    const otherCopy = path.join(f.root, 'data/another-user/extensions/alternate-name');
+    await fs.cp(f.frontend, otherCopy, { recursive: true });
+    await assert.rejects(f.service.checkPair(f.profile, target), /有用户单独安装了 TavernSprint/);
+    assert.deepEqual(await identity(f.profile, target), { tag: a.tag, version: a.version, commit: a.commit });
+
+    const currentCopy = path.join(f.profile.directories.extensions, input.extensionName);
+    await fs.cp(f.frontend, currentCopy, { recursive: true });
+    assert.equal(await identity(f.profile, target), null);
+    await fs.rm(currentCopy, { recursive: true });
+    await fs.symlink(otherCopy, currentCopy, 'junction');
+    assert.equal(await identity(f.profile, target), null);
+    assert.deepEqual(f.urls, []);
+});
 
 test('checks, stages, and cancels an official ZIP pair without Git or npm', async t => {
     const f = await fixture(t);
