@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {atomicWrite,patchFailure} from './patch.js';
+import {raisedUploadParsersBefore} from './upload-compression-patch.js';
 export const CDN_PATCH_FILES=['src/server-main.js'];
 export const CDN_PATCH_RECORD='.tavern-sprint-cdn-patch.json';
 const original="app.use(express.static(path.join(serverDirectory, 'public'), {}));";
@@ -43,20 +44,22 @@ async function read(root) {
     if(!stat.isFile()||stat.isSymbolicLink())throw new Error('CDN 静态文件入口不是普通文件');
     const source=await fs.readFile(file,'utf8');return {file,stat,source,normalized:normalizeCdnPatch(source)};
 }
-function compatible(source) {
-    return source.split(original).length===2&&source.includes("import { serverDirectory } from './server-directory.js';")
-        && source.includes(`app.use(userCssMiddleware);\n${original}`)
-        && source.indexOf("app.use(bodyParser.urlencoded({ extended: true, limit: '500mb' }));")>=0
-        && source.indexOf("app.use(bodyParser.urlencoded({ extended: true, limit: '500mb' }));")<source.indexOf(original);
+async function compatible(source) {
+    const userCss='app.use(userCssMiddleware);';
+    if(source.split(original).length!==2||!source.includes("import { serverDirectory } from './server-directory.js';")
+        ||!source.includes(`${userCss}\n${original}`))return false;
+    const form=source.indexOf("app.use(bodyParser.urlencoded({ extended: true, limit: '500mb' }));");
+    if(form>=0&&form<source.indexOf(original))return true;
+    return raisedUploadParsersBefore(source,userCss,original);
 }
 export async function cdnPatchStatus(root) {
-    try {const {source,normalized}=await read(root);const supported=source.includes(replacement)&&compatible(normalized);return {supported,reason:supported?'':'CDN 公共文件入口尚未安装或结构不兼容'};}
+    try {const {source,normalized}=await read(root);const supported=source.includes(replacement)&&await compatible(normalized);return {supported,reason:supported?'':'CDN 公共文件入口尚未安装或结构不兼容'};}
     catch(error){return {supported:false,reason:`无法检查 CDN 公共文件入口 (${error.code||error.message})`};}
 }
 export async function installCdnPatch(root) {
     try {
         const {file,stat,source,normalized}=await read(root);
-        if(!compatible(normalized))return {supported:false,reason:'CDN 公共文件入口结构不兼容'};
+        if(!await compatible(normalized))return {supported:false,reason:'CDN 公共文件入口结构不兼容'};
         if(source.includes(replacement))return {supported:true,reason:''};
         await atomicWrite(path.join(root,CDN_PATCH_RECORD),JSON.stringify({version:2,file:CDN_PATCH_FILES[0],original,replacement},null,2));
         await atomicWrite(file,normalized.replace(original,replacement),stat.mode);return {supported:true,reason:''};
