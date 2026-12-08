@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { binaryPathStrings, containsBuildPath } from './offline-binary-audit.mjs';
 import { runNative } from './offline-native-errors.mjs';
 
 const dependency = 'node_modules/fs-ext-extra-prebuilt';
@@ -37,7 +38,7 @@ function peDebugCode(bytes, header, rva, size) {
 
 function audit(file, platform) {
     const bytes = readFileSync(file);
-    const strings = [bytes.toString('latin1'), bytes.toString('utf16le'), bytes.subarray(1).toString('utf16le')];
+    const strings = binaryPathStrings(bytes);
     if (platform === 'win32') {
         requireAddon(bytes.toString('ascii', 0, 2) === 'MZ', 'PE_DOS', 'expected a Windows PE addon');
         requireAddon(bytes.length >= 0x40, 'PE_SIGNATURE', 'missing PE header offset');
@@ -59,7 +60,8 @@ function audit(file, platform) {
         requireAddon(bytes.length >= 4 && bytes.readUInt32LE() === 0xfeedfacf,
             'MACH_FORMAT', 'expected a 64-bit Mach-O addon');
     }
-    requireAddon(!strings.some(text => /\/(?:Users|home|github\/workspace|private\/(?:tmp|var))\//.test(text)),
+    requireAddon(!containsBuildPath(bytes, strings, true) &&
+        !strings.some(text => /\/(?:Users|home|github\/workspace|private\/(?:tmp|var))\//.test(text)),
         'ADDON_BUILD_PATH', 'build-user directory in addon');
 }
 
@@ -77,9 +79,13 @@ await runNative(stage.get(command) ?? 'addon-usage', platform, arch, () => {
             requireAddon(source === readFileSync(path.join(dependency, file), 'utf8').replaceAll('\r\n', '\n'),
                 'ADDON_SOURCE', 'locked npm build inputs differ from pinned upstream source');
             const destination = file === 'patch-nan-v8-14.js' ? 'patch-nan-v8-14.cjs' : file;
-            writeFileSync(path.join(build, destination), source);
+            // Preserve source line numbers without embedding the checkout path in __FILE__.
+            writeFileSync(path.join(build, destination), file === 'fs-ext.cc' ? `#line 1 "fs-ext.cc"\n${source}` : source);
         }
-        cpSync('node_modules/nan', path.join(build, 'node_modules/nan'), {recursive: true});
+        const nan = path.join(build, 'node_modules/nan');
+        cpSync('node_modules/nan', nan, {recursive: true});
+        const header = path.join(nan, 'nan.h');
+        writeFileSync(header, Buffer.concat([Buffer.from('#line 1 "nan.h"\n'), readFileSync(header)]));
     } else if (command === 'stage') {
         const [platform, arch, expectedAbi, output, replacement] = args;
         requireAddon(process.platform === platform, 'TARGET_PLATFORM', 'wrong platform for the addon');

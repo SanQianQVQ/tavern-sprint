@@ -55,6 +55,8 @@ test('Windows addon audit reports distinct privacy-safe failure codes', t => {
         ['PE_DEBUG_CV_VC_POGO_ILTCG_REPRO_EXDLL_OTHER', peWithDebugTypes(13, 14, 2, 12, 16, 20, 13, 0xffff)],
         ['PE_PDB_PATH', Buffer.concat([pe(), Buffer.from('D:\\hidden-build-dir\\test.pdb\0')])],
         ['ADDON_BUILD_PATH', Buffer.concat([pe(), Buffer.from('/home/hidden-build-dir/test\0')])],
+        ['ADDON_BUILD_PATH', Buffer.concat([pe(), Buffer.from('D:\\build-input\\node.h\0')])],
+        ['ADDON_BUILD_PATH', Buffer.concat([pe(), Buffer.from([0]), Buffer.from('D:\\build-input\\addon.cc\0', 'utf16le')])],
     ];
     for (const [code, bytes] of cases) {
         writeFileSync(file, bytes);
