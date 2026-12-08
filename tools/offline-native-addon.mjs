@@ -9,6 +9,31 @@ function requireAddon(condition, code, message) {
     if (!condition) throw Object.assign(new Error(message), {code});
 }
 
+function peDebugCode(bytes, header, rva, size) {
+    // Read only IMAGE_DEBUG_DIRECTORY.Type. Never log records, RVAs or paths.
+    const recordSize = 28;
+    if (!rva || !size || size % recordSize) return 'PE_DEBUG';
+    const sectionCount = bytes.readUInt16LE(header + 6);
+    const sectionTable = header + 24 + bytes.readUInt16LE(header + 20);
+    if (sectionTable + sectionCount * 40 > bytes.length) return 'PE_DEBUG';
+    for (let index = 0; index < sectionCount; index++) {
+        const section = sectionTable + index * 40;
+        const relative = rva - bytes.readUInt32LE(section + 12);
+        const rawSize = bytes.readUInt32LE(section + 16);
+        const offset = bytes.readUInt32LE(section + 20) + relative;
+        if (relative < 0 || relative + size > rawSize || offset + size > bytes.length) continue;
+
+        const names = new Map([[2, 'CV'], [12, 'VC'], [13, 'POGO'], [14, 'ILTCG'], [16, 'REPRO'], [20, 'EXDLL']]);
+        const found = new Set();
+        for (let record = offset; record < offset + size; record += recordSize) {
+            found.add(names.get(bytes.readUInt32LE(record + 12)) ?? 'OTHER');
+        }
+        const types = [...names.values(), 'OTHER'].filter(name => found.has(name));
+        return `PE_DEBUG_${types.join('_')}`;
+    }
+    return 'PE_DEBUG';
+}
+
 function audit(file, platform) {
     const bytes = readFileSync(file);
     const strings = [bytes.toString('latin1'), bytes.toString('utf16le'), bytes.subarray(1).toString('utf16le')];
@@ -20,9 +45,13 @@ function audit(file, platform) {
             'PE_SIGNATURE', 'invalid PE signature');
         const optional = header + 24;
         const debugDirectory = optional + 112 + 6 * 8;
-        requireAddon(debugDirectory + 4 <= bytes.length && bytes.readUInt16LE(optional) === 0x20b,
+        requireAddon(debugDirectory + 8 <= bytes.length && bytes.readUInt16LE(optional) === 0x20b,
             'PE_FORMAT', 'expected a complete PE32+ header');
-        requireAddon(bytes.readUInt32LE(debugDirectory) === 0, 'PE_DEBUG', 'PE debug directory must be absent');
+        const debugRva = bytes.readUInt32LE(debugDirectory);
+        const debugSize = bytes.readUInt32LE(debugDirectory + 4);
+        if (debugRva || debugSize) {
+            requireAddon(false, peDebugCode(bytes, header, debugRva, debugSize), 'PE debug directory must be absent');
+        }
         requireAddon(!strings.some(text => /(?:[A-Z]:[\\/]|\\\\)[^\0\r\n]*\.pdb/i.test(text)),
             'PE_PDB_PATH', 'absolute PDB location in addon');
     } else {

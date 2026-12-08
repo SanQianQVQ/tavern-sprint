@@ -25,6 +25,22 @@ function pe() {
     return bytes;
 }
 
+function peWithDebugTypes(...types) {
+    const bytes = Buffer.concat([pe(), Buffer.alloc(40 + types.length * 28)]);
+    const sectionRva = 0x1000;
+    const sectionRaw = 256 + 40;
+    const size = types.length * 28;
+    bytes.writeUInt16LE(1, 0x40 + 6); // Section count
+    bytes.writeUInt16LE(168, 0x40 + 20); // Optional header size
+    bytes.writeUInt32LE(sectionRva, 0x40 + 24 + 112 + 6 * 8);
+    bytes.writeUInt32LE(size, 0x40 + 24 + 112 + 6 * 8 + 4);
+    bytes.writeUInt32LE(sectionRva, 256 + 12);
+    bytes.writeUInt32LE(size, 256 + 16);
+    bytes.writeUInt32LE(sectionRaw, 256 + 20);
+    types.forEach((type, index) => bytes.writeUInt32LE(type, sectionRaw + index * 28 + 12));
+    return bytes;
+}
+
 test('Windows addon audit reports distinct privacy-safe failure codes', t => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'addon-audit-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -35,6 +51,8 @@ test('Windows addon audit reports distinct privacy-safe failure codes', t => {
         ['PE_FORMAT', pe().fill(0, 0x40 + 24)],
         ['PE_FORMAT', pe().subarray(0, 0x40 + 24 + 112 + 6 * 8)],
         ['PE_DEBUG', pe().fill(1, 0x40 + 24 + 112 + 6 * 8)],
+        ['PE_DEBUG', pe().fill(1, 0x40 + 24 + 112 + 6 * 8 + 4)],
+        ['PE_DEBUG_CV_VC_POGO_ILTCG_REPRO_EXDLL_OTHER', peWithDebugTypes(13, 14, 2, 12, 16, 20, 13, 0xffff)],
         ['PE_PDB_PATH', Buffer.concat([pe(), Buffer.from('D:\\hidden-build-dir\\test.pdb\0')])],
         ['ADDON_BUILD_PATH', Buffer.concat([pe(), Buffer.from('/home/hidden-build-dir/test\0')])],
     ];

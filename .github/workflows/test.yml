@@ -89,7 +89,9 @@ jobs:
         env:
           TARGET_NODE: ${{ matrix.target.node }}
           TARGET_ARCH: ${{ matrix.arch }}
-          _LINK_: /DEBUG:NONE
+          # Keep whole-program optimization, but omit incremental-LTCG
+          # records and COFF group metadata from the distributable PE.
+          _LINK_: /DEBUG:NONE /LTCG /NOCOFFGRPINFO
         run: |
           node tools/offline-native-addon.mjs prepare-win32 upstream-addon addon-build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
